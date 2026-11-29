@@ -13,7 +13,15 @@ class Annotation(abc.ABC):
     @classmethod
     def annotated_parameters(cls, signature: inspect.Signature) -> Mapping[str, Self]:
         key = (cls, signature)
-        if key in cls._cache:
+        try:
+            hash(key)
+        except TypeError:
+            # Mutable defaults can make an otherwise valid signature unhashable.
+            cacheable = False
+        else:
+            cacheable = True
+
+        if cacheable and key in cls._cache:
             CACHE_SIZE.set(len(cls._cache), {"cache": "annotation"})
             return cls._cache[key]
 
@@ -34,7 +42,8 @@ class Annotation(abc.ABC):
                 elif isinstance(arg_type, type) and issubclass(arg_type, cls):
                     annotated[param_name] = arg_type()
 
-        cls._cache[key] = annotated
+        if cacheable:
+            cls._cache[key] = annotated
         CACHE_SIZE.set(len(cls._cache), {"cache": "annotation"})
         return annotated
 
