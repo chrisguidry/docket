@@ -67,10 +67,18 @@ async def test_executing_a_task_is_wrapped_in_a_span(docket: Docket, worker: Wor
     assert task_span.attributes["code.function.name"] == "the_task"
 
 
+@pytest.mark.parametrize(
+    "delay",
+    [
+        pytest.param(timedelta(0), id="due now"),
+        pytest.param(timedelta(milliseconds=50), id="due later"),
+    ],
+)
 async def test_task_spans_are_linked_to_the_originating_span(
-    docket: Docket, worker: Worker
+    docket: Docket, worker: Worker, delay: timedelta
 ):
-    """Task execution spans should link back to the trace that scheduled them.
+    """Task execution spans should link back to the trace that scheduled them,
+    whether the task went straight to the stream or waited in the queue.
 
     The link may point to either the originating span directly or to a child span
     (like docket.add) within the same trace - what matters is traceability back
@@ -84,7 +92,7 @@ async def test_task_spans_are_linked_to_the_originating_span(
         captured.append(span)
 
     with tracer.start_as_current_span("originating_span") as originating_span:
-        await docket.add(the_task)()
+        await docket.add(the_task, when=datetime.now(timezone.utc) + delay)()
 
     assert isinstance(originating_span, Span)
     assert originating_span.context

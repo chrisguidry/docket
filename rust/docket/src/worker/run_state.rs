@@ -239,6 +239,7 @@ impl Run<'_> {
                 replace: true,
                 reschedule_message_id: self.delivery.id.clone(),
                 expected_generation,
+                propagate_trace: true,
             })
             .await
     }
@@ -371,6 +372,7 @@ impl Run<'_> {
                         replace: true,
                         reschedule_message_id: String::new(),
                         expected_generation: generation,
+                        propagate_trace: false,
                     })
                     .await?;
                 if disposition == Disposition::Superseded {

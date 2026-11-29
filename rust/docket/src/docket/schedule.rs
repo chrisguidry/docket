@@ -27,6 +27,11 @@ pub(crate) struct Placement {
     pub reschedule_message_id: String,
     /// The generation the caller last saw.  Zero skips the check.
     pub expected_generation: i64,
+    /// Whether the message carries the current trace context.  A perpetual
+    /// task's reschedule runs inside the finished run's span, and without
+    /// this its next run would join that trace, so one trace would grow for
+    /// as long as the task runs.
+    pub propagate_trace: bool,
 }
 
 impl Placement {
@@ -36,6 +41,7 @@ impl Placement {
             replace,
             reschedule_message_id: String::new(),
             expected_generation: 0,
+            propagate_trace: true,
         }
     }
 }
@@ -68,7 +74,11 @@ impl Docket {
             expected_generation: placement.expected_generation,
             worker_group_name: WORKER_GROUP.to_owned(),
             state_payload: payload.to_string(),
-            message: message.fields(),
+            message: if placement.propagate_trace {
+                message.fields()
+            } else {
+                message.untraced_fields()
+            },
         }
         .call()
     }
