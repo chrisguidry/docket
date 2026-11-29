@@ -40,6 +40,14 @@ async def logged_args(
 ) -> None: ...  # pragma: no cover
 
 
+async def generic_args(
+    a: list[str],
+    b: dict[str, int],
+    c: int | None = None,
+    d: Annotated[list[str], Logged()] = ["a"],
+) -> None: ...  # pragma: no cover
+
+
 async def a_dependency() -> str: ...  # pragma: no cover
 
 
@@ -84,6 +92,11 @@ async def only_dependencies(
         (two_args, "a: str, b: str"),
         (optional_args, "a: str, b: str, c: str = 'c'"),
         (logged_args, "a: str, b: str = 'foo'"),
+        (
+            generic_args,
+            "a: list[str], b: dict[str, int], c: int | None = None, "
+            "d: list[str] = ['a']",
+        ),
         (dependencies, "a: str, b: int = 42, ..."),
         (annotated_dependencies, "a: str, ..."),
         (bare_provider_class, "a: str, ..."),

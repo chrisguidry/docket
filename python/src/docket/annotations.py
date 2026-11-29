@@ -4,19 +4,14 @@ from typing import Any, Iterable, Mapping
 
 from typing_extensions import Self
 
-from .instrumentation import CACHE_SIZE
-
 
 class Annotation(abc.ABC):
-    _cache: dict[tuple[type[Self], inspect.Signature], Mapping[str, Self]] = {}
-
     @classmethod
     def annotated_parameters(cls, signature: inspect.Signature) -> Mapping[str, Self]:
-        key = (cls, signature)
-        if key in cls._cache:
-            CACHE_SIZE.set(len(cls._cache), {"cache": "annotation"})
-            return cls._cache[key]
-
+        # Not cached: a signature with a list or dict default cannot be hashed,
+        # and a cache that holds signatures keeps each task's module alive
+        # through its annotations.  Hashing the signature for a lookup costs
+        # about as much as reading the metadata again.
         annotated: dict[str, Self] = {}
 
         for param_name, param in signature.parameters.items():
@@ -34,8 +29,6 @@ class Annotation(abc.ABC):
                 elif isinstance(arg_type, type) and issubclass(arg_type, cls):
                     annotated[param_name] = arg_type()
 
-        cls._cache[key] = annotated
-        CACHE_SIZE.set(len(cls._cache), {"cache": "annotation"})
         return annotated
 
 
