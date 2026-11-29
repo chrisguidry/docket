@@ -31,8 +31,9 @@ pub(super) async fn memory() -> Docket {
         .unwrap()
 }
 
-/// The context of a first delivery of the noop task under `key`.  The short
-/// redelivery timeout makes a concurrency slot renew every 10 ms.
+/// The context of a first delivery of the noop task under `key`.  Its
+/// redelivery timeout is the default five minutes, so a concurrency slot that
+/// it holds does not go stale while a test runs on a slow machine.
 pub(super) fn context(docket: &Docket, key: &str) -> Context {
     Context::for_tests(docket, key, "noop")
 }
