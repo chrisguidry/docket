@@ -219,7 +219,11 @@ async fn renewed_at(docket: &Docket) -> f64 {
 #[tokio::test]
 async fn a_held_slot_is_renewed() {
     let docket = memory().await;
-    let _holder = admit(ONE_AT_A_TIME, context(&docket, "a")).await;
+    // A 40 ms redelivery timeout renews the slot every 10 ms.
+    let mut short_lease =
+        crate::testing::ContextBuilder::named(&docket, "noop", serde_json::json!({})).key("a");
+    short_lease.redelivery_timeout = Duration::from_millis(40);
+    let _holder = admit(ONE_AT_A_TIME, short_lease.build()).await;
     let acquired = renewed_at(&docket).await;
 
     let renewal = async {

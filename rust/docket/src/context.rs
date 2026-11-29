@@ -142,11 +142,9 @@ impl Context {
     /// A context for a run of `function` with empty arguments, for unit
     /// tests of handlers and hooks.
     pub(crate) fn for_tests(docket: &Docket, key: &str, function: &str) -> Self {
-        let mut builder =
-            crate::testing::ContextBuilder::named(docket, function, serde_json::json!({}))
-                .key(key)
-                .worker("worker");
-        builder.redelivery_timeout = std::time::Duration::from_millis(40);
-        builder.build()
+        crate::testing::ContextBuilder::named(docket, function, serde_json::json!({}))
+            .key(key)
+            .worker("worker")
+            .build()
     }
 }
