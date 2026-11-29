@@ -216,7 +216,47 @@ async fn a_parented_perpetual_task_parents_only_its_first_run() {
         panic!("three run spans")
     };
     assert_eq!(first.span_context.trace_id(), add.span_context.trace_id());
-    // The later runs came due from the queue, which keeps no trace context.
+    // The reschedule leaves out the finished run's trace context.
+    for later in [second, third] {
+        assert_eq!(later.parent_span_id, SpanId::INVALID);
+        assert_ne!(later.span_context.trace_id(), add.span_context.trace_id());
+    }
+}
+
+#[tokio::test]
+async fn a_parented_perpetual_task_slower_than_its_interval_starts_new_traces() {
+    // A run longer than its interval reschedules its successor straight onto
+    // the stream, so only the reschedule itself can keep the trace context out.
+    let docket = docket().await;
+    let runs = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&runs);
+    docket
+        .register(move |ctx: docket::Context, _: Noop| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 2 {
+                ctx.perpetual().unwrap().cancel();
+            }
+            async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                Ok::<_, std::io::Error>(())
+            }
+        })
+        .with(Perpetual::every(Duration::from_millis(10)));
+    docket.add(Noop).key("forever").await.unwrap();
+
+    within(
+        10,
+        worker(&docket).parent_task_spans(true).run_until_finished(),
+    )
+    .await
+    .unwrap();
+
+    let [add] = &spans_named(&docket, "docket.add")[..] else {
+        panic!("one add span")
+    };
+    let [first, second, third] = &spans_named(&docket, "noop")[..] else {
+        panic!("three run spans")
+    };
+    assert_eq!(first.span_context.trace_id(), add.span_context.trace_id());
     for later in [second, third] {
         assert_eq!(later.parent_span_id, SpanId::INVALID);
         assert_ne!(later.span_context.trace_id(), add.span_context.trace_id());

@@ -150,4 +150,7 @@ class RateLimit(Dependency["RateLimit"]):
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        # No-op.  The refund is registered on the resolver's AsyncExitStack
+        # against the per-execution copy made in __aenter__, because this
+        # instance is shared by every execution that uses it as a default.
         pass

@@ -31,7 +31,18 @@ impl Message {
     /// A message takes the context current when it goes into the docket,
     /// not the one it arrived with, so a retry links to the run that failed.
     pub fn fields(&self) -> Vec<(String, Vec<u8>)> {
-        let standard = [
+        let mut fields = self.untraced_fields();
+        fields.extend(
+            telemetry::inject()
+                .into_iter()
+                .map(|(field, value)| (field, value.into_bytes())),
+        );
+        fields
+    }
+
+    /// The fields in the order the scripts expect, without a trace context.
+    pub fn untraced_fields(&self) -> Vec<(String, Vec<u8>)> {
+        [
             ("key", self.key.clone()),
             ("when", iso(self.when)),
             ("function", self.function.clone()),
@@ -41,11 +52,8 @@ impl Message {
             ("generation", self.generation.to_string()),
         ]
         .into_iter()
-        .map(|(field, value)| (field.to_owned(), value));
-        standard
-            .chain(telemetry::inject())
-            .map(|(field, value)| (field, value.into_bytes()))
-            .collect()
+        .map(|(field, value)| (field.to_owned(), value.into_bytes()))
+        .collect()
     }
 
     /// The message in a stream entry, whose values Redis sends as bulk

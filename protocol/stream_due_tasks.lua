@@ -43,7 +43,7 @@ if total_work > 0 then
                 task[task_data[j]] = task_data[j+1]
             end
 
-            redis.call('XADD', stream_key, '*',
+            local message = {
                 'key', task['key'],
                 'when', task['when'],
                 'function', task['function'],
@@ -51,7 +51,17 @@ if total_work > 0 then
                 'kwargs', task['kwargs'],
                 'attempt', task['attempt'],
                 'generation', task['generation'] or '0'
-            )
+            }
+            -- The trace context that the scheduler injected, so a task that
+            -- waited in the queue links to the trace that scheduled it, as
+            -- one that went straight to the stream does.
+            for _, field in ipairs({'traceparent', 'tracestate'}) do
+                if task[field] then
+                    table.insert(message, field)
+                    table.insert(message, task[field])
+                end
+            end
+            redis.call('XADD', stream_key, '*', unpack(message))
             redis.call('DEL', hash_key)
 
             -- Set run state to queued
