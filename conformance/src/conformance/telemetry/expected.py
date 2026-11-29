@@ -322,7 +322,7 @@ TELEMETRY: dict[str, object] = {
 
 # Metrics that the newest pydocket release predates.  Only an implementation
 # from the working tree is held to them.
-UNRELEASED_METRICS = {"docket_parked_depth"}
+UNRELEASED_METRICS: set[str] = set()
 
 
 def released(telemetry: dict[str, object]) -> dict[str, object]:
