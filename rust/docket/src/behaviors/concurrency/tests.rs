@@ -5,7 +5,9 @@ use redis::AsyncCommands;
 use rstest::rstest;
 
 use super::{PARKED_DEPTH_BATCH, cancel_unless_parked, hold, parked_depth};
-use crate::behaviors::tests::{Attach, Logs, Noop, admit, blocked, context, memory, unreachable};
+use crate::behaviors::tests::{
+    Attach, Logs, Noop, admit, blocked, context, memory, renewing_context, unreachable,
+};
 use crate::behaviors::{Behavior, ConcurrencyLimit, Released};
 use crate::docket::Docket;
 
@@ -219,7 +221,7 @@ async fn renewed_at(docket: &Docket) -> f64 {
 #[tokio::test]
 async fn a_held_slot_is_renewed() {
     let docket = memory().await;
-    let _holder = admit(ONE_AT_A_TIME, context(&docket, "a")).await;
+    let _holder = admit(ONE_AT_A_TIME, renewing_context(&docket, "a")).await;
     let acquired = renewed_at(&docket).await;
 
     let renewal = async {

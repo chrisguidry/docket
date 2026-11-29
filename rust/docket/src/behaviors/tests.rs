@@ -31,10 +31,25 @@ pub(super) async fn memory() -> Docket {
         .unwrap()
 }
 
-/// The context of a first delivery of the noop task under `key`.  The short
-/// redelivery timeout makes a concurrency slot renew every 10 ms.
+/// The context of a first delivery of the noop task under `key`.  Its
+/// concurrency slot goes stale only after a minute, so a slow runner cannot
+/// let another task's admission take the slot from it.
 pub(super) fn context(docket: &Docket, key: &str) -> Context {
-    Context::for_tests(docket, key, "noop")
+    with_redelivery_timeout(docket, key, Duration::from_secs(60))
+}
+
+/// A context like [`context`] whose concurrency slot renews every 10 ms, for
+/// a test that waits on a renewal.
+pub(super) fn renewing_context(docket: &Docket, key: &str) -> Context {
+    with_redelivery_timeout(docket, key, Duration::from_millis(40))
+}
+
+fn with_redelivery_timeout(docket: &Docket, key: &str, timeout: Duration) -> Context {
+    let mut builder = crate::testing::ContextBuilder::named(docket, "noop", serde_json::json!({}))
+        .key(key)
+        .worker("worker");
+    builder.redelivery_timeout = timeout;
+    builder.build()
 }
 
 pub(super) type Attach = fn(&mut Hooks<'_, Noop>);
