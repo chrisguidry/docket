@@ -176,11 +176,20 @@ async def test_chain_survives_replace_failure_inside_on_complete(docket: Docket)
         when: datetime,
         key: str,
         expected_generation: int = 0,
+        *,
+        propagate_trace: bool = True,
     ) -> Callable[..., Awaitable[Execution]]:
         attempts["count"] += 1
         if attempts["count"] <= 2:
             raise ConnectionError("simulated Redis blip during docket.replace")
-        return original_replace(self, function, when, key, expected_generation)
+        return original_replace(
+            self,
+            function,
+            when,
+            key,
+            expected_generation,
+            propagate_trace=propagate_trace,
+        )
 
     async with Worker(
         docket,

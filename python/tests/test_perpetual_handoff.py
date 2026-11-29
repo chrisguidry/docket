@@ -42,6 +42,8 @@ def crashing_replace(
     when: datetime,
     key: str,
     expected_generation: int = 0,
+    *,
+    propagate_trace: bool = True,
 ) -> Callable[..., Awaitable[Execution]]:
     raise ConnectionError("simulated Redis outage during docket.replace")
 

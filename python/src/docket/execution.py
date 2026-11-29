@@ -518,6 +518,8 @@ class Execution:
         replace: bool = False,
         reschedule_message: "RedisMessageID | None" = None,
         expected_generation: int = 0,
+        *,
+        propagate_trace: bool = True,
     ) -> Disposition:
         """Schedule this task atomically in Redis.
 
@@ -544,6 +546,9 @@ class Execution:
             expected_generation: The generation the caller believes holds this
                     key.  When it is non-zero and Redis holds a newer one, the
                     script leaves the key alone.  0 skips the check.
+            propagate_trace: If False, the message carries no trace context, so
+                    the run neither links to nor (with ``parent_task_spans``)
+                    joins the trace that scheduled it.
 
         Returns:
             ``Disposition.SCHEDULED`` if the task was placed on the queue/stream,
@@ -554,7 +559,7 @@ class Execution:
             Sets ``self.disposition`` to the same value.
         """
         script_args, is_immediate = self._schedule_script_args(
-            replace, reschedule_message, expected_generation
+            replace, reschedule_message, expected_generation, propagate_trace
         )
         async with self.docket.redis() as redis:
             reply = await _schedule(redis, **script_args)
@@ -566,6 +571,7 @@ class Execution:
         replace: bool,
         reschedule_message: "RedisMessageID | None" = None,
         expected_generation: int = 0,
+        propagate_trace: bool = True,
     ) -> tuple[dict[str, Any], bool]:
         """Build the keyword arguments for one ``_schedule`` script invocation.
 
@@ -576,7 +582,8 @@ class Execution:
         ``_apply_schedule_reply`` when interpreting the script's reply.
         """
         message: dict[bytes, bytes] = self.as_message()
-        propagate.inject(message, setter=message_setter)
+        if propagate_trace:
+            propagate.inject(message, setter=message_setter)
 
         key = self.key
         when = self.when
