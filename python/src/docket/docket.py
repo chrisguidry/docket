@@ -463,6 +463,8 @@ class Docket(DocketSnapshotMixin):
         when: datetime,
         key: str,
         expected_generation: int = 0,
+        *,
+        propagate_trace: bool = True,
     ) -> Callable[..., Awaitable[Execution]]:
         """Replace a task, optionally only while the caller still holds the key.
 
@@ -472,7 +474,7 @@ class Docket(DocketSnapshotMixin):
         ``Disposition.SUPERSEDED``.  ``Perpetual`` passes the generation of the
         attempt that just finished, so its reschedule and its supersession
         check are one round-trip.  ``Docket.replace`` passes 0, which skips the
-        check entirely.
+        check entirely.  ``propagate_trace`` is as ``Execution.schedule``'s.
         """
         function_name: str | None = None
         if isinstance(function, str):
@@ -509,7 +511,9 @@ class Docket(DocketSnapshotMixin):
 
                 # Schedule atomically (includes state record write)
                 await execution.schedule(
-                    replace=True, expected_generation=expected_generation
+                    replace=True,
+                    expected_generation=expected_generation,
+                    propagate_trace=propagate_trace,
                 )
                 span.set_attribute("docket.disposition", execution.disposition.value)
 

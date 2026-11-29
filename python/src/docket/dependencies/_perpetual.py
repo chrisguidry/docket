@@ -147,9 +147,16 @@ class Perpetual(CompletionHandler["Perpetual"]):
 
         # Reschedule under this attempt's generation, so the one script both
         # checks whether someone else has taken the key and, when nobody has,
-        # schedules the next run.
+        # schedules the next run.  This runs inside this run's span, so the
+        # next run's message leaves out the trace context: otherwise every run
+        # would link to (or, with parent_task_spans, nest under) the one
+        # before it, and a perpetual task would grow one trace forever.
         successor = await docket._replace(
-            execution.function, when, execution.key, execution.generation
+            execution.function,
+            when,
+            execution.key,
+            execution.generation,
+            propagate_trace=False,
         )(
             *self.args,
             **self.kwargs,
