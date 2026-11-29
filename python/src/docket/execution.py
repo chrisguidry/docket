@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
+    Annotated,
     Any,
     AsyncGenerator,
     Awaitable,
@@ -17,6 +18,7 @@ from typing import (
     Generator,
     Mapping,
     Sequence,
+    get_origin,
 )
 
 import cloudpickle
@@ -1132,10 +1134,15 @@ def compact_signature(function: Callable[..., Any]) -> str:
         parameter_definition = parameter.name
         if parameter.annotation is not parameter.empty:
             annotation = parameter.annotation
-            if hasattr(annotation, "__origin__"):
-                annotation = annotation.__args__[0]
+            if get_origin(annotation) is Annotated:
+                annotation = annotation.__origin__
 
-            type_name = getattr(annotation, "__name__", str(annotation))
+            # A generic alias such as list[str] has the __name__ of its origin,
+            # so only a class is named by its __name__.
+            if isinstance(annotation, type):
+                type_name = annotation.__name__
+            else:
+                type_name = inspect.formatannotation(annotation)
             parameter_definition = f"{parameter.name}: {type_name}"
 
         if parameter.default is not parameter.empty:

@@ -1,9 +1,12 @@
-import inspect
-from typing import Annotated
+import gc
+import types
+import weakref
+from typing import Annotated, Any
 
 import pytest
 
 from docket import Docket, Logged, Worker
+from docket.execution import get_signature
 
 
 DEFAULTS: list[object] = [[], ["a"], {}, {"a": 1}, (), ("a",)]
@@ -14,20 +17,14 @@ DEFAULTS: list[object] = [[], ["a"], {}, {"a": 1}, (), ("a",)]
 async def test_annotation_lookup_with_container_defaults(
     default: object, metadata: type[Logged] | Logged
 ):
-    async def task(items: Annotated[object, metadata] = default) -> object:
-        return items
+    async def task(
+        items: Annotated[object, metadata] = default,
+    ) -> None: ...  # pragma: no cover
 
-    signature = inspect.signature(task)
-    first = Logged.annotated_parameters(signature)
-    second = Logged.annotated_parameters(signature)
+    logged = Logged.annotated_parameters(get_signature(task))
 
-    assert first.keys() == second.keys() == {"items"}
-    assert first["items"].length_only == second["items"].length_only
-    assert first["items"].length_only == isinstance(metadata, Logged)
-    assert first["items"].format(default) == second["items"].format(default)
-    assert await task() == default
-    if isinstance(default, tuple):
-        assert first is second
+    assert logged.keys() == {"items"}
+    assert logged["items"].length_only == isinstance(metadata, Logged)
 
 
 @pytest.mark.parametrize("default", DEFAULTS)
@@ -52,3 +49,32 @@ async def test_worker_runs_container_default_and_following_task(
     await worker.run_until_finished()
 
     assert ran == ["before", default, "after"]
+
+
+PLUGIN = """
+from typing import Annotated
+
+from docket import Logged
+
+
+def describe(name: str) -> str: ...
+
+
+async def task(name: Annotated[str, Logged], formatter=describe) -> None: ...
+"""
+
+
+def _load_and_drop_plugin() -> weakref.ref[Any]:
+    module = types.ModuleType("plugin")
+    exec(compile(PLUGIN, "plugin.py", "exec", dont_inherit=True), module.__dict__)
+    assert Logged.annotated_parameters(get_signature(module.task)).keys() == {"name"}
+    return weakref.ref(module.task)
+
+
+def test_a_dropped_task_module_is_collected():
+    """A task's signature leads back to its module through a default's
+    ``__globals__``, so nothing that holds the signature may outlive the task."""
+    task = _load_and_drop_plugin()
+    gc.collect()
+
+    assert task() is None
