@@ -205,6 +205,29 @@ dies *silently* — a network partition or frozen host that never closes the
 connection — is noticed within seconds rather than waiting on the OS-default
 keepalive, letting the worker follow the Sentinel failover promptly.
 
+### In One Process, Persisted: `pion://`
+
+For a single process that should keep its queue across restarts without
+running a Redis server, `pion:///path/to/data` runs the
+[Pion](https://github.com/pavelhorak/pion) engine inside the process
+(`pip install pydocket[pion]`). Every write goes to a write-ahead log in that
+directory before it is acknowledged, so scheduled and queued tasks survive a
+crash or `kill -9`. It speaks to docket through redis-py, so it is the same
+code path as `redis://`.
+
+```python
+async with Docket(name="orders", url="pion:///var/lib/myapp/docket") as docket:
+    ...
+```
+
+- One process: a second process is refused the directory (it is locked), so
+  workers in other processes, and the `docket` CLI while the application runs,
+  need a Redis server. `pion-server --dir /var/lib/myapp/docket` serves the same
+  directory to them once the application has stopped.
+- Wheels: macOS 14+ on Apple silicon and Linux x86-64/arm64 with glibc 2.35+,
+  CPython 3.11+. There is none for Windows, Intel macOS or musl; use
+  `memory://` or Redis there.
+
 ### Redis Outages
 
 A worker keeps running through Redis trouble. When Redis drops the connection,

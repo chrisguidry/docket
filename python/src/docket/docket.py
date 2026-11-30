@@ -140,6 +140,8 @@ class Docket(DocketSnapshotMixin):
                   (Redis Sentinel master discovery)
                 - "unix:///path/to/redis.sock"
                 - "memory://" (in-memory backend for testing)
+                - "pion:///path/to/data" (Pion in this process, persisted in
+                  that directory; ``pip install pydocket[pion]``)
             heartbeat_interval: How often workers send heartbeat messages to the docket.
             missed_heartbeats: How many heartbeats a worker can miss before it is
                 considered dead.

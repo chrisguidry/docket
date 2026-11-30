@@ -18,7 +18,7 @@ from redis.exceptions import ConnectionError
 import docket._subscription
 from docket import Docket, Worker
 from docket._redis import RedisConnection
-from tests.conftest import skip_cluster, skip_memory, wait_until
+from tests.conftest import skip_cluster, skip_memory, skip_pion, wait_until
 
 
 class ListenerPubSub:
@@ -165,6 +165,7 @@ async def test_cancellation_listener_reconnects_from_a_stalled_connection(
 
 
 @skip_memory
+@skip_pion
 @skip_cluster
 async def test_cancellation_listener_recovers_when_keepalive_ends_its_socket(  # pragma: no cover
     docket: Docket,

@@ -17,6 +17,7 @@ from docket.tasks import sleep, trace
 from docket.worker import Worker
 from tests._key_leak_checker import KeyCountChecker
 from tests.cli.run import run_cli
+from tests.conftest import skip_pion
 
 
 @pytest.fixture(autouse=True)
@@ -188,7 +189,7 @@ async def test_reload_imports_updated_tasks(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    os.environ.get("REDIS_VERSION") == "memory",
+    os.environ.get("REDIS_VERSION") in ("memory", "pion"),
     reason="Memory backend doesn't share state across processes",
 )
 @pytest.mark.parametrize("from_env", [False, True])
@@ -261,6 +262,7 @@ async def test_message_batch_below_one_is_rejected():
     assert "--message-batch" in result.output
 
 
+@skip_pion
 async def test_no_schedule_automatic_tasks_flag_is_accepted(docket: Docket):
     """`--no-schedule-automatic-tasks` should be a recognized CLI flag."""
     result = await run_cli(
@@ -275,6 +277,7 @@ async def test_no_schedule_automatic_tasks_flag_is_accepted(docket: Docket):
     assert result.exit_code == 0, result.output
 
 
+@skip_pion
 async def test_worker_command(
     docket: Docket,
 ):
@@ -294,7 +297,7 @@ async def test_worker_command(
 
 
 @pytest.mark.skipif(
-    os.environ.get("REDIS_VERSION") == "memory",
+    os.environ.get("REDIS_VERSION") in ("memory", "pion"),
     reason="Memory backend doesn't share state across processes",
 )
 async def test_worker_command_with_fallback_task(
@@ -327,6 +330,7 @@ async def test_worker_command_with_fallback_task(
     assert "Unknown task 'unregistered_task'" in result.output
 
 
+@skip_pion
 async def test_rich_logging_format(docket: Docket):
     """Should use rich formatting for logs by default"""
     await docket.add(trace)("hello")
@@ -350,6 +354,7 @@ async def test_rich_logging_format(docket: Docket):
     assert "trace" in result.output
 
 
+@skip_pion
 async def test_plain_logging_format(docket: Docket):
     """Should use plain formatting for logs when specified"""
     await docket.add(trace)("hello")
@@ -371,6 +376,7 @@ async def test_plain_logging_format(docket: Docket):
     assert "trace" in result.output
 
 
+@skip_pion
 async def test_json_logging_format(docket: Docket):
     """Should use JSON formatting for logs when specified"""
     await docket.add(trace)("hello")
@@ -465,7 +471,7 @@ async def _test_signal_graceful_shutdown(
 
 
 @pytest.mark.skipif(
-    os.environ.get("REDIS_VERSION") == "memory",
+    os.environ.get("REDIS_VERSION") in ("memory", "pion"),
     reason="Memory backend doesn't share state across processes",
 )
 async def test_sigterm_gracefully_drains_inflight_tasks(
@@ -481,7 +487,7 @@ async def test_sigterm_gracefully_drains_inflight_tasks(
 
 
 @pytest.mark.skipif(
-    os.environ.get("REDIS_VERSION") == "memory",
+    os.environ.get("REDIS_VERSION") in ("memory", "pion"),
     reason="Memory backend doesn't share state across processes",
 )
 async def test_sigint_gracefully_drains_inflight_tasks(

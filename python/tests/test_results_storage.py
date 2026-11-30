@@ -213,6 +213,12 @@ async def test_result_storage_uses_provided_or_default(docket: Docket):
     elif docket._redis.is_memory:  # pragma: no cover
         # Memory mode uses ClusterKeyValueStore
         assert isinstance(store, ClusterKeyValueStore)
+    elif docket._redis.is_pion:  # pragma: no cover
+        # Pion uses RedisStore over the engine in this process: no host or port
+        from pionlite.asyncio import PionAsyncConnection
+
+        assert isinstance(store, RedisStore)
+        assert store._client.connection_pool.connection_class is PionAsyncConnection
     else:  # pragma: no cover
         # Standalone mode uses RedisStore
         assert isinstance(store, RedisStore)

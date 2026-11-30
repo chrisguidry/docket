@@ -23,7 +23,7 @@ from docket import Docket
 from docket._redis import PubSubClient
 from docket._subscription import Message, Probe, Subscription, no_probe, ping
 from tests._container import PROVIDER_ENABLED
-from tests.conftest import skip_cluster, skip_memory
+from tests.conftest import skip_cluster, skip_memory, skip_pion
 
 
 @pytest.mark.parametrize(
@@ -378,6 +378,7 @@ async def read_slowly(  # pragma: no cover
 
 
 @skip_memory
+@skip_pion
 @skip_cluster
 @pytest.mark.skipif(PROVIDER_ENABLED, reason="the URL carries no credentials")
 async def test_a_backlog_of_health_check_pongs_does_not_raise(  # pragma: no cover
@@ -440,6 +441,7 @@ async def read_yielding(  # pragma: no cover
 
 
 @skip_memory
+@skip_pion
 @skip_cluster
 @pytest.mark.skipif(PROVIDER_ENABLED, reason="the URL carries no credentials")
 async def test_pongs_that_never_drain_do_not_raise(  # pragma: no cover
