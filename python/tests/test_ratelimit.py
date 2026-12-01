@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Annotated, Self
 
+import pytest
 from docket import ConcurrencyLimit, Docket, Perpetual, Worker
 from docket.dependencies import (
     AdmissionBlocked,
@@ -14,6 +16,7 @@ from docket.dependencies import (
     RateLimit,
     current_execution,
 )
+from docket.dependencies import _ratelimit as ratelimit_module  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_task_level_rate_limit_drops_excess(docket: Docket, worker: Worker):
@@ -321,3 +324,25 @@ async def test_concurrent_rate_limit_refund_does_not_clobber_sibling(
     async with docket.redis() as redis:
         members = await redis.zrange(f"{docket.name}:ratelimit:gated_task", 0, -1)
         assert members == []
+
+
+async def test_two_admissions_of_one_key_in_one_millisecond_count_twice(
+    docket: Docket, worker: Worker, monkeypatch: pytest.MonkeyPatch
+):
+    """Two runs of one key admitted in the same millisecond are two entries
+    in the window, not one admission sent twice."""
+    frozen = time.time()
+    monkeypatch.setattr(ratelimit_module, "time", SimpleNamespace(time=lambda: frozen))
+    runs: list[str] = []
+
+    async def limited(
+        rate: RateLimit = RateLimit(1, per=timedelta(seconds=60), drop=True),
+    ):
+        runs.append("ran")
+
+    await docket.add(limited, key="k")()
+    await worker.run_until_finished()
+    await docket.add(limited, key="k")()
+    await worker.run_until_finished()
+
+    assert runs == ["ran"]

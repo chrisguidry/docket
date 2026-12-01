@@ -10,6 +10,7 @@ use super::{Admission, AdmissionBlocked, Admitted, Behavior, Hooks, NotAdmitted,
 use crate::connection::Handle;
 use crate::context::Context;
 use crate::docket::Docket;
+use crate::execution::Message;
 use crate::keys::WORKER_GROUP;
 use crate::scripts;
 use crate::task::Task;
@@ -82,34 +83,12 @@ impl Admission for ConcurrencyLimit {
             &required_subject(ctx, self.field.as_deref())?,
         );
         let waiters = format!("{slots}:waiters");
-        let delivery = ctx.delivery();
-        let timeout = delivery.redelivery_timeout;
-        let now = seconds(docket.now());
+        let timeout = ctx.delivery().redelivery_timeout;
         let key_ttl = i64::try_from((timeout * 4).as_secs())
             .unwrap_or(i64::MAX)
             .max(1);
-        let payload = serde_json::json!({"type": "state", "key": key, "state": "scheduled"});
-        let call = scripts::AcquireOrPark {
-            slots_key: slots.clone(),
-            waiters_stream: waiters.clone(),
-            stream_key: keys.stream(),
-            runs_key: keys.runs(&key),
-            waiter_index: keys.waiter_index(),
-            parked_total: keys.parked_total(),
-            max_concurrent: i64::from(self.max),
-            task_key: key.clone(),
-            current_time: now,
-            is_redelivery: delivery.redelivered,
-            stale_threshold: now - timeout.as_secs_f64(),
-            key_ttl,
-            message_id: delivery.message_id.clone(),
-            worker_group_name: WORKER_GROUP.to_owned(),
-            state_channel: keys.state(&key),
-            state_payload: payload.to_string(),
-            message: delivery.message.fields(),
-        }
-        .call();
-
+        let now = seconds(docket.now());
+        let call = acquire_or_park(ctx, &ctx.delivery().message, &slots, self.max, now, key_ttl);
         let acquired: crate::Result<(i64, Handle)> = async {
             let mut connection = docket.connection().await?;
             let acquired = call.run(&mut connection).await;
@@ -122,6 +101,9 @@ impl Admission for ConcurrencyLimit {
             Ok((1, _)) => Ok(hold(
                 docket, slots, waiters, key, self.max, timeout, key_ttl,
             )),
+            // The script either parked the task on the waiter stream, or
+            // found that a newer delivery superseded this one; either way it
+            // acked and deleted this delivery's message.
             Ok((_, mut connection)) => {
                 park(
                     &docket,
@@ -142,6 +124,46 @@ impl Admission for ConcurrencyLimit {
             ))),
         }
     }
+}
+
+/// The script that takes a slot at `now` for `ctx`'s task, delivered as
+/// `message`, or parks it, or does neither when a newer delivery superseded
+/// this one.
+fn acquire_or_park(
+    ctx: &Context,
+    message: &Message,
+    slots: &str,
+    max: u32,
+    now: f64,
+    key_ttl: i64,
+) -> scripts::Call {
+    let keys = ctx.docket().keys();
+    let key = ctx.key();
+    let delivery = ctx.delivery();
+    let payload = serde_json::json!({"type": "state", "key": key, "state": "scheduled"});
+    scripts::AcquireOrPark {
+        slots_key: slots.to_owned(),
+        waiters_stream: format!("{slots}:waiters"),
+        stream_key: keys.stream(),
+        runs_key: keys.runs(key),
+        waiter_index: keys.waiter_index(),
+        parked_total: keys.parked_total(),
+        max_concurrent: i64::from(max),
+        task_key: key.to_owned(),
+        current_time: now,
+        is_redelivery: delivery.redelivered,
+        stale_threshold: now - delivery.redelivery_timeout.as_secs_f64(),
+        key_ttl,
+        message_id: delivery.message_id.clone(),
+        worker_group_name: WORKER_GROUP.to_owned(),
+        state_channel: keys.state(key),
+        state_payload: payload.to_string(),
+        // Made once for this admission, so a client that sends the call
+        // again sends the same token; see protocol/acquire_or_park.lua.
+        token: uuid::Uuid::now_v7().to_string(),
+        message: message.fields(),
+    }
+    .call()
 }
 
 /// Holds an acquired slot: renews it while the task runs, and gives it up
@@ -216,9 +238,11 @@ impl Drop for Renewal {
     }
 }
 
-/// After the script parks a task, schedules the safeguard that wakes the
+/// After the script returns 0, schedules the safeguard that wakes the
 /// waiters if no release ever does, for example after every slot holder
-/// died.
+/// died, and cancels it unless the task's state is `scheduled`.  A
+/// superseded delivery parked nothing, so its safeguard is either cancelled
+/// or, when the newer delivery is `scheduled`, finds nothing extra to wake.
 async fn park(
     docket: &Docket,
     connection: &mut Handle,

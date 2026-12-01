@@ -2,14 +2,17 @@
 
 Caps how many times a task (or a per-parameter scope) can execute within a
 sliding window.  Uses a Redis sorted set as a sliding window log: members are
-``{execution_key}:{now_ms}`` strings (unique per attempt), scores are
-millisecond timestamps.
+``{execution_key}:{now_ms}:{token}`` strings, scores are millisecond
+timestamps.  The token is made once for each admission, so a client that
+sends the script again finds its own entry, and a distinct admission of the
+same key in the same millisecond adds an entry of its own.
 """
 
 from __future__ import annotations
 
 import copy
 import time
+import uuid
 from datetime import timedelta
 from types import TracebackType
 from typing import Any, Self
@@ -96,7 +99,7 @@ class RateLimit(Dependency["RateLimit"]):
         window_ms = int(self.per.total_seconds() * 1000)
         now_ms = int(time.time() * 1000)
         ttl_ms = window_ms * 2
-        member = f"{execution.key}:{now_ms}"
+        member = f"{execution.key}:{now_ms}:{uuid.uuid4().hex}"
 
         async with docket.redis() as redis:
             result = await _ratelimit(

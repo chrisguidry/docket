@@ -76,15 +76,17 @@ impl<T: Task> Behavior<T> for RateLimit {
 
 const ADMITTED: i64 = 1;
 
-impl Admission for RateLimit {
-    async fn admit(&self, ctx: &Context) -> Result<Admitted, NotAdmitted> {
-        let base = self.scope.as_deref().unwrap_or(ctx.docket().name());
-        let key = format!("{base}:ratelimit:{}", subject(ctx, self.field.as_deref()));
-        let now_ms = millis(ctx.docket().now());
+impl RateLimit {
+    /// The script call that counts one admission of `ctx`'s task at `now_ms`
+    /// in the window at `key`, and the entry it adds there.
+    pub(super) fn count(&self, ctx: &Context, key: &str, now_ms: i64) -> (scripts::Call, String) {
         let window_ms = i64::try_from(self.per.as_millis()).unwrap_or(i64::MAX);
-        let member = format!("{}:{now_ms}", ctx.key());
+        // The token makes the entry unique to this admission, so a repeat of
+        // the call finds its own entry and a distinct admission in the same
+        // millisecond adds another; see protocol/ratelimit.lua.
+        let member = format!("{}:{now_ms}:{}", ctx.key(), uuid::Uuid::now_v7());
         let call = scripts::RateLimit {
-            ratelimit_key: key.clone(),
+            ratelimit_key: key.to_owned(),
             member: member.clone(),
             now_ms,
             window_ms,
@@ -92,6 +94,15 @@ impl Admission for RateLimit {
             ttl_ms: window_ms.saturating_mul(2),
         }
         .call();
+        (call, member)
+    }
+}
+
+impl Admission for RateLimit {
+    async fn admit(&self, ctx: &Context) -> Result<Admitted, NotAdmitted> {
+        let base = self.scope.as_deref().unwrap_or(ctx.docket().name());
+        let key = format!("{base}:ratelimit:{}", subject(ctx, self.field.as_deref()));
+        let (call, member) = self.count(ctx, &key, millis(ctx.docket().now()));
         let docket = ctx.docket().clone();
         match super::run_script::<(i64, i64)>(&docket, &call).await {
             // A run that a later admission hook blocks gives its place back.

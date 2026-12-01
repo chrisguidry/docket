@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, AsyncIterator, Self, overload
@@ -69,6 +70,7 @@ async def _acquire_or_park(
     worker_group_name: Arg[str],
     state_channel: Arg[str],
     state_payload: Arg[str],
+    token: Arg[str],
     message: Args[dict[bytes, bytes]],
 ) -> int: ...
 
@@ -160,10 +162,13 @@ async def parked_depth(docket: Docket, redis: RedisClient, cursor: int) -> int:
 class ConcurrencyBlocked(AdmissionBlocked):
     """Raised when a task cannot start due to concurrency limits.
 
-    ``__aenter__`` has already atomically parked the task in the
-    waiter sorted set at ``_waiter_key`` (acking its stream message
-    and storing its payload in the parked hash), so the worker's
-    exception handler sees ``handled=True`` and does nothing further.
+    ``__aenter__`` raises it after the admission script has acked and
+    deleted the task's stream message, so the worker's exception handler
+    sees ``handled=True`` and does nothing further.  Usually the script
+    moved the task onto the waiter stream at ``_waiter_key``, where a
+    release wakes it.  When a newer delivery superseded this one, the
+    script only acked and deleted the message, and the newer delivery runs
+    instead.
     """
 
     def __init__(self, execution: Execution, concurrency_key: str, max_concurrent: int):
@@ -319,6 +324,9 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
         # Folding acquire-and-park together closes a race where a slot holder
         # releases in the gap between an acquire failure and a Python-side
         # park, leaving the blocked task with nothing to wake it.
+        # Made once for this admission, so a client that sends the script
+        # again sends the same token; see lua/acquire_or_park.lua.
+        token = uuid.uuid4().hex
         park_state_payload = json.dumps(
             {"type": "state", "key": execution.key, "state": "scheduled"}
         )
@@ -341,12 +349,16 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                 worker_group_name=docket.worker_group_name,
                 state_channel=f"{docket.prefix}:state:{execution.key}",
                 state_payload=park_state_payload,
+                token=token,
                 message=message,
             )
 
+        # A 0 means the script either parked the task on the waiter stream
+        # or found that a newer delivery superseded this one.  Both leave
+        # nothing for this delivery to do.
         if not bool(result):  # pragma: no branch
             logger.debug(
-                "⏳ Task %s parked on waiter stream %s",
+                "⏳ Task %s parked on waiter stream %s, or superseded",
                 execution.key,
                 waiters_stream,
             )

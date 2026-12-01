@@ -226,6 +226,7 @@ scripts! {
             worker_group_name: Text,
             state_channel: Text,
             state_payload: Text,
+            token: Text,
         ],
         rest: message,
     }
@@ -275,6 +276,12 @@ scripts! {
             worker_group_name: Text,
             message_id: Text,
         ],
+    }
+
+    /// Takes a cooldown for this call, or finds it taken by another.
+    Cooldown = "cooldown" {
+        keys: [key],
+        args: [token: Text, window_ms: Integer],
     }
 
     /// Decides whether a debounced call wins its window.
