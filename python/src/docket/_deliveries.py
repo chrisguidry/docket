@@ -11,8 +11,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from redis.asyncio import Redis
-
+from ._redis import RedisClient
 from .dependencies import CurrentExecution, TaskLogger
 from .docket import Docket, Execution, RedisMessage, RedisMessageID
 from .execution import TaskFunction
@@ -37,7 +36,7 @@ async def default_fallback_task(
 
 async def read_delivery(
     docket: Docket,
-    redis: Redis,
+    redis: RedisClient,
     message_id: RedisMessageID,
     message: RedisMessage,
     *,
