@@ -22,6 +22,7 @@ from typing_extensions import Self
 
 if TYPE_CHECKING:
     from .docket import Docket
+    from .execution import ExecutionState
 
 
 @redis_script
@@ -47,7 +48,10 @@ class ProgressEvent(TypedDict):
 class StateEvent(TypedDict):
     type: Literal["state"]
     key: str
-    state: str
+    # The enum, not its string value: the published payload carries the
+    # value, and subscribe() converts it back so that every event compares
+    # equal to the ExecutionState members.
+    state: "ExecutionState"
     when: str
     worker: str | None
     started_at: str | None

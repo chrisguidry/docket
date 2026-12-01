@@ -148,7 +148,7 @@ async def test_get_result_on_already_failed_task(docket: Docket, worker: Worker)
         await execution.get_result()
 
 
-async def first_state(execution: Execution) -> str:
+async def first_state(execution: Execution) -> ExecutionState:
     """Return the state in the first event that ``subscribe()`` yields."""
     async with aclosing(execution.subscribe()) as events:
         event = await anext(events)

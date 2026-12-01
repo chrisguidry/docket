@@ -936,7 +936,7 @@ class Execution:
                 async def wait_for_completion():
                     async for event in self.subscribe():  # pragma: no branch
                         if event["type"] == "state":
-                            state = ExecutionState(event["state"])
+                            state = event["state"]
                             if state in terminal_states:
                                 # Sync to get latest data including result key
                                 await self.sync()
@@ -1052,10 +1052,10 @@ class Execution:
 
     def _state_event(self) -> StateEvent:
         """Build a state event from this execution's current attributes."""
-        return {  # ty: ignore[invalid-explicit-return]
+        return {
             "type": "state",
             "key": self.key,
-            "state": self.state,  # ty: ignore[invalid-argument-type]
+            "state": self.state,
             "when": self.when.isoformat(),
             "worker": self.worker,
             "started_at": self.started_at.isoformat() if self.started_at else None,
