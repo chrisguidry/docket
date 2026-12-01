@@ -6,10 +6,14 @@ check.  The ``isinstance`` assertions check the same thing at runtime.
 """
 
 import asyncio
+import pickle
+from collections.abc import Callable
 from contextlib import aclosing
 from datetime import datetime, timezone
 from typing import get_type_hints
 
+import cloudpickle
+import pytest
 from typing_extensions import assert_type
 
 from docket import Docket, Execution, ExecutionState
@@ -47,3 +51,14 @@ async def test_subscriber_receives_execution_state_from_read_and_publish(
 
 def test_state_event_type_hints_resolve_at_runtime():
     assert get_type_hints(StateEvent)["state"] is ExecutionState
+
+
+@pytest.mark.parametrize("dumps", [pickle.dumps, cloudpickle.dumps])
+def test_execution_state_pickles_under_docket_execution(
+    dumps: Callable[[object], bytes],
+):
+    """Releases before the enum had its own module can unpickle it."""
+    pickled = dumps(ExecutionState.RUNNING)
+
+    assert b"docket.execution\x94" in pickled
+    assert b"_execution_state" not in pickled

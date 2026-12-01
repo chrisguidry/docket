@@ -23,3 +23,9 @@ class ExecutionState(enum.Enum):
 
     CANCELLED = "cancelled"
     """Task was explicitly cancelled before completion."""
+
+
+# Pickles name a class by its module.  Releases before this module existed
+# defined the enum in docket.execution and can only unpickle it from there,
+# and docket.execution still exports it, so pickles keep that name.
+ExecutionState.__module__ = "docket.execution"
