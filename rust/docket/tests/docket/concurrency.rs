@@ -1,11 +1,12 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use docket::{ConcurrencyLimit, Docket, State, Task};
+use docket::behaviors::{Admission, Admitted, Behavior, Hooks, NotAdmitted};
+use docket::{ConcurrencyLimit, Context, Docket, State, Task, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::support::{Noop, docket, within, worker};
+use crate::support::{Echo, Noop, docket, within, worker};
 
 /// Counts how many handlers run at once, and the most that ever did.
 #[derive(Default)]
@@ -256,4 +257,51 @@ async fn a_parked_task_has_no_worker_or_start_time() {
         (status.state, status.worker, status.started_at),
         (State::Scheduled, None, None)
     );
+}
+
+/// Replaces its own task's key the first time it runs, as when a caller's
+/// replace lands between a worker's claim and the concurrency check.
+struct ReplacedOnce(Arc<AtomicBool>);
+
+impl Admission for ReplacedOnce {
+    async fn admit(&self, ctx: &Context) -> Result<Admitted, NotAdmitted> {
+        if self.0.swap(false, Ordering::SeqCst) {
+            ctx.docket()
+                .replace(Echo::new("new"), ctx.key(), Timestamp::now())
+                .await
+                .unwrap();
+        }
+        Ok(Admitted::now())
+    }
+}
+
+impl<T: Task> Behavior<T> for ReplacedOnce {
+    fn attach(self, hooks: &mut Hooks<'_, T>) {
+        hooks.admission(self);
+    }
+}
+
+/// The delivery that the replace superseded never runs and leaves the
+/// stream at once, without waiting for a redelivery, and the replacement
+/// runs once.
+#[tokio::test]
+async fn a_delivery_replaced_before_its_concurrency_check_does_not_run() {
+    let docket = docket().await;
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&ran);
+    docket
+        .register(move |_ctx, args: Echo| {
+            recorded.lock().unwrap().push(args.text.clone());
+            async { Ok::<_, std::io::Error>(args.text) }
+        })
+        .with(ReplacedOnce(Arc::new(AtomicBool::new(true))))
+        .with(ConcurrencyLimit::new(1));
+    docket.add(Echo::new("old")).key("k").await.unwrap();
+
+    within(10, worker(&docket).run_until_finished())
+        .await
+        .unwrap();
+
+    assert_eq!(*ran.lock().unwrap(), ["new"]);
+    assert_eq!(docket.snapshot().await.unwrap().total_tasks, 0);
 }

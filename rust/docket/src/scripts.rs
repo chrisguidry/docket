@@ -277,6 +277,12 @@ scripts! {
         ],
     }
 
+    /// Takes a cooldown for this call, or finds it taken by another.
+    Cooldown = "cooldown" {
+        keys: [key],
+        args: [token: Text, window_ms: Integer],
+    }
+
     /// Decides whether a debounced call wins its window.
     Debounce = "debounce" {
         keys: [winner_key, seen_key],

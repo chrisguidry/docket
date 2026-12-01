@@ -7,18 +7,33 @@ Sets a Redis key on entry with TTL.
 from __future__ import annotations
 
 import copy
+import uuid
 from datetime import timedelta
 from types import TracebackType
 from typing import Any, Self
 
+from .._lua import Arg, Key, redis_script
+from .._redis import RedisClient
 from ._base import AdmissionBlocked, Dependency, current_docket, current_execution
+
+
+@redis_script
+async def _cooldown(
+    redis: RedisClient,
+    *,
+    key: Key[str],
+    token: Arg[str],
+    window_ms: Arg[int],
+) -> int: ...
 
 
 class Cooldown(Dependency["Cooldown"]):
     """Execute first, drop duplicates within window.
 
-    Sets a Redis key on entry with a TTL equal to the window. If the key
-    already exists, the task is blocked and quietly dropped.
+    Sets a Redis key on entry with a TTL equal to the window, holding a token
+    unique to this check. If the key holds another check's token, the task is
+    blocked and quietly dropped. A client that sends the check again after
+    its connection dropped finds its own token, and the task still runs.
 
     Works both as a default parameter and as ``Annotated`` metadata::
 
@@ -59,8 +74,15 @@ class Cooldown(Dependency["Cooldown"]):
 
         window_ms = int(self.window.total_seconds() * 1000)
 
+        # The token is unique to this call, so a repeat of the script finds
+        # its own token and still admits; see lua/cooldown.lua.
         async with docket.redis() as redis:
-            acquired = await redis.set(cooldown_key, 1, nx=True, px=window_ms)
+            acquired = await _cooldown(
+                redis,
+                key=cooldown_key,
+                token=uuid.uuid4().hex,
+                window_ms=window_ms,
+            )
 
         if not acquired:
             raise AdmissionBlocked(

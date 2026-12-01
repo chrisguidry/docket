@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 
 use resp::{parse_command, reply_end};
-use rules::{Injection, Rule};
+use rules::{Injection, Rule, Sends};
 
 mod resp;
 mod rules;
@@ -73,7 +73,7 @@ impl State {
             reply: rule.reply.clone().unwrap_or(generic),
             close: rule.close,
             delay: rule.delay,
-            forward: rule.forward,
+            sends: rule.sends,
         })
     }
 }
@@ -194,6 +194,9 @@ async fn accept(listener: TcpListener, upstream: String, state: Arc<Mutex<State>
 enum Pending {
     /// The next reply from Redis.
     Forwarded,
+    /// The next reply from Redis, which the client never gets: the reply to
+    /// the first of a command that the proxy sent twice.
+    Swallowed,
     /// An error the proxy made up.
     Injected(Vec<u8>),
     /// The next reply from Redis, which the client gets as this one after
@@ -290,8 +293,10 @@ async fn replies(mut server: OwnedReadHalf, connection: Arc<Connection>) {
                 tokio::time::sleep(delay).await;
             }
             let mut pending = connection.pending.lock().unwrap();
-            if let Some(Pending::Replaced(reply, _)) = pending.pop_front() {
-                out = reply;
+            match pending.pop_front() {
+                Some(Pending::Replaced(reply, _)) => out = reply,
+                Some(Pending::Swallowed) => continue,
+                _ => {}
             }
             // Injected errors wait until the replies ahead of them arrive.
             while let Some(Pending::Injected(_)) = pending.front() {
@@ -302,6 +307,25 @@ async fn replies(mut server: OwnedReadHalf, connection: Arc<Connection>) {
             let _ = connection.to_client.send(out);
         }
     }
+}
+
+/// Sends a command that a rule picked to Redis once or twice, and queues
+/// what the client gets in place of Redis's replies.
+fn forward_injected(
+    connection: &Connection,
+    injection: &Injection,
+    raw: &[u8],
+    forward: &mut Vec<u8>,
+) {
+    let mut pending = connection.pending.lock().unwrap();
+    if injection.sends == Sends::Twice {
+        pending.push_back(Pending::Swallowed);
+        pending.push_back(Pending::Forwarded);
+        forward.extend(raw);
+    } else {
+        pending.push_back(Pending::Replaced(injection.reply.clone(), injection.delay));
+    }
+    forward.extend(raw);
 }
 
 /// Reads the client's commands, and forwards each one or fails it.
@@ -356,11 +380,9 @@ async fn commands(
                 continue;
             }
             if let Some(injection) = &failure
-                && injection.forward
+                && injection.sends != Sends::Never
             {
-                let replaced = Pending::Replaced(injection.reply.clone(), injection.delay);
-                connection.pending.lock().unwrap().push_back(replaced);
-                forward.extend(raw);
+                forward_injected(connection, injection, &raw, &mut forward);
                 continue;
             }
             if let Some(injection) = &failure

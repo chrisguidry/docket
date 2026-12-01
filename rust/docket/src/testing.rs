@@ -70,6 +70,8 @@ pub struct ContextBuilder {
     worker: String,
     behaviors: Vec<Box<dyn Any + Send + Sync>>,
     pub(crate) redelivery_timeout: Duration,
+    /// The generation that the run's message carries.
+    pub(crate) generation: i64,
 }
 
 impl ContextBuilder {
@@ -95,6 +97,7 @@ impl ContextBuilder {
             worker: "test-worker".to_owned(),
             behaviors: Vec::new(),
             redelivery_timeout: Duration::from_mins(5),
+            generation: 1,
         }
     }
 
@@ -153,7 +156,7 @@ impl ContextBuilder {
             function: self.function.clone(),
             args: self.args.to_string(),
             attempt: self.attempt,
-            generation: 1,
+            generation: self.generation,
             trace: HashMap::new(),
         };
         Context::new(Run {

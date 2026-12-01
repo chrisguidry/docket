@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::subject::subject;
 use super::{Admission, AdmissionBlocked, Admitted, Behavior, Hooks, NotAdmitted};
 use crate::context::Context;
+use crate::scripts;
 use crate::task::Task;
 
 /// Lets a task run at most once per `window`; calls inside the window are
@@ -54,25 +55,21 @@ impl Admission for Cooldown {
     async fn admit(&self, ctx: &Context) -> Result<Admitted, NotAdmitted> {
         let base = self.scope.as_deref().unwrap_or(ctx.docket().name());
         let key = format!("{base}:cooldown:{}", subject(ctx, self.field.as_deref()));
-        let window = u64::try_from(self.window.as_millis())
-            .unwrap_or(u64::MAX)
+        let window_ms = i64::try_from(self.window.as_millis())
+            .unwrap_or(i64::MAX)
             .max(1);
-        let set: crate::Result<Option<String>> = async {
-            let mut connection = ctx.docket().connection().await?;
-            redis::cmd("SET")
-                .arg(&key)
-                .arg(1)
-                .arg("NX")
-                .arg("PX")
-                .arg(window)
-                .query_async(&mut connection)
-                .await
-                .map_err(Into::into)
+        // The token is unique to this call, so a repeat of the script finds
+        // its own token and still admits; see protocol/cooldown.lua.
+        let call = scripts::Cooldown {
+            key,
+            token: uuid::Uuid::now_v7().to_string(),
+            window_ms,
         }
-        .await;
+        .call();
+        let set = super::run_script::<i64>(ctx.docket(), &call).await;
         match set {
-            Ok(Some(_)) => Ok(Admitted::now()),
-            Ok(None) => Err(AdmissionBlocked::new("the task is cooling down")
+            Ok(1) => Ok(Admitted::now()),
+            Ok(_) => Err(AdmissionBlocked::new("the task is cooling down")
                 .drop_task()
                 .into()),
             Err(error) => Err(NotAdmitted::failed(format!(

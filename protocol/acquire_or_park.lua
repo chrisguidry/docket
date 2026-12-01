@@ -42,14 +42,61 @@ end
 -- atomically.  Returns 1 if acquired (task should run), 0 if parked
 -- (the inflight stream message has been XACK+XDEL'd and re-XADD'd
 -- into the waiter stream; caller raises ConcurrencyBlocked(handled=True)
--- so the worker takes no further action).
+-- so the worker takes no further action).  It also returns 0 for a
+-- delivery that a newer one superseded, after acking and deleting its
+-- message and writing nothing else.
+--
+-- A client can send this script again after its connection dropped before
+-- the reply, though Redis already ran it.  A repeat of a first run that
+-- acquired finds its slot scored at current_time, so current_time must be
+-- unique to each call.  A repeat of a first run that parked finds the
+-- generation that the park raised.
 
--- If this task already has a slot (previous delivery attempt), only a
--- redelivery with a stale original holder can take it over.  Otherwise we
--- must not run a second time alongside a still-live peer.
+-- The task's record holds the generation of its newest delivery.  One
+-- newer than this delivery's message means something superseded this
+-- delivery after its claim: a first run of this call parked the task and
+-- moved it to the waiter stream (a release may since have woken it), or a
+-- replace, a reschedule, or another delivery's park put a newer run in
+-- place.  That newer run is the one to run, so this delivery acks and
+-- deletes its message, as claim.lua does for a superseded delivery, and
+-- returns 0, which the caller handles by doing nothing more.  Without the
+-- ack, the message would stay pending until its redelivery, and if the key
+-- is used again by then, a record that restarted at generation 1 would let
+-- it run with its old arguments.  After a park, the message is already
+-- gone, so the ack and the delete change nothing.  Generation 0 means a
+-- message from before generations were tracked, which claim.lua does not
+-- check either.
+local message_generation = 0
+for i = message_start, #ARGV, 2 do
+    if ARGV[i] == 'generation' then
+        message_generation = tonumber(ARGV[i + 1]) or 0
+    end
+end
+if message_generation > 0 then
+    local stored = tonumber(redis.call('HGET', runs_key, 'generation') or 0)
+    if stored > message_generation then
+        redis.call('XACK', stream_key, worker_group_name, message_id)
+        redis.call('XDEL', stream_key, message_id)
+        return 0
+    end
+end
+
+-- A task that already holds a slot either took it in a first run of this
+-- call, or holds it from an earlier delivery.  In the second case only a
+-- redelivery whose original holder went stale can take it over, so the
+-- task never runs twice alongside a live peer.
 local slot_time = redis.call('ZSCORE', slots_key, task_key)
 if slot_time then
     slot_time = tonumber(slot_time)
+    -- A slot scored at exactly this call's current_time was taken by a
+    -- first run of this call.  Without this, the repeat would park the task
+    -- behind its own slot, which nothing renews until it goes stale.  The
+    -- score round-trips exactly, because Redis writes a score with enough
+    -- digits to read back the same double.
+    if slot_time == current_time then
+        redis.call('EXPIRE', slots_key, key_ttl)
+        return 1
+    end
     if is_redelivery and slot_time <= stale_threshold then
         redis.call('ZADD', slots_key, current_time, task_key)
         redis.call('EXPIRE', slots_key, key_ttl)

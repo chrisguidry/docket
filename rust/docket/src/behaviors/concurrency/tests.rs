@@ -4,7 +4,7 @@ use std::time::Duration;
 use redis::AsyncCommands;
 use rstest::rstest;
 
-use super::{PARKED_DEPTH_BATCH, cancel_unless_parked, hold, parked_depth};
+use super::{PARKED_DEPTH_BATCH, acquire_or_park, cancel_unless_parked, hold, parked_depth};
 use crate::behaviors::tests::{Attach, Logs, Noop, admit, blocked, context, memory, unreachable};
 use crate::behaviors::{Behavior, ConcurrencyLimit, Released};
 use crate::docket::Docket;
@@ -29,6 +29,62 @@ async fn a_release_wakes_the_task_parked_behind_it() {
     release(Released::Ran).await;
 
     assert_eq!(scheduled_keys(&docket).await, ["b"]);
+}
+
+/// Runs the admission script that `call` holds, as a client sends it.
+async fn send(docket: &Docket, call: &crate::scripts::Call) -> i64 {
+    let mut connection = docket.connection().await.unwrap();
+    call.run(&mut connection).await.unwrap()
+}
+
+/// A client sent the admission script again after the first send parked the
+/// task, and the holder's release woke the task in between.  The repeat must
+/// not take the freed slot, or the task runs twice: now and when woken.
+#[tokio::test]
+async fn a_repeated_park_leaves_the_task_to_its_wake() {
+    let docket = memory().await;
+    let holder = admit(ONE_AT_A_TIME, context(&docket, "a")).await;
+    let parked = context(&docket, "b");
+    let slots = docket.keys().concurrency(None, "noop");
+    // A scheduled task's record holds the generation its message carries.
+    let mut redis = docket.redis().await.unwrap();
+    let _: i64 = redis
+        .hset(docket.keys().runs("b"), "generation", 1)
+        .await
+        .unwrap();
+    let call = acquire_or_park(&parked, &parked.delivery().message, &slots, 1, 1_000.0, 60);
+
+    let first = send(&docket, &call).await;
+    let release = holder.ok().unwrap().release.unwrap();
+    release(Released::Ran).await;
+    let repeat = send(&docket, &call).await;
+
+    assert_eq!((first, repeat), (0, 0));
+    assert_eq!(scheduled_keys(&docket).await, ["b"]);
+}
+
+/// A message from before generations were tracked carries generation 0,
+/// and is admitted whatever generation the task's record holds.
+#[tokio::test]
+async fn a_delivery_without_a_generation_is_admitted() {
+    let docket = memory().await;
+    let ctx = context(&docket, "a");
+    let mut redis = docket.redis().await.unwrap();
+    let _: i64 = redis
+        .hset(docket.keys().runs("a"), "generation", 5)
+        .await
+        .unwrap();
+    let mut message = ctx.delivery().message.clone();
+    message.generation = 0;
+    let slots = docket.keys().concurrency(None, "noop");
+
+    let acquired = send(
+        &docket,
+        &acquire_or_park(&ctx, &message, &slots, 1, 1_000.0, 60),
+    )
+    .await;
+
+    assert_eq!(acquired, 1);
 }
 
 /// The count of parked tasks, as a heartbeat reads it.
@@ -76,6 +132,19 @@ async fn scavenge(docket: &Docket) -> i64 {
     .unwrap()
 }
 
+/// The context of the delivery that a wake gave the parked task `key`, whose
+/// message carries the generation that the wake raised.
+async fn woken(docket: &Docket, key: &str) -> crate::context::Context {
+    let mut redis = docket.redis().await.unwrap();
+    let mut builder =
+        crate::testing::ContextBuilder::named(docket, "noop", serde_json::json!({})).key(key);
+    builder.generation = redis
+        .hget(docket.keys().runs(key), "generation")
+        .await
+        .unwrap();
+    builder.build()
+}
+
 #[tokio::test]
 async fn the_parked_depth_counts_the_tasks_behind_a_limit() {
     let docket = memory().await;
@@ -95,7 +164,7 @@ async fn the_parked_depth_counts_the_tasks_behind_a_limit() {
     assert_eq!(depth(&docket).await, 1);
 
     // The woken task takes the slot, and its release wakes the last waiter.
-    let woken = admit(ONE_AT_A_TIME, context(&docket, "b")).await;
+    let woken = admit(ONE_AT_A_TIME, woken(&docket, "b").await).await;
     let release = woken.ok().unwrap().release.unwrap();
     release(Released::Ran).await;
     assert_eq!(depth(&docket).await, 0);

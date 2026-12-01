@@ -13,7 +13,7 @@ type Matcher = Box<dyn Fn(&[Vec<u8>]) -> bool + Send>;
 /// RESP reply, or with a generic error when `reply` is `None`.
 ///
 /// `close` wins over the other two: the reply goes out at once, unsent to
-/// Redis.  Otherwise `forward` decides whether Redis runs the command, and
+/// Redis.  Otherwise `sends` decides whether Redis runs the command, and
 /// in both cases the reply waits for `delay`.
 pub(super) struct Rule {
     pub(super) matches: Matcher,
@@ -23,14 +23,26 @@ pub(super) struct Rule {
     /// away partway through one.
     pub(super) close: bool,
     /// How long the reply waits, which holds up the connection's later
-    /// replies too.  Without `forward`, the wait also holds back the
+    /// replies too.  When Redis does not run it, the wait also holds back the
     /// commands that arrived ahead of this one in the same read.
     pub(super) delay: Duration,
-    /// Sends the command to Redis, and gives the client `reply` in place of
-    /// Redis's reply.
-    pub(super) forward: bool,
+    /// How many times the command goes to Redis.
+    pub(super) sends: Sends,
     /// Picks only commands on connections that have subscribed.
     pub(super) subscribers_only: bool,
+}
+
+/// How many times the proxy sends a command that a rule picked to Redis.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sends {
+    /// Never: the client gets `reply`.
+    Never,
+    /// Once, and the client gets `reply` in place of Redis's reply.
+    Once,
+    /// Twice, and the client gets only the second reply, as when a client
+    /// sends a command again after its connection dropped before the reply,
+    /// though Redis had already run it.
+    Twice,
 }
 
 /// What the proxy does for one command that a rule picked.
@@ -38,7 +50,7 @@ pub(super) struct Injection {
     pub(super) reply: Vec<u8>,
     pub(super) close: bool,
     pub(super) delay: Duration,
-    pub(super) forward: bool,
+    pub(super) sends: Sends,
 }
 
 impl Rule {
@@ -53,7 +65,7 @@ impl Rule {
             reply,
             close: false,
             delay: Duration::ZERO,
-            forward: false,
+            sends: Sends::Never,
             subscribers_only: false,
         }
     }
@@ -151,8 +163,18 @@ impl Proxy {
     pub fn replace_script_reply(&self, source: &str, reply: &[u8], delay: Duration) {
         let rule = script_rule(source, 1, Some(reply.to_vec()));
         self.add(Rule {
-            forward: true,
+            sends: Sends::Once,
             delay,
+            ..rule
+        });
+    }
+
+    /// Sends the next run of the Lua script with this source to Redis twice,
+    /// and gives the client the second reply.
+    pub fn repeat_script(&self, source: &str) {
+        let rule = script_rule(source, 1, None);
+        self.add(Rule {
+            sends: Sends::Twice,
             ..rule
         });
     }
