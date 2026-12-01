@@ -55,9 +55,17 @@ end
 -- finds its token there while the task holds a slot runs, as the first run
 -- would have had its reply arrived: even when a replace has since put a
 -- newer delivery in place, which parks behind that slot and is woken by its
--- release.  If the task's record is deleted between the first run and the
--- repeat (a cancel or a clear with no execution TTL), the repeat cannot
--- find its token and parks behind its own slot until the slot goes stale.
+-- release.
+--
+-- A cancel with no execution TTL between the first run and the repeat
+-- deletes the task's record, so the repeat cannot find its token.  The
+-- repeat parks behind its own slot, and the park writes the record back, so
+-- the cancelled task runs about one redelivery timeout later, once that slot
+-- goes stale.  A cancel followed by a replace resets the record, because
+-- schedule.lua keeps only its generation, so slot_token is gone: the repeat
+-- is superseded, and the replacement waits behind the unreleased slot until
+-- the slot goes stale.  The reset does not carry slot_token over, because
+-- the repeat would then run the cancelled task's old arguments.
 if redis.call('ZSCORE', slots_key, task_key)
     and redis.call('HGET', runs_key, 'slot_token') == token then
     redis.call('EXPIRE', slots_key, key_ttl)

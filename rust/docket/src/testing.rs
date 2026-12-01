@@ -74,6 +74,8 @@ pub struct ContextBuilder {
     pub(crate) generation: i64,
     /// Whether the run's delivery is a redelivery.
     pub(crate) redelivered: bool,
+    /// The stream id of the run's message.
+    pub(crate) message_id: String,
 }
 
 impl ContextBuilder {
@@ -101,6 +103,7 @@ impl ContextBuilder {
             redelivery_timeout: Duration::from_mins(5),
             generation: 1,
             redelivered: false,
+            message_id: "0-1".to_owned(),
         }
     }
 
@@ -172,7 +175,7 @@ impl ContextBuilder {
             args: self.args,
             behaviors: self.behaviors,
             delivery: Delivery {
-                message_id: "0-1".to_owned(),
+                message_id: self.message_id,
                 message,
                 redelivered: self.redelivered,
                 redelivery_timeout: self.redelivery_timeout,

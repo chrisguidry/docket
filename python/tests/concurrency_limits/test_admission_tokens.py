@@ -42,9 +42,16 @@ async def admit(docket: Docket, slots: str, key_leak_checker: KeyCountChecker) -
     """Sends the admission script for a delivery of task `k` under a limit of
     one, at the same instant every time.  The task's record holds generation
     1, as a scheduled task's record holds the generation its message carries.
-    Parked waiters stay behind, so the docket's keys are exempt from the
-    leak check."""
-    key_leak_checker.add_pattern_exemption(f"{docket.prefix}:*")
+    The record, the parked waiter, and the waiter indexes stay behind with no
+    expiry, as for a task that has not run, so those keys alone are exempt
+    from the leak check."""
+    for key in (
+        f"{docket.prefix}:runs:k",
+        f"{slots}:waiters",
+        docket.waiter_index_key,
+        docket.parked_total_key,
+    ):
+        key_leak_checker.add_exemption(key)
     async with docket.redis() as redis:
         await redis.hset(f"{docket.prefix}:runs:k", "generation", "1")
 

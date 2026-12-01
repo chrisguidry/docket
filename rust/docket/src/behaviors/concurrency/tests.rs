@@ -64,9 +64,16 @@ async fn a_repeated_park_leaves_the_task_to_its_wake() {
     assert_eq!(scheduled_keys(&docket).await, ["b"]);
 }
 
-/// The context of a delivery of the noop task under `key` whose message
-/// carries `generation`, the same as the task's record.
-async fn delivered(docket: &Docket, key: &str, generation: i64, redelivered: bool) -> Context {
+/// The context of a delivery of the noop task under `key`, as the stream
+/// message `message_id`, whose message carries `generation`, the same as the
+/// task's record.
+async fn delivered(
+    docket: &Docket,
+    key: &str,
+    message_id: &str,
+    generation: i64,
+    redelivered: bool,
+) -> Context {
     let mut redis = docket.redis().await.unwrap();
     let _: i64 = redis
         .hset(docket.keys().runs(key), "generation", generation)
@@ -76,6 +83,7 @@ async fn delivered(docket: &Docket, key: &str, generation: i64, redelivered: boo
         crate::testing::ContextBuilder::named(docket, "noop", serde_json::json!({})).key(key);
     builder.generation = generation;
     builder.redelivered = redelivered;
+    message_id.clone_into(&mut builder.message_id);
     builder.build()
 }
 
@@ -91,8 +99,8 @@ fn one_at_a_time(docket: &Docket, ctx: &Context) -> crate::scripts::Call {
 #[tokio::test]
 async fn another_delivery_at_the_same_instant_parks() {
     let docket = memory().await;
-    let first = delivered(&docket, "k", 1, false).await;
-    let second = delivered(&docket, "k", 1, false).await;
+    let first = delivered(&docket, "k", "0-1", 1, false).await;
+    let second = delivered(&docket, "k", "0-2", 1, false).await;
 
     let first = send(&docket, &one_at_a_time(&docket, &first)).await;
     let second = send(&docket, &one_at_a_time(&docket, &second)).await;
@@ -106,11 +114,11 @@ async fn another_delivery_at_the_same_instant_parks() {
 #[tokio::test]
 async fn a_repeat_of_an_acquire_that_a_replace_superseded_runs_once() {
     let docket = memory().await;
-    let original = delivered(&docket, "k", 1, false).await;
+    let original = delivered(&docket, "k", "0-1", 1, false).await;
     let call = one_at_a_time(&docket, &original);
 
     let first = send(&docket, &call).await;
-    let replacement = delivered(&docket, "k", 2, false).await;
+    let replacement = delivered(&docket, "k", "0-2", 2, false).await;
     let replacement = send(&docket, &one_at_a_time(&docket, &replacement)).await;
     let repeat = send(&docket, &call).await;
     let slots = docket.keys().concurrency(None, "noop");
@@ -139,7 +147,7 @@ async fn a_repeat_of_a_takeover_of_its_own_stale_slot_is_admitted() {
     let slots = docket.keys().concurrency(None, "noop");
     let mut redis = docket.redis().await.unwrap();
     let _: i64 = redis.zadd(&slots, "k", 1.0).await.unwrap();
-    let redelivery = delivered(&docket, "k", 1, true).await;
+    let redelivery = delivered(&docket, "k", "0-1", 1, true).await;
     let call = one_at_a_time(&docket, &redelivery);
 
     let first = send(&docket, &call).await;
