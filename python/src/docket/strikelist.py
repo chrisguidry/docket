@@ -34,7 +34,7 @@ from ._telemetry import suppress_instrumentation
 if TYPE_CHECKING:
     from .execution import Execution
 
-from ._redis import RedisClient, RedisConnection
+from ._redis import RedisClient, RedisConnection, RedisMessageID
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -545,7 +545,7 @@ class StrikeList:
 
         assert self._redis is not None
 
-        last_id = "0-0"
+        last_id: RedisMessageID = b"0-0"
         initial_load_complete = False
         while True:
             try:
@@ -565,10 +565,10 @@ class StrikeList:
     async def _read_strikes(
         self,
         r: RedisClient,
-        last_id: str,
+        last_id: RedisMessageID,
         initial_load_complete: bool,
         strikes_in_effect: Any,
-    ) -> tuple[str, bool]:
+    ) -> tuple[RedisMessageID, bool]:
         """Read and process strike messages from Redis stream.
 
         Returns:
@@ -597,8 +597,19 @@ class StrikeList:
 
         for _, messages in streams:
             for message_id, message in messages:
-                last_id = message_id  # ty: ignore[invalid-assignment]
-                instruction = StrikeInstruction.from_message(message)
+                last_id = message_id
+                # Skip an entry that cannot be read.  Raising would end this
+                # read with last_id still before the entry, so every retry
+                # would read it again and no later strike would take effect.
+                try:
+                    instruction = StrikeInstruction.from_message(message)
+                except Exception:
+                    logger.warning(
+                        "Skipping unreadable strike instruction %r",
+                        message_id,
+                        exc_info=True,
+                    )
+                    continue
                 self.update(instruction)
                 logger.info(
                     "%s %r",
