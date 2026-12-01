@@ -8,10 +8,12 @@ check.  The ``isinstance`` assertions check the same thing at runtime.
 import asyncio
 from contextlib import aclosing
 from datetime import datetime, timezone
+from typing import get_type_hints
 
 from typing_extensions import assert_type
 
 from docket import Docket, Execution, ExecutionState
+from docket.execution import StateEvent
 
 
 async def the_task() -> None: ...
@@ -41,3 +43,7 @@ async def test_subscriber_receives_execution_state_from_read_and_publish(
     assert_type(published["state"], ExecutionState)
     assert isinstance(read["state"], ExecutionState)
     assert published["state"] is ExecutionState.RUNNING
+
+
+def test_state_event_type_hints_resolve_at_runtime():
+    assert get_type_hints(StateEvent)["state"] is ExecutionState

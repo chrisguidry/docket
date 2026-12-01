@@ -14,6 +14,7 @@ from typing import (
     TypedDict,
 )
 
+from ._execution_state import ExecutionState
 from ._lua import Arg, Args, Key, redis_script
 from ._redis import Pipeline, RedisClient
 
@@ -22,7 +23,6 @@ from typing_extensions import Self
 
 if TYPE_CHECKING:
     from .docket import Docket
-    from .execution import ExecutionState
 
 
 @redis_script
@@ -51,7 +51,7 @@ class StateEvent(TypedDict):
     # The enum, not its string value: the published payload carries the
     # value, and subscribe() converts it back so that every event compares
     # equal to the ExecutionState members.
-    state: "ExecutionState"
+    state: ExecutionState
     when: str
     worker: str | None
     started_at: str | None

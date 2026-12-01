@@ -38,6 +38,7 @@ from uncalled_for.introspection import (
 )
 
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
+from ._execution_state import ExecutionState
 from ._execution_scripts import _claim, _schedule, _terminal
 from ._redis import (
     RedisClient,
@@ -189,28 +190,6 @@ def get_signature(function: Callable[..., Any]) -> inspect.Signature:
     signature = _uncalled_for_get_signature(function)
     CACHE_SIZE.set(len(_signature_cache), {"cache": "signature"})
     return signature
-
-
-class ExecutionState(enum.Enum):
-    """Lifecycle states for task execution."""
-
-    SCHEDULED = "scheduled"
-    """Task is scheduled and waiting in the queue for its execution time."""
-
-    QUEUED = "queued"
-    """Task has been moved to the stream and is ready to be claimed by a worker."""
-
-    RUNNING = "running"
-    """Task is currently being executed by a worker."""
-
-    COMPLETED = "completed"
-    """Task execution finished successfully."""
-
-    FAILED = "failed"
-    """Task execution failed."""
-
-    CANCELLED = "cancelled"
-    """Task was explicitly cancelled before completion."""
 
 
 class Disposition(enum.Enum):
