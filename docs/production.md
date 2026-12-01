@@ -94,7 +94,10 @@ Workers started through the CLI or `Worker.run()` catch `SIGTERM` and `SIGINT` a
 
 When embedding a worker in another framework, use `worker.run_forever()` or
 `worker.run_until_finished()` within the worker's async context manager. These
-methods leave signal handling to the host framework.
+methods leave signal handling to the host framework. If the host cancels the
+worker task, the worker drains in-flight tasks before propagating
+`asyncio.CancelledError`. A timeout around the run can therefore take longer
+than its deadline while those tasks finish.
 
 ## Connection Management
 

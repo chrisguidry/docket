@@ -882,6 +882,7 @@ class Worker:
                     len(active_tasks),
                     extra=log_context,
                 )
+            raise
         finally:
             session.stopping.set()
             if self._heartbeat_task is not None:
