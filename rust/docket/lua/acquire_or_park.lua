@@ -64,20 +64,20 @@ if redis.call('ZSCORE', slots_key, task_key)
     return 1
 end
 
--- The task's record holds the generation of its newest delivery.  One
--- newer than this delivery's message means something superseded this
--- delivery after its claim: a first run of this call parked the task, which
--- raised the generation, and moved it to the waiter stream (a release may since have woken it), or a
--- replace, a reschedule, or another delivery's park put a newer run in
--- place.  That newer run is the one to run, so this delivery acks and
--- deletes its message, as claim.lua does for a superseded delivery, and
--- returns 0, which the caller handles by doing nothing more.  Without the
+-- The task's record holds the generation of its newest delivery.  One newer
+-- than this delivery's message means something superseded this delivery
+-- after its claim: a first run of this call parked the task, which raised
+-- the generation, and moved it to the waiter stream (a release may since
+-- have woken it), or a replace, a reschedule, or another delivery's park put
+-- a newer run in place.  That newer run is the one to run, so this delivery
+-- acks and deletes its message, as claim.lua does for a superseded delivery,
+-- and returns 0, which the caller handles by doing nothing more.  Without the
 -- ack, the message would stay pending until its redelivery, and if the key
 -- is used again by then, a record that restarted at generation 1 would let
--- it run with its old arguments.  After a park, the message is already
--- gone, so the ack and the delete change nothing.  Generation 0 means a
--- message from before generations were tracked, which claim.lua does not
--- check either.
+-- it run with its old arguments.  After a park, the message is already gone,
+-- so the ack and the delete change nothing.  Generation 0 means a message
+-- from before generations were tracked, which claim.lua does not check
+-- either.
 local message_generation = 0
 for i = message_start, #ARGV, 2 do
     if ARGV[i] == 'generation' then
