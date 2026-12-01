@@ -154,3 +154,19 @@ async fn a_rate_limit_admits_up_to_its_limit(#[case] attach: Attach, #[case] res
     assert_eq!(second.reason(), "the rate limit is reached");
     assert_eq!(second.reschedule, reschedule);
 }
+
+/// Two runs of one key admitted in the same millisecond are two entries in
+/// the window, not one admission sent twice.
+#[tokio::test]
+async fn two_admissions_of_one_key_in_one_millisecond_count_twice() {
+    let docket = memory().await;
+    let limit = RateLimit::new(1);
+    let ctx = context(&docket, "k");
+    let (first, _) = limit.count(&ctx, "limited", 1_000_000);
+    let (second, _) = limit.count(&ctx, "limited", 1_000_000);
+
+    let first: (i64, i64) = super::run_script(&docket, &first).await.unwrap();
+    let second: (i64, i64) = super::run_script(&docket, &second).await.unwrap();
+
+    assert_eq!((first.0, second.0), (1, 2));
+}

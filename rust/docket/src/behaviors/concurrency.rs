@@ -158,6 +158,9 @@ fn acquire_or_park(
         worker_group_name: WORKER_GROUP.to_owned(),
         state_channel: keys.state(key),
         state_payload: payload.to_string(),
+        // Made once for this admission, so a client that sends the call
+        // again sends the same token; see protocol/acquire_or_park.lua.
+        token: uuid::Uuid::now_v7().to_string(),
         message: message.fields(),
     }
     .call()

@@ -7,6 +7,7 @@ use rstest::rstest;
 use super::{PARKED_DEPTH_BATCH, acquire_or_park, cancel_unless_parked, hold, parked_depth};
 use crate::behaviors::tests::{Attach, Logs, Noop, admit, blocked, context, memory, unreachable};
 use crate::behaviors::{Behavior, ConcurrencyLimit, Released};
+use crate::context::Context;
 use crate::docket::Docket;
 
 const ONE_AT_A_TIME: Attach = |hooks| ConcurrencyLimit::new(1).attach(hooks);
@@ -61,6 +62,90 @@ async fn a_repeated_park_leaves_the_task_to_its_wake() {
 
     assert_eq!((first, repeat), (0, 0));
     assert_eq!(scheduled_keys(&docket).await, ["b"]);
+}
+
+/// The context of a delivery of the noop task under `key` whose message
+/// carries `generation`, the same as the task's record.
+async fn delivered(docket: &Docket, key: &str, generation: i64, redelivered: bool) -> Context {
+    let mut redis = docket.redis().await.unwrap();
+    let _: i64 = redis
+        .hset(docket.keys().runs(key), "generation", generation)
+        .await
+        .unwrap();
+    let mut builder =
+        crate::testing::ContextBuilder::named(docket, "noop", serde_json::json!({})).key(key);
+    builder.generation = generation;
+    builder.redelivered = redelivered;
+    builder.build()
+}
+
+/// The admission script for `ctx` under a limit of one, at the same instant
+/// every time.
+fn one_at_a_time(docket: &Docket, ctx: &Context) -> crate::scripts::Call {
+    let slots = docket.keys().concurrency(None, "noop");
+    acquire_or_park(ctx, &ctx.delivery().message, &slots, 1, 1_000.0, 60)
+}
+
+/// Only the token tells a repeat from a distinct delivery, so a delivery of
+/// the same key that arrives in the same instant still parks.
+#[tokio::test]
+async fn another_delivery_at_the_same_instant_parks() {
+    let docket = memory().await;
+    let first = delivered(&docket, "k", 1, false).await;
+    let second = delivered(&docket, "k", 1, false).await;
+
+    let first = send(&docket, &one_at_a_time(&docket, &first)).await;
+    let second = send(&docket, &one_at_a_time(&docket, &second)).await;
+
+    assert_eq!((first, second), (1, 0));
+}
+
+/// The first send took the slot, and a replace put a newer delivery in
+/// place, which parks behind that slot.  The repeat runs, as the first send
+/// would have, and its release wakes the replacement.
+#[tokio::test]
+async fn a_repeat_of_an_acquire_that_a_replace_superseded_runs_once() {
+    let docket = memory().await;
+    let original = delivered(&docket, "k", 1, false).await;
+    let call = one_at_a_time(&docket, &original);
+
+    let first = send(&docket, &call).await;
+    let replacement = delivered(&docket, "k", 2, false).await;
+    let replacement = send(&docket, &one_at_a_time(&docket, &replacement)).await;
+    let repeat = send(&docket, &call).await;
+    let slots = docket.keys().concurrency(None, "noop");
+    let waiters = format!("{slots}:waiters");
+    let held = hold(
+        docket.clone(),
+        slots.clone(),
+        waiters.clone(),
+        "k".to_owned(),
+        1,
+        Duration::from_mins(5),
+        60,
+    );
+    held.release.unwrap()(Released::Ran).await;
+
+    assert_eq!((first, replacement, repeat), (1, 0, 1));
+    let mut redis = docket.redis().await.unwrap();
+    assert_eq!(redis.zcard::<_, u64>(&slots).await.unwrap(), 0);
+    assert_eq!(redis.xlen::<_, u64>(&waiters).await.unwrap(), 0);
+    assert_eq!(scheduled_keys(&docket).await, ["k"]);
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_takeover_of_its_own_stale_slot_is_admitted() {
+    let docket = memory().await;
+    let slots = docket.keys().concurrency(None, "noop");
+    let mut redis = docket.redis().await.unwrap();
+    let _: i64 = redis.zadd(&slots, "k", 1.0).await.unwrap();
+    let redelivery = delivered(&docket, "k", 1, true).await;
+    let call = one_at_a_time(&docket, &redelivery);
+
+    let first = send(&docket, &call).await;
+    let repeat = send(&docket, &call).await;
+
+    assert_eq!((first, repeat), (1, 1));
 }
 
 /// A message from before generations were tracked carries generation 0,

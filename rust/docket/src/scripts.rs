@@ -226,6 +226,7 @@ scripts! {
             worker_group_name: Text,
             state_channel: Text,
             state_payload: Text,
+            token: Text,
         ],
         rest: message,
     }

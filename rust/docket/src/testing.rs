@@ -72,6 +72,8 @@ pub struct ContextBuilder {
     pub(crate) redelivery_timeout: Duration,
     /// The generation that the run's message carries.
     pub(crate) generation: i64,
+    /// Whether the run's delivery is a redelivery.
+    pub(crate) redelivered: bool,
 }
 
 impl ContextBuilder {
@@ -98,6 +100,7 @@ impl ContextBuilder {
             behaviors: Vec::new(),
             redelivery_timeout: Duration::from_mins(5),
             generation: 1,
+            redelivered: false,
         }
     }
 
@@ -171,7 +174,7 @@ impl ContextBuilder {
             delivery: Delivery {
                 message_id: "0-1".to_owned(),
                 message,
-                redelivered: false,
+                redelivered: self.redelivered,
                 redelivery_timeout: self.redelivery_timeout,
             },
         })

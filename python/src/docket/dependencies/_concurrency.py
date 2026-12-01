@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, AsyncIterator, Self, overload
@@ -69,6 +70,7 @@ async def _acquire_or_park(
     worker_group_name: Arg[str],
     state_channel: Arg[str],
     state_payload: Arg[str],
+    token: Arg[str],
     message: Args[dict[bytes, bytes]],
 ) -> int: ...
 
@@ -322,6 +324,9 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
         # Folding acquire-and-park together closes a race where a slot holder
         # releases in the gap between an acquire failure and a Python-side
         # park, leaving the blocked task with nothing to wake it.
+        # Made once for this admission, so a client that sends the script
+        # again sends the same token; see lua/acquire_or_park.lua.
+        token = uuid.uuid4().hex
         park_state_payload = json.dumps(
             {"type": "state", "key": execution.key, "state": "scheduled"}
         )
@@ -344,6 +349,7 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                 worker_group_name=docket.worker_group_name,
                 state_channel=f"{docket.prefix}:state:{execution.key}",
                 state_payload=park_state_payload,
+                token=token,
                 message=message,
             )
 

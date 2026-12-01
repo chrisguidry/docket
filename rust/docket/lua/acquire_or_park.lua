@@ -14,7 +14,8 @@ local message_id = ARGV[7]
 local worker_group_name = ARGV[8]
 local state_channel = ARGV[9]
 local state_payload = ARGV[10]
-local message_start = 11
+local token = ARGV[11]
+local message_start = 12
 
 -- Records how many tasks are parked on this stream, and moves the docket's
 -- total by the difference from the count recorded before.  A count that is
@@ -47,15 +48,26 @@ end
 -- message and writing nothing else.
 --
 -- A client can send this script again after its connection dropped before
--- the reply, though Redis already ran it.  A repeat of a first run that
--- acquired finds its slot scored at current_time, so current_time must be
--- unique to each call.  A repeat of a first run that parked finds the
--- generation that the park raised.
+-- the reply, though Redis already ran it.  The caller makes token once for
+-- each admission, so a repeat carries the same token and a distinct
+-- delivery of the same key carries another.  A first run that acquired
+-- writes its token to the task's record as slot_token, and a repeat that
+-- finds its token there while the task holds a slot runs, as the first run
+-- would have had its reply arrived: even when a replace has since put a
+-- newer delivery in place, which parks behind that slot and is woken by its
+-- release.  If the task's record is deleted between the first run and the
+-- repeat (a cancel or a clear with no execution TTL), the repeat cannot
+-- find its token and parks behind its own slot until the slot goes stale.
+if redis.call('ZSCORE', slots_key, task_key)
+    and redis.call('HGET', runs_key, 'slot_token') == token then
+    redis.call('EXPIRE', slots_key, key_ttl)
+    return 1
+end
 
 -- The task's record holds the generation of its newest delivery.  One
 -- newer than this delivery's message means something superseded this
--- delivery after its claim: a first run of this call parked the task and
--- moved it to the waiter stream (a release may since have woken it), or a
+-- delivery after its claim: a first run of this call parked the task, which
+-- raised the generation, and moved it to the waiter stream (a release may since have woken it), or a
 -- replace, a reschedule, or another delivery's park put a newer run in
 -- place.  That newer run is the one to run, so this delivery acks and
 -- deletes its message, as claim.lua does for a superseded delivery, and
@@ -81,31 +93,24 @@ if message_generation > 0 then
     end
 end
 
--- A task that already holds a slot either took it in a first run of this
--- call, or holds it from an earlier delivery.  In the second case only a
--- redelivery whose original holder went stale can take it over, so the
--- task never runs twice alongside a live peer.
+-- A task that already holds a slot holds it from an earlier delivery.  Only
+-- a redelivery whose original holder went stale can take it over, so the
+-- task never runs twice alongside a live peer.  Each acquire below records
+-- this call's token, so that a repeat of it runs.
 local slot_time = redis.call('ZSCORE', slots_key, task_key)
 if slot_time then
     slot_time = tonumber(slot_time)
-    -- A slot scored at exactly this call's current_time was taken by a
-    -- first run of this call.  Without this, the repeat would park the task
-    -- behind its own slot, which nothing renews until it goes stale.  The
-    -- score round-trips exactly, because Redis writes a score with enough
-    -- digits to read back the same double.
-    if slot_time == current_time then
-        redis.call('EXPIRE', slots_key, key_ttl)
-        return 1
-    end
     if is_redelivery and slot_time <= stale_threshold then
         redis.call('ZADD', slots_key, current_time, task_key)
         redis.call('EXPIRE', slots_key, key_ttl)
+        redis.call('HSET', runs_key, 'slot_token', token)
         return 1
     end
 else
     if redis.call('ZCARD', slots_key) < max_concurrent then
         redis.call('ZADD', slots_key, current_time, task_key)
         redis.call('EXPIRE', slots_key, key_ttl)
+        redis.call('HSET', runs_key, 'slot_token', token)
         return 1
     end
 
@@ -115,6 +120,7 @@ else
         redis.call('ZREM', slots_key, stale_slots[1])
         redis.call('ZADD', slots_key, current_time, task_key)
         redis.call('EXPIRE', slots_key, key_ttl)
+        redis.call('HSET', runs_key, 'slot_token', token)
         return 1
     end
 end

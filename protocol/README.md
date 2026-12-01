@@ -23,11 +23,12 @@ declaration of a script against this header.
 A client can send a script again after its connection drops before the
 reply, even when Redis already ran it, so a script can run twice with the same
 keys and arguments.  `cooldown.lua`, `ratelimit.lua`, and `acquire_or_park.lua`
-recognize a run of their own call by an argument that the caller makes unique
-to each call (`token`, `member`, and `current_time`), and a caller that reuses
-one of those values gets the reply of the earlier call.  `acquire_or_park.lua`
-also takes no action for a delivery whose task's record holds a newer
-generation than its message, which covers a repeat of a run that parked.
+recognize a run of their own call by a token that the caller makes once for
+each admission and sends as `token`, or as part of `member` in
+`ratelimit.lua`.  A caller that reuses a token gets the reply of the earlier
+call.  `acquire_or_park.lua` also takes no action for a delivery whose task's
+record holds a newer generation than its message, which covers a repeat of a
+run that parked.
 
 These files are the source.  Each package keeps a checked-in copy, because
 every registry packages only its own directory, and a prek hook fails when a

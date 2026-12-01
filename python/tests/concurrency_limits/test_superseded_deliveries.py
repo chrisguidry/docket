@@ -68,6 +68,7 @@ async def test_a_delivery_without_a_generation_is_admitted(docket: Docket):
             worker_group_name=docket.worker_group_name,
             state_channel=f"{docket.prefix}:state:k",
             state_payload="{}",
+            token="t",
             message={b"key": b"k", b"generation": b"0"},
         )
         await redis.delete(runs_key, f"{docket.prefix}:concurrency:limited")

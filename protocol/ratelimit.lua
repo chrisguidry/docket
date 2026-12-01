@@ -10,8 +10,10 @@ local ttl_ms = tonumber(ARGV[5])
 -- BLOCKED (2).
 --
 -- A client can send this script again after its connection dropped before
--- the reply, though Redis already ran it.  member must be unique to each
--- call: a member already in the window is read as this call's own entry.
+-- the reply, though Redis already ran it.  The caller builds member from a
+-- token made once for each admission, so a member already in the window is
+-- this call's own entry, and a distinct admission in the same millisecond
+-- adds an entry of its own.
 
 -- Prune entries older than the window
 local cutoff = now_ms - window_ms
