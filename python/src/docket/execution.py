@@ -618,6 +618,8 @@ class Execution:
             "stream_id_key": self.docket.stream_id_key(key),
             "runs_key": self._redis_key,
             "state_channel": self.docket.key(f"state:{key}"),
+            "waiter_index": self.docket.waiter_index_key,
+            "parked_total": self.docket.parked_total_key,
             "task_key": key,
             "when_timestamp": when.timestamp(),
             "is_immediate": is_immediate,

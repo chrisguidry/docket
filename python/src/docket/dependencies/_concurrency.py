@@ -448,9 +448,9 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
         behind before the concurrency gate ran.
 
         Best-effort: Redis pubsub is fire-and-forget, so a missed publish
-        leaves a cancelled waiter on its stream.  The wake-side
-        ``runs.state == 'cancelled'`` check in ``_RELEASE_AND_WAKE`` /
-        ``_SCAVENGE_AND_WAKE`` is the correctness backstop that ensures
+        leaves a cancelled waiter on its stream.  ``_release_and_wake`` and
+        ``_scavenge_and_wake`` forward a waiter only while its runs hash is
+        in state ``scheduled`` and names that waiter entry, which ensures
         cancelled tasks never run regardless of whether we observe the
         publish.  After a Redis error it subscribes again, so one dropped
         connection doesn't end the cleanup for the life of the worker.

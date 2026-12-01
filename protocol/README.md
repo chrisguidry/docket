@@ -30,6 +30,15 @@ call.  `acquire_or_park.lua` also takes no action for a delivery whose task's
 record holds a newer generation than its message, which covers a repeat of a
 run that parked.
 
+A task that waits behind a concurrency limit has an entry on the limit's
+waiter stream, and its record names that entry in `waiter_stream` and
+`waiter_entry_id`.  `schedule.lua` removes that entry when it puts a new run
+of the key in place.  `release_and_wake.lua` and `scavenge_and_wake.lua`
+forward an entry only when the key's record is in state `scheduled`, names
+that entry, and holds the generation the entry carries, and drop any other
+entry, so an entry that a run left behind never runs in place of a newer
+one.
+
 These files are the source.  Each package keeps a checked-in copy, because
 every registry packages only its own directory, and a prek hook fails when a
 copy differs from the source.  Edit the scripts here.

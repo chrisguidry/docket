@@ -28,6 +28,7 @@ mod own_keys;
 mod parked_depth;
 mod perpetual;
 mod repeated_admission;
+mod replace_parked;
 mod results;
 mod retries;
 mod scheduling;

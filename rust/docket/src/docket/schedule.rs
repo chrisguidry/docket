@@ -66,6 +66,8 @@ impl Docket {
             stream_id_key: keys.stream_id(key),
             runs_key: keys.runs(key),
             state_channel: keys.state(key),
+            waiter_index: keys.waiter_index(),
+            parked_total: keys.parked_total(),
             task_key: key.to_owned(),
             when_timestamp: seconds(message.when),
             is_immediate: immediate,

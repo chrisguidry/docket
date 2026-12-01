@@ -39,11 +39,15 @@ end
 -- when waiters exist -- we don't want to prematurely evict slots held
 -- by briefly-paused live workers.
 --
--- Waiters whose runs hash has flipped to ``cancelled`` are XDEL'd
--- without being forwarded.  This is the correctness backstop for the
--- cancel-races-with-wake case where the dependency's cancel subscriber
--- might not have pulled the waiter entry off the stream in time (Redis
--- pub/sub is fire-and-forget); cancelled tasks must never run.
+-- A waiter entry is forwarded only while it belongs to its key's current
+-- run: the run is parked (state ``scheduled``), its record names this
+-- entry, and the entry carries the record's generation.  Any other entry
+-- is XDEL'd without being forwarded, and the wake reads on until it has
+-- forwarded one waiter for each free slot or the stream ends.  This is the
+-- backstop for a cancel whose publish the dependency's cancel subscriber
+-- missed (Redis pub/sub is fire-and-forget), and for an entry that a
+-- schedule.lua which does not remove waiter entries left behind when it
+-- replaced the run: neither may run.
 
 -- Inline JSON-string escaper for the common cases (`\`, `"`, and the
 -- three named whitespace controls).  Task keys are user-supplied: if a
@@ -70,37 +74,51 @@ if waiters_count > 0 then
 end
 
 local capacity = max_concurrent - redis.call('ZCARD', slots_key)
-if capacity > 0 then
-    local entries = redis.call('XRANGE', waiters_stream, '-', '+', 'COUNT', capacity)
+local forwarded = 0
+local next_id = '-'
+while forwarded < capacity do
+    local entries = redis.call('XRANGE', waiters_stream, next_id, '+', 'COUNT', capacity - forwarded)
+    if #entries == 0 then
+        break
+    end
     for _, entry in ipairs(entries) do
         local waiter_id = entry[1]
         local fields = entry[2]
+        next_id = '(' .. waiter_id
 
-        -- Pull out the waiter's task_key so we can address its runs hash and
-        -- its state-change pubsub channel.
-        local waiter_task_key
+        -- The waiter's task_key addresses its runs hash and its state-change
+        -- pubsub channel.
+        local waiter_task_key, waiter_generation
         for i = 1, #fields, 2 do
             if fields[i] == 'key' then
                 waiter_task_key = fields[i + 1]
-                break
+            elseif fields[i] == 'generation' then
+                waiter_generation = fields[i + 1]
             end
         end
 
         local runs_key = runs_prefix .. waiter_task_key
+        local state = redis.call('HGET', runs_key, 'state')
+        local named_entry = redis.call('HGET', runs_key, 'waiter_entry_id')
 
-        -- Forward only if the task is still in the parked state.  Anything
-        -- else -- 'cancelled', a missing runs hash (DELed by a cancel with
-        -- execution_ttl=0), or any other terminal state -- means the task
-        -- has been superseded and must not be revived.  Drop the waiter
-        -- entry without forwarding.
-        local current_state = redis.call('HGET', runs_key, 'state')
+        -- A missing runs hash (DELed by a cancel with execution_ttl=0), a
+        -- cancelled or finished run, or a newer run of the key all mean this
+        -- entry must not be revived.  An entry without a generation comes
+        -- from a message that predates generations, which claim.lua does
+        -- not check either.
+        local live = state == 'scheduled'
+            and named_entry == waiter_id
+            and (waiter_generation == nil or waiter_generation == redis.call('HGET', runs_key, 'generation'))
         local safeguard_key = '__safeguard__:' .. waiter_task_key
-        if current_state ~= 'scheduled' then
+        if not live then
             redis.call('XDEL', waiters_stream, waiter_id)
-            -- Cancelled/superseded waiter: drop its safeguard backstop too.
-            redis.call('ZREM', queue_key, safeguard_key)
-            redis.call('DEL', parked_prefix .. safeguard_key)
-            redis.call('DEL', runs_prefix .. safeguard_key)
+            -- The safeguard is named for the key, so while the record names
+            -- another parked entry, the safeguard belongs to that entry.
+            if not (state == 'scheduled' and named_entry and named_entry ~= waiter_id) then
+                redis.call('ZREM', queue_key, safeguard_key)
+                redis.call('DEL', parked_prefix .. safeguard_key)
+                redis.call('DEL', runs_prefix .. safeguard_key)
+            end
         else
             local new_gen = redis.call('HINCRBY', runs_key, 'generation', 1)
             for i = 1, #fields, 2 do
@@ -123,6 +141,7 @@ if capacity > 0 then
 
             local payload = '{"type":"state","key":"' .. json_escape(waiter_task_key) .. '","state":"queued"}'
             redis.call('PUBLISH', state_prefix .. waiter_task_key, payload)
+            forwarded = forwarded + 1
         end
     end
 end

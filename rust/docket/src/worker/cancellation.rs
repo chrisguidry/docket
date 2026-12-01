@@ -61,7 +61,8 @@ async fn reconnect(worker: &Shared) {
 
 /// Removes a cancelled task from the concurrency waiter stream it is parked
 /// on, and cancels the safeguard that would have woken it.  The wake scripts
-/// skip cancelled waiters anyway, so this only tidies up.
+/// drop a waiter whose run is no longer parked anyway, so this only tidies
+/// up.
 async fn forget_waiter(docket: &crate::Docket, key: &str) -> Result<()> {
     let keys = docket.keys();
     let mut connection = docket.handle();
