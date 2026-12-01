@@ -325,6 +325,11 @@ class Execution:
         # newer generation was cancelled.
         self._refused_as_cancelled: bool = False
 
+        # Why the arguments in the stream message could not be unpickled, or
+        # None when they were.  ``from_message`` sets it, and the worker fails
+        # the run instead of running it.
+        self.arguments_error: str | None = None
+
         # Lifecycle state (mutable)
         self.state: ExecutionState = ExecutionState.SCHEDULED
         self.worker: str | None = None
@@ -425,8 +430,14 @@ class Execution:
         ``sync`` reads the current lifecycle state back from Redis.  A worker
         about to claim the task passes ``sync=False``, because ``claim()``
         fills in the same attributes from its own reply a moment later.
+
+        Arguments that cannot be unpickled do not raise here.  The execution
+        has no arguments, and ``arguments_error`` describes the failure, so
+        that a worker can claim the run and mark it failed.  A function name
+        that is not UTF-8 is decoded with replacement characters, and so names
+        no registered task.
         """
-        function_name = message[b"function"].decode()
+        function_name = message[b"function"].decode(errors="replace")
         if not (function := docket.tasks.get(function_name)):
             if fallback_task is None:
                 raise ValueError(
@@ -434,11 +445,22 @@ class Execution:
                 )
             function = fallback_task
 
+        arguments_error: str | None = None
+        try:
+            args = cloudpickle.loads(message[b"args"])
+            kwargs = cloudpickle.loads(message[b"kwargs"])
+        except Exception as error:
+            # Bytes from another producer, or a class from a module this
+            # process cannot import, fail to unpickle the same way on every
+            # delivery.
+            args, kwargs = (), {}
+            arguments_error = f"{type(error).__name__}: {error}"
+
         instance = cls(
             docket=docket,
             function=function,
-            args=cloudpickle.loads(message[b"args"]),
-            kwargs=cloudpickle.loads(message[b"kwargs"]),
+            args=args,
+            kwargs=kwargs,
             key=message[b"key"].decode(),
             when=datetime.fromisoformat(message[b"when"].decode()),
             attempt=int(message[b"attempt"].decode()),
@@ -448,6 +470,7 @@ class Execution:
             generation=int(message.get(b"generation", b"0")),
             message_id=message_id,
         )
+        instance.arguments_error = arguments_error
         if sync:
             await instance.sync()
         return instance

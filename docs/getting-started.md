@@ -296,4 +296,4 @@ Ready for more? Check out:
 
 ## A Note on Security
 
-Docket uses `cloudpickle` to serialize task functions and their arguments. This allows passing nearly any Python object as task arguments, but also means deserializing arguments can execute arbitrary code. Only schedule tasks from trusted sources in your system.
+Docket uses `cloudpickle` to serialize task functions and their arguments. This allows passing nearly any Python object as task arguments, but also means deserializing arguments can execute arbitrary code. Only schedule tasks from trusted sources in your system. A worker that cannot unpickle a task's arguments, for example because they hold an instance of a class from a module the worker cannot import, marks that task failed with the unpickling error and does not run it.

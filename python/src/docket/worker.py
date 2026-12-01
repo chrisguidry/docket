@@ -26,6 +26,11 @@ import cloudpickle
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode, Tracer
 
+from ._deliveries import (
+    default_fallback_task,
+    fail_unreadable_arguments,
+    read_delivery,
+)
 from ._cancellation import CANCEL_MSG_CLEANUP, _wait_for_event, cancel_task, cancelling
 from ._lua import Arg, Key, redis_script
 from ._redelivery import RedeliverySweep, renew_leases
@@ -37,7 +42,6 @@ from typing_extensions import Self
 from .dependencies import (
     AdmissionBlocked,
     CompletionHandler,
-    CurrentExecution,
     Dependency,
     FailedDependency,
     FailureHandler,
@@ -45,7 +49,6 @@ from .dependencies import (
     Perpetual,
     Runtime,
     SharedContext,
-    TaskLogger,
     TaskOutcome,
     current_docket,
     current_worker,
@@ -131,20 +134,6 @@ class _ProcessingSession:
     # above zero when the same task runs the worker again.
     loop_task: asyncio.Task[Any] | None = None
     loop_task_cancelling: int = 0
-
-
-async def default_fallback_task(
-    *args: Any,
-    execution: Execution = CurrentExecution(),
-    logger: logging.LoggerAdapter[logging.Logger] = TaskLogger(),
-    **kwargs: Any,
-) -> None:
-    """Default fallback that logs a warning and completes the task."""
-    logger.warning(
-        "Unknown task %r received - dropping. "
-        "Register via CLI (--tasks your.module:tasks) or API (docket.register(func)).",
-        execution.function_name,
-    )
 
 
 def _is_requested_retry(exception: BaseException) -> bool:
@@ -675,15 +664,17 @@ class Worker:
             message: RedisMessage,
             is_redelivery: bool = False,
         ) -> None:
-            # No sync: the claim in `_execute` reads the same hashes back.
-            execution = await Execution.from_message(
+            execution = await read_delivery(
                 self.docket,
+                redis,
+                message_id,
                 message,
                 redelivered=is_redelivery,
                 fallback_task=self.fallback_task,
-                message_id=message_id,
-                sync=False,
+                log_context=log_context,
             )
+            if execution is None:
+                return
 
             task = asyncio.create_task(
                 self._execute(execution, session),
@@ -1083,6 +1074,12 @@ class Worker:
                 return
             logger.info("↬ %s (superseded)", call, extra=log_context)
             TASKS_SUPERSEDED.add(1, counter_labels | {"docket.where": "worker"})
+            return
+
+        if (error := execution.arguments_error) is not None:
+            await fail_unreadable_arguments(
+                execution, error, call, counter_labels, log_context
+            )
             return
 
         if execution.key in self._execution_counts:
