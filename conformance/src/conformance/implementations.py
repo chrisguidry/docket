@@ -28,8 +28,38 @@ class Implementation:
     working_tree: bool
 
 
-async def prepare(name: str, workdir: Path) -> Implementation:
+def parse(name: str) -> tuple[str, str]:
+    """Split ``language@version`` into its parts; the version may be empty."""
     language, _, version = name.partition("@")
+    return language, version
+
+
+def languages(names: list[str]) -> list[str]:
+    """The distinct languages of the named implementations, in the order given."""
+    return list(dict.fromkeys(parse(name)[0] for name in names))
+
+
+# Scenarios that give each implementation its own docket.  Every other scenario
+# shares one docket among all its agents, and the languages encode task
+# arguments differently (pickle for Python, JSON for Rust), so an agent of one
+# language cannot read the tasks that another language's agent wrote.
+PER_IMPLEMENTATION = {"telemetry"}
+
+
+def refusal(scenario: str, names: list[str]) -> str | None:
+    """Why the scenario cannot run on these implementations, or None if it can."""
+    mixed = languages(names)
+    if len(mixed) > 1 and scenario not in PER_IMPLEMENTATION:
+        return (
+            f"{scenario} runs all its agents on one docket, so it takes one "
+            f"language, but you gave {' and '.join(mixed)}; give it one "
+            "language, or run telemetry to compare languages"
+        )
+    return None
+
+
+async def prepare(name: str, workdir: Path) -> Implementation:
+    language, version = parse(name)
     if language == "python":
         return await prepare_python(version or "main", workdir)
     if language == "rust":

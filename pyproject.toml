@@ -34,6 +34,7 @@ target-version = "py311"
 
 [tool.pyright]
 include = ["conformance"]
+extraPaths = ["conformance/src"]
 typeCheckingMode = "strict"
 venvPath = "."
 venv = ".venv"
