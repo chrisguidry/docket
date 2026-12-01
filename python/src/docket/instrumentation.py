@@ -149,7 +149,9 @@ class MessageGetter(Getter[Message]):
         val = carrier.get(key.encode(), None)
         if val is None:
             return None
-        return [val.decode()]
+        # A trace header that is not UTF-8 decodes to text no propagator
+        # accepts, so the task runs without a parent span.
+        return [val.decode(errors="replace")]
 
     def keys(self, carrier: Message) -> list[str]:
         return [key.decode() for key in carrier.keys()]
