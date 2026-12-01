@@ -677,11 +677,11 @@ class RedisConnection:
 
         Args:
             url: Redis URL (redis://, rediss://, redis+sentinel://,
-                redis+cluster://, or memory://)
+                redis+cluster://, memory://, or pion://)
             credential_provider: A redis-py CredentialProvider that supplies the
                 username and password for every Redis connection, in place of
                 credentials in the URL.  Use it for rotating credentials such as
-                Azure Entra ID tokens.  Ignored for memory:// URLs.
+                Azure Entra ID tokens.  Ignored for memory:// and pion:// URLs.
 
         Raises:
             ValueError: If the URL has credentials and a provider is given too.

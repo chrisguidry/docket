@@ -224,6 +224,8 @@ async with Docket(name="orders", url="pion:///var/lib/myapp/docket") as docket:
   workers in other processes, and the `docket` CLI while the application runs,
   need a Redis server. `pion-server --dir /var/lib/myapp/docket` serves the same
   directory to them once the application has stopped.
+- No authentication: the engine is in the process, so there is no connection
+  to authenticate, and a `credential_provider` is ignored, as with `memory://`.
 - Wheels: macOS 14+ on Apple silicon and Linux x86-64/arm64 with glibc 2.35+,
   CPython 3.11+. There is none for Windows, Intel macOS or musl; use
   `memory://` or Redis there.

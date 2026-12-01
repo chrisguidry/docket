@@ -154,7 +154,7 @@ class Docket(DocketSnapshotMixin):
                 the username and password for every Redis connection, in place of
                 credentials in the URL.  Use it for rotating credentials such as
                 Azure Entra ID tokens from ``redis-entraid``.  Ignored for
-                "memory://" URLs.
+                "memory://" and "pion://" URLs, which open no connection.
         """
         self.name = name
         self.url = url
