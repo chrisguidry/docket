@@ -14,7 +14,7 @@ from docket import ConcurrencyLimit, Docket, Worker
 from docket._redis import RedisClient
 from docket.dependencies._concurrency import (
     PARKED_DEPTH_BATCH,
-    _scavenge_and_wake,  # pyright: ignore[reportPrivateUsage]
+    _scavenge_and_wake,
     parked_depth,
 )
 

@@ -315,7 +315,7 @@ async def test_cancel_cleanup_script_drains_waiter_entry(docket: Docket):
     cancelled.  Driving the script directly tests it without a worker.
     """
     from docket.dependencies._concurrency import (
-        _cancel_cleanup,  # pyright: ignore[reportPrivateUsage]
+        _cancel_cleanup,
     )
 
     waiter_stream = f"{docket.prefix}:concurrency:cleanup-direct:waiters"
@@ -383,7 +383,7 @@ async def test_admission_blocked_handled_does_not_publish_failed_event(
     ready = asyncio.Event()
 
     async def collector() -> None:
-        async with docket._subscription(  # pyright: ignore[reportPrivateUsage]
+        async with docket._subscription(
             channels=[docket.key(f"state:{contender_key}")]
         ) as subscription:
             ready.set()

@@ -25,7 +25,7 @@ async def test_adding_task_with_unbindable_arguments(
     async def task_with_specific_args(a: str, b: int, c: bool = False) -> None:
         pass  # pragma: no cover
 
-    await docket.add(task_with_specific_args)("a", 2, d="unexpected")  # type: ignore[arg-type]
+    await docket.add(task_with_specific_args)("a", 2, d="unexpected")  # ty: ignore[unknown-argument]
 
     with caplog.at_level(logging.ERROR):
         await worker.run_until_finished()

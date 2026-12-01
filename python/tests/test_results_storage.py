@@ -1,7 +1,5 @@
 """Tests for task result storage and serialization."""
 
-# pyright: reportPrivateUsage=false, reportAttributeAccessIssue=false, reportUnknownMemberType=false
-
 import logging
 import threading
 from typing import TYPE_CHECKING, Any, Callable
@@ -276,7 +274,7 @@ async def test_cluster_store_get_nonexistent(docket: Docket):  # pragma: no cove
         pytest.skip("Only runs in cluster mode")
 
     store = docket.result_storage
-    assert isinstance(store._store, ClusterKeyValueStore)
+    assert isinstance(store._store, ClusterKeyValueStore)  # ty: ignore[missing-attribute]
 
     result = await store.get("nonexistent-key-test")
     assert result is None
@@ -292,7 +290,7 @@ async def test_cluster_store_ttl(  # pragma: no cover
         pytest.skip("Only runs in cluster mode")
 
     store = docket.result_storage
-    assert isinstance(store._store, ClusterKeyValueStore)
+    assert isinstance(store._store, ClusterKeyValueStore)  # ty: ignore[missing-attribute]
 
     # Exempt test keys from leak checker
     key_leak_checker.add_pattern_exemption(f"{docket.results_collection}:*")
@@ -324,7 +322,7 @@ async def test_cluster_store_delete(docket: Docket):  # pragma: no cover
         pytest.skip("Only runs in cluster mode")
 
     store = docket.result_storage
-    assert isinstance(store._store, ClusterKeyValueStore)
+    assert isinstance(store._store, ClusterKeyValueStore)  # ty: ignore[missing-attribute]
 
     await store.put("delete-test", {"value": 789})
     assert await store.get("delete-test") == {"value": 789}
@@ -348,7 +346,7 @@ async def test_cluster_store_get_many(  # pragma: no cover
         pytest.skip("Only runs in cluster mode")
 
     store = docket.result_storage
-    assert isinstance(store._store, ClusterKeyValueStore)
+    assert isinstance(store._store, ClusterKeyValueStore)  # ty: ignore[missing-attribute]
 
     # Exempt test keys from leak checker
     key_leak_checker.add_pattern_exemption(f"{docket.results_collection}:*")
@@ -374,7 +372,7 @@ async def test_cluster_store_ttl_many(  # pragma: no cover
         pytest.skip("Only runs in cluster mode")
 
     store = docket.result_storage
-    assert isinstance(store._store, ClusterKeyValueStore)
+    assert isinstance(store._store, ClusterKeyValueStore)  # ty: ignore[missing-attribute]
 
     # Exempt test keys from leak checker
     key_leak_checker.add_pattern_exemption(f"{docket.results_collection}:*")
@@ -403,7 +401,7 @@ async def test_cluster_store_put_many(docket: Docket):  # pragma: no cover
         pytest.skip("Only runs in cluster mode")
 
     store = docket.result_storage
-    assert isinstance(store._store, ClusterKeyValueStore)
+    assert isinstance(store._store, ClusterKeyValueStore)  # ty: ignore[missing-attribute]
 
     await store.put_many(
         ["put-many-1", "put-many-2"],
@@ -426,7 +424,7 @@ async def test_cluster_store_delete_many(docket: Docket):  # pragma: no cover
         pytest.skip("Only runs in cluster mode")
 
     store = docket.result_storage
-    assert isinstance(store._store, ClusterKeyValueStore)
+    assert isinstance(store._store, ClusterKeyValueStore)  # ty: ignore[missing-attribute]
 
     await store.put("del-many-1", {"a": 1})
     await store.put("del-many-2", {"b": 2})

@@ -111,7 +111,7 @@ class _Args:
 
 
 # Constrained TypeVars give the marker aliases their bounds: ``Key[int]``
-# / ``Arg[dict[...]]`` / ``Args[str]`` fail at pyright time, not at
+# / ``Arg[dict[...]]`` / ``Args[str]`` fail at type-check time, not at
 # decoration time, because the constraint lists what each ``TypeVar`` is
 # allowed to resolve to.
 
@@ -269,7 +269,7 @@ class RedisScript(Generic[_P, _R]):
         # client-encoder lookup; then put the ``str`` back on ``.script``
         # because burner's ``script_load`` (used on the NOSCRIPT path)
         # rejects bytes.
-        self._script: AsyncScript = AsyncScript(None, lua.encode("utf-8"))  # type: ignore[arg-type]
+        self._script: AsyncScript = AsyncScript(None, lua.encode("utf-8"))  # ty: ignore[invalid-argument-type]
         self._script.script = lua
 
     @property
@@ -284,7 +284,7 @@ class RedisScript(Generic[_P, _R]):
         # the name-based lookups below -- reject it loudly instead.
         if args:
             raise TypeError(
-                f"{self.__name__} takes script parameters by keyword only, "
+                f"{self.__name__} takes script parameters by keyword only, "  # ty: ignore[missing-attribute]
                 f"but got {len(args)} positional argument(s)"
             )
         keys: list[Any] = [kwargs[name] for name in self._key_params]
@@ -305,7 +305,7 @@ class RedisScript(Generic[_P, _R]):
         self, redis: RedisClient, /, *args: _P.args, **kwargs: _P.kwargs
     ) -> _R:
         keys, argv = self._keys_and_argv(args, kwargs)
-        return await self._script(keys=keys, args=argv, client=redis)  # type: ignore[arg-type]
+        return await self._script(keys=keys, args=argv, client=redis)  # ty: ignore[invalid-argument-type]
 
     def enqueue(
         self, pipeline: Pipeline, /, *args: _P.args, **kwargs: _P.kwargs
@@ -376,7 +376,7 @@ def _wrap(
         annotation = _annotation_for(hint)
         if annotation is None:
             raise TypeError(
-                f"@redis_script: parameter {fn.__qualname__}.{name} must be "
+                f"@redis_script: parameter {fn.__qualname__}.{name} must be "  # ty: ignore[missing-attribute]
                 f"annotated as Key[...], Arg[...], or Args[...] "
                 f"(or typed as RedisClient for the first parameter)"
             )
@@ -388,12 +388,12 @@ def _wrap(
 
     if redis_param is None:
         raise TypeError(
-            f"@redis_script: {fn.__qualname__} must take a RedisClient as its "
+            f"@redis_script: {fn.__qualname__} must take a RedisClient as its "  # ty: ignore[missing-attribute]
             f"first parameter"
         )
     if not key_params:
         raise TypeError(
-            f"@redis_script: {fn.__qualname__} must declare at least one Key[...] parameter"
+            f"@redis_script: {fn.__qualname__} must declare at least one Key[...] parameter"  # ty: ignore[missing-attribute]
         )
 
     # A variadic ``Args[...]`` parameter consumes an unknown number of ARGV
@@ -406,7 +406,7 @@ def _wrap(
             if tail:
                 trailing = ", ".join(rest_name for rest_name, _, _ in tail)
                 raise TypeError(
-                    f"@redis_script: {fn.__qualname__} has Arg[...] parameter(s) "
+                    f"@redis_script: {fn.__qualname__} has Arg[...] parameter(s) "  # ty: ignore[missing-attribute]
                     f"{trailing} after Args[...] parameter {name}; "
                     f"Args[...] must be the last parameter"
                 )
@@ -414,12 +414,12 @@ def _wrap(
     # Every language binds KEYS and ARGV the way this header says, so a
     # header that drifts from the signature would send values to the wrong
     # slots.  The blank line ends the header, so an extra binding fails too.
-    script_name = fn.__name__.lstrip("_")
+    script_name = fn.__name__.lstrip("_")  # ty: ignore[missing-attribute]
     source = (directory / f"{script_name}.lua").read_text(encoding="utf-8")
     header = _generate_preamble(key_params, arg_params)
     if not source.startswith(f"{header}\n\n"):
         raise TypeError(
-            f"@redis_script: the Lua header for {fn.__qualname__} must be "
+            f"@redis_script: the Lua header for {fn.__qualname__} must be "  # ty: ignore[missing-attribute]
             f"exactly these lines, then a blank line:\n{header}"
         )
 

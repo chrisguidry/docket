@@ -149,7 +149,7 @@ async def test_worker_handles_unregistered_task_execution_on_redelivery(
     async with Worker(
         docket, redelivery_timeout=timedelta(milliseconds=100)
     ) as worker_a:
-        worker_a._execute = AsyncMock(side_effect=Exception("Simulated failure"))  # type: ignore[protected-access]
+        worker_a._execute = AsyncMock(side_effect=Exception("Simulated failure"))
         with pytest.raises(ExceptionGroup) as exc_info:
             await worker_a.run_until_finished()
         assert any("Simulated failure" in str(e) for e in exc_info.value.exceptions)
@@ -179,7 +179,7 @@ async def test_worker_handles_unregistered_task_execution_on_redelivery(
     assert "Register via CLI (--tasks your.module:tasks)" in caplog.text
 
 
-builtin_tasks = {function.__name__ for function in standard_tasks}
+builtin_tasks = {function.__name__ for function in standard_tasks}  # ty: ignore[missing-attribute]
 
 
 async def test_worker_announcements(
@@ -339,7 +339,7 @@ async def test_worker_recovers_from_redis_errors(
     @asynccontextmanager
     async def flaky_redis(self: Docket) -> AsyncGenerator[RedisClient, None]:
         async with original_redis(self) as r:
-            yield FailNextRead(r)  # type: ignore[arg-type]
+            yield FailNextRead(r)  # ty: ignore[invalid-yield]
 
     async def worker_is_visible(worker_name: str) -> bool:
         workers = await docket.workers()

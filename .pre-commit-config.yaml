@@ -44,9 +44,9 @@ repos:
         entry: uv run loq
         language: system
         pass_filenames: false
-      - id: pyright
-        name: pyright (conformance driver)
-        entry: uv run pyright conformance
+      - id: ty
+        name: ty
+        entry: uv run ty check
         language: system
         types: [python]
         pass_filenames: false

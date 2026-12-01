@@ -32,7 +32,7 @@ def _matches_criteria(
 ) -> bool:
     """Check if an execution matches the given criteria."""
     # Check function name
-    function_name = function if isinstance(function, str) else function.__name__
+    function_name = function if isinstance(function, str) else function.__name__  # ty: ignore[missing-attribute]
     if execution.function_name != function_name:
         return False
 
@@ -62,7 +62,7 @@ def _format_criteria(
     """Format criteria for error messages."""
     parts: list[str] = []
 
-    function_name = function if isinstance(function, str) else function.__name__
+    function_name = function if isinstance(function, str) else function.__name__  # ty: ignore[missing-attribute]
     parts.append(f"function={function_name}")
 
     if key is not None:
@@ -111,7 +111,7 @@ async def assert_task_scheduled(
 
     # Build error message
     criteria = _format_criteria(function, args, kwargs, key)
-    function_name = function if isinstance(function, str) else function.__name__
+    function_name = function if isinstance(function, str) else function.__name__  # ty: ignore[missing-attribute]
 
     if not all_tasks:
         raise AssertionError(
@@ -162,7 +162,7 @@ async def assert_task_not_scheduled(
 
     for execution in all_tasks:
         if _matches_criteria(execution, function, args, kwargs, key):
-            function_name = function if isinstance(function, str) else function.__name__
+            function_name = function if isinstance(function, str) else function.__name__  # ty: ignore[missing-attribute]
             raise AssertionError(
                 f"Task {function_name} found but should not be scheduled\n"
                 f"Found: {execution.function_name}(args={execution.args!r}, "
@@ -199,7 +199,7 @@ async def assert_task_count(
         actual_count = len(all_tasks)
         function_desc = "all tasks"
     else:
-        function_name = function if isinstance(function, str) else function.__name__
+        function_name = function if isinstance(function, str) else function.__name__  # ty: ignore[missing-attribute]
         actual_count = sum(1 for e in all_tasks if e.function_name == function_name)
         function_desc = f"tasks for {function_name}"
 

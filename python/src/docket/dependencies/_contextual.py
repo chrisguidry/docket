@@ -6,7 +6,7 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from uncalled_for import Provider, current_frame
-from uncalled_for.frames import _CallArgument  # pyright: ignore[reportPrivateUsage]
+from uncalled_for.frames import _CallArgument
 
 from ._base import current_docket, current_execution, current_worker
 

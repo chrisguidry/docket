@@ -16,7 +16,7 @@ from docket.dependencies import (
     RateLimit,
     current_execution,
 )
-from docket.dependencies import _ratelimit as ratelimit_module  # pyright: ignore[reportPrivateUsage]
+from docket.dependencies import _ratelimit as ratelimit_module
 
 
 async def test_task_level_rate_limit_drops_excess(docket: Docket, worker: Worker):
@@ -214,11 +214,8 @@ async def test_rate_limit_key_cleaned_up_after_ttl(docket: Docket, worker: Worke
     await asyncio.sleep(0.15)
 
     async with docket.redis() as redis:
-        ratelimit_keys: list[str] = [
-            key
-            async for key in redis.scan_iter(  # type: ignore[union-attr]
-                match=f"{docket.name}:ratelimit:*"
-            )
+        ratelimit_keys: list[bytes] = [
+            key async for key in redis.scan_iter(match=f"{docket.name}:ratelimit:*")
         ]
         assert ratelimit_keys == []
 

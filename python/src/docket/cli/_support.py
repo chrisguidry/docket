@@ -40,7 +40,7 @@ async def iterate_with_timeout(
     try:
         while True:
             if pending is None:
-                pending = asyncio.create_task(iterator.__anext__())
+                pending = asyncio.create_task(iterator.__anext__())  # ty: ignore[invalid-argument-type]
 
             done, _ = await asyncio.wait({pending}, timeout=timeout)
 
@@ -68,7 +68,7 @@ async def iterate_with_timeout(
                 except (asyncio.CancelledError, StopAsyncIteration):
                     pass
         finally:
-            await iterator.aclose()
+            await iterator.aclose()  # ty: ignore[missing-attribute]
 
 
 class LogLevel(str, enum.Enum):

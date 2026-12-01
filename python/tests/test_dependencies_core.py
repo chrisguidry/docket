@@ -94,7 +94,7 @@ async def test_user_provide_retries_are_used(docket: Docket, worker: Worker):
 
 @pytest.mark.parametrize("retry_cls", [Retry, ExponentialRetry])
 async def test_user_can_request_a_retry_after_a_delay(
-    retry_cls: Retry, docket: Docket, worker: Worker
+    retry_cls: type[Retry], docket: Docket, worker: Worker
 ):
     calls = 0
     first_call_time = None
@@ -103,7 +103,7 @@ async def test_user_can_request_a_retry_after_a_delay(
     async def the_task(
         a: str,
         b: str,
-        retry: Retry = retry_cls(attempts=2),  # type: ignore[reportCallIssue]
+        retry: Retry = retry_cls(attempts=2),
     ):
         assert a == "a"
         assert b == "b"
@@ -152,7 +152,7 @@ async def test_retry_in_is_backwards_compatible_alias_for_after(
 
 @pytest.mark.parametrize("retry_cls", [Retry, ExponentialRetry])
 async def test_user_can_request_a_retry_at_a_specific_time(
-    retry_cls: Retry, docket: Docket, worker: Worker
+    retry_cls: type[Retry], docket: Docket, worker: Worker
 ):
     calls = 0
     first_call_time = None
@@ -161,7 +161,7 @@ async def test_user_can_request_a_retry_at_a_specific_time(
     async def the_task(
         a: str,
         b: str,
-        retry: Retry = retry_cls(attempts=2),  # type: ignore[reportCallIssue]
+        retry: Retry = retry_cls(attempts=2),
     ):
         assert a == "a"
         assert b == "b"
@@ -336,13 +336,13 @@ async def test_retry_path_marks_execution_acked(docket: Docket):
         (mid, msg) for mid, msg in entries if msg[b"key"] == b"retry-acked"
     )
     execution = await Execution.from_message(docket, message, message_id=msg_id)
-    assert execution._acked is False  # pyright: ignore[reportPrivateUsage]
+    assert execution._acked is False
 
     # Drive the same call shape Retry.handle_failure uses: replace=True,
     # reschedule_message=execution.message_id.
     await execution.schedule(replace=True, reschedule_message=execution.message_id)
 
-    assert execution._acked is True, (  # pyright: ignore[reportPrivateUsage]
+    assert execution._acked is True, (
         "schedule() with reschedule_message == self.message_id must set "
         "_acked=True so the worker safety net does not double-fire "
         "mark_as_failed on a successfully-rescheduled retry"
@@ -383,7 +383,7 @@ async def test_safety_net_publishes_failed_state_event_with_no_error(
     ready = asyncio.Event()
 
     async def collector() -> None:
-        async with docket._subscription(  # pyright: ignore[reportPrivateUsage]
+        async with docket._subscription(
             channels=[docket.key(f"state:{task_key}")]
         ) as subscription:
             ready.set()
@@ -486,6 +486,6 @@ def test_dependency_class_has_backwards_compatible_context_vars():
         current_worker,
     )
 
-    assert Dependency.execution is current_execution  # type: ignore[attr-defined]
-    assert Dependency.docket is current_docket  # type: ignore[attr-defined]
-    assert Dependency.worker is current_worker  # type: ignore[attr-defined]
+    assert Dependency.execution is current_execution  # ty: ignore[missing-attribute]
+    assert Dependency.docket is current_docket  # ty: ignore[missing-attribute]
+    assert Dependency.worker is current_worker  # ty: ignore[missing-attribute]

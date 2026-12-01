@@ -23,7 +23,7 @@ class WorkerInfo:
 
 
 class RunningExecution(Execution):
-    worker: str
+    worker: str  # ty: ignore[incompatible-mutable-override]
     started: datetime
 
     def __init__(

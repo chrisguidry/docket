@@ -4,8 +4,6 @@ The first tests only build pools and clients, which redis-py does lazily, so
 they need no Redis.  The last two authenticate against a real, standalone Redis.
 """
 
-# pyright: reportPrivateUsage=false
-
 import asyncio
 import socket
 from typing import Any, Callable

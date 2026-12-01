@@ -82,7 +82,7 @@ class KeyCountChecker:
 
             # Use scan_iter instead of keys() for cluster compatibility
             async for key in redis.scan_iter(match=pattern):
-                key_str = key.decode() if isinstance(key, bytes) else str(key)  # type: ignore[reportUnknownArgumentType]
+                key_str = key.decode() if isinstance(key, bytes) else str(key)
 
                 # Skip explicitly permanent keys
                 if key_str in self.permanent_keys:
@@ -144,7 +144,7 @@ class KeyCountChecker:
             runs_key = f"{self.docket_prefix}:runs:{task_key}"
 
         # Check the state in the runs hash
-        state: str | None = await redis.hget(runs_key, "state")  # type: ignore[assignment]
+        state: bytes | str | None = await redis.hget(runs_key, "state")
         if state is None:
             # No runs hash - this is not a valid scheduled task
             # Real scheduled tasks always have a runs hash with state
@@ -184,7 +184,7 @@ class KeyCountChecker:
         # For immediate tasks in the stream, check if there's a stream_id in runs hash
         # or if parked data exists
         runs_key = f"{self.docket_prefix}:runs:{task_key}"
-        stream_id: str | None = await redis.hget(runs_key, "stream_id")  # type: ignore[assignment]
+        stream_id: bytes | None = await redis.hget(runs_key, "stream_id")
         if stream_id is not None:
             # Task is in the stream (immediate task)
             return True
@@ -192,7 +192,7 @@ class KeyCountChecker:
         # A task admission-blocked by ConcurrencyLimit is parked on a
         # per-concurrency-key waiter stream; the acquire-or-park Lua
         # records the stream name on the runs hash.
-        waiter_stream: str | None = await redis.hget(runs_key, "waiter_stream")  # type: ignore[assignment]
+        waiter_stream: bytes | None = await redis.hget(runs_key, "waiter_stream")
         if waiter_stream is not None:
             return True
 

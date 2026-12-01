@@ -12,7 +12,7 @@ from redis.exceptions import ConnectionError
 
 from docket import Docket, Worker, testing
 from docket.dependencies import Dependency
-from docket.worker import _ProcessingSession  # pyright: ignore[reportPrivateUsage]
+from docket.worker import _ProcessingSession
 
 
 async def test_run_forever_cancels_promptly_with_future_tasks(
@@ -127,7 +127,7 @@ async def test_worker_done_set_after_early_cancellation(docket: Docket):
 
     # Verify the event is set after the worker loop finishes
     # (must check before __aexit__ which deletes the attribute)
-    assert worker._worker_done.is_set()  # pyright: ignore[reportPrivateUsage]
+    assert worker._worker_done.is_set()
 
     # __aexit__ should complete promptly because _worker_done should be set
     async with async_timeout(1.0):  # pragma: no branch
@@ -158,7 +158,7 @@ async def test_worker_stopped_disconnect_returns_without_retry(docket: Docket):
     async with Worker(docket) as worker:
 
         async def stopped_loop(redis: Any, forever: bool = False) -> None:
-            worker._worker_stopping.set()  # pyright: ignore[reportPrivateUsage]
+            worker._worker_stopping.set()
             raise ConnectionError("simulated stopped reconnect")
 
         with patch.object(worker, "_worker_loop", stopped_loop):
@@ -193,8 +193,8 @@ async def test_worker_lifecycle_skips_dependency_without_context(docket: Docket)
             return None
 
     async def the_task(
-        no_context: None = NoLifecycleContext(),  # type: ignore[assignment]
-        tracked: None = TrackedLifecycleContext(),  # type: ignore[assignment]
+        no_context: None = NoLifecycleContext(),  # ty: ignore[invalid-parameter-default]
+        tracked: None = TrackedLifecycleContext(),  # ty: ignore[invalid-parameter-default]
     ) -> None:
         events.append("task")
 
@@ -277,7 +277,7 @@ async def test_context_exit_while_waiting_for_cancellation_readiness(docket: Doc
         ) as worker:
 
             async def slow_listener() -> None:
-                session = worker._processing_session  # pyright: ignore[reportPrivateUsage]
+                session = worker._processing_session
                 assert session is not None
                 await session.stopping.wait()
 
@@ -292,7 +292,7 @@ async def test_cancellation_listener_handles_connection_error(docket: Docket):
     """Test that _cancellation_listener handles ConnectionError and reconnects."""
     error_handled = asyncio.Event()
     error_count = 0
-    original_pubsub = docket._redis.pubsub  # pyright: ignore[reportPrivateUsage]
+    original_pubsub = docket._redis.pubsub
 
     @asynccontextmanager
     async def failing_pubsub() -> AsyncGenerator[Any, None]:
@@ -311,7 +311,7 @@ async def test_cancellation_listener_handles_connection_error(docket: Docket):
                 error_handled.set()
                 return await original_get_message(**kwargs)
 
-            pubsub.get_message = failing_get_message  # type: ignore[method-assign]
+            pubsub.get_message = failing_get_message  # ty: ignore[invalid-assignment]
             yield pubsub
 
     async with Worker(
@@ -319,7 +319,7 @@ async def test_cancellation_listener_handles_connection_error(docket: Docket):
         minimum_check_interval=timedelta(milliseconds=5),
         scheduling_resolution=timedelta(milliseconds=5),
     ) as worker:
-        with patch.object(docket._redis, "pubsub", failing_pubsub):  # pyright: ignore[reportPrivateUsage]
+        with patch.object(docket._redis, "pubsub", failing_pubsub):
             worker_task = asyncio.create_task(worker.run_forever())
             # Wait for the error to be handled and reconnection to succeed
             async with async_timeout(5.0):  # pragma: no branch
@@ -338,31 +338,29 @@ async def test_cancellation_listener_stops_during_error_backoff(docket: Docket):
                 stopping=asyncio.Event(),
                 cancellation_ready=asyncio.Event(),
             )
-            worker._processing_session = session  # pyright: ignore[reportPrivateUsage]
+            worker._processing_session = session
 
             @asynccontextmanager
             async def failing_pubsub() -> AsyncGenerator[Any, None]:
                 raise error
                 yield  # pragma: no cover
 
-            with patch.object(docket._redis, "pubsub", failing_pubsub):  # pyright: ignore[reportPrivateUsage]
+            with patch.object(docket._redis, "pubsub", failing_pubsub):
                 try:
-                    listener = asyncio.create_task(
-                        worker._cancellation_listener()  # pyright: ignore[reportPrivateUsage]
-                    )
+                    listener = asyncio.create_task(worker._cancellation_listener())
                     await asyncio.sleep(0.01)
                     session.stopping.set()
                     await asyncio.wait_for(listener, timeout=1.0)
                 finally:
                     session.stopping.set()
-                    worker._processing_session = None  # pyright: ignore[reportPrivateUsage]
+                    worker._processing_session = None
 
 
 async def test_cancellation_listener_handles_generic_exception(docket: Docket):
     """Test that _cancellation_listener handles generic Exception and continues."""
     error_handled = asyncio.Event()
     error_count = 0
-    original_pubsub = docket._redis.pubsub  # pyright: ignore[reportPrivateUsage]
+    original_pubsub = docket._redis.pubsub
 
     @asynccontextmanager
     async def failing_pubsub() -> AsyncGenerator[Any, None]:
@@ -381,7 +379,7 @@ async def test_cancellation_listener_handles_generic_exception(docket: Docket):
                 error_handled.set()
                 return await original_get_message(**kwargs)
 
-            pubsub.get_message = failing_get_message  # type: ignore[method-assign]
+            pubsub.get_message = failing_get_message  # ty: ignore[invalid-assignment]
             yield pubsub
 
     async with Worker(
@@ -389,7 +387,7 @@ async def test_cancellation_listener_handles_generic_exception(docket: Docket):
         minimum_check_interval=timedelta(milliseconds=5),
         scheduling_resolution=timedelta(milliseconds=5),
     ) as worker:
-        with patch.object(docket._redis, "pubsub", failing_pubsub):  # pyright: ignore[reportPrivateUsage]
+        with patch.object(docket._redis, "pubsub", failing_pubsub):
             worker_task = asyncio.create_task(worker.run_forever())
             # Wait for the error to be handled and reconnection to succeed
             async with async_timeout(5.0):  # pragma: no branch

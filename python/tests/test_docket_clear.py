@@ -297,9 +297,9 @@ async def test_ensure_stream_and_group_is_idempotent(
     """
     docket = Docket(name=make_docket_name(), url=redis_url)
     async with docket:
-        await docket._ensure_stream_and_group()  # pyright: ignore[reportPrivateUsage]
-        await docket._ensure_stream_and_group()  # pyright: ignore[reportPrivateUsage]
-        await docket._ensure_stream_and_group()  # pyright: ignore[reportPrivateUsage]
+        await docket._ensure_stream_and_group()
+        await docket._ensure_stream_and_group()
+        await docket._ensure_stream_and_group()
 
         async with docket.redis() as redis:
             groups = await redis.xinfo_groups(docket.stream_key)

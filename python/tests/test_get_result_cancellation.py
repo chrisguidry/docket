@@ -32,7 +32,7 @@ async def wait_for_subscriber(docket: Docket, key: str) -> None:
 
     async def subscribed() -> bool:
         async with docket.redis() as redis:
-            return bool(await redis.pubsub_channels(channel.encode()))  # type: ignore[attr-defined]
+            return bool(await redis.pubsub_channels(channel.encode()))  # ty: ignore[missing-attribute]
 
     await wait_until(subscribed, description=f"a subscriber on {channel}")
 
@@ -125,7 +125,7 @@ async def claim_as_a_worker_that_dies(docket: Docket) -> Execution:
     pending, and the runs hash says the task is running.  Returns the execution
     it claimed, whose ``message_id`` is that message.
     """
-    await docket._ensure_stream_and_group()  # pyright: ignore[reportPrivateUsage]
+    await docket._ensure_stream_and_group()
     async with docket.redis() as redis:
         reply = await redis.xreadgroup(
             groupname=docket.worker_group_name,

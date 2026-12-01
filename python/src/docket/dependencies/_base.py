@@ -32,9 +32,9 @@ current_execution: ContextVar[Execution] = ContextVar("current_execution")
 # (notably FastMCP) access them as Dependency.execution.get(), so we monkeypatch
 # them back onto the class to avoid breaking existing code.  This shim can be
 # removed once all known consumers have migrated to the module-level ContextVars.
-Dependency.execution = current_execution  # type: ignore[attr-defined]
-Dependency.docket = current_docket  # type: ignore[attr-defined]
-Dependency.worker = current_worker  # type: ignore[attr-defined]
+Dependency.execution = current_execution  # ty: ignore[missing-attribute]
+Dependency.docket = current_docket  # ty: ignore[missing-attribute]
+Dependency.worker = current_worker  # ty: ignore[missing-attribute]
 
 
 def format_duration(seconds: float) -> str:

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from docket import Docket, Worker
 from docket._redis import RedisClient
-from docket.worker import _ProcessingSession  # pyright: ignore[reportPrivateUsage]
+from docket.worker import _ProcessingSession
 from redis.exceptions import ConnectionError
 from tests.conftest import wait_until
 
@@ -56,7 +56,7 @@ async def test_worker_waits_for_cancellation_readiness_before_announcement(
         listener_ready = asyncio.Event()
 
         async def slow_listener() -> None:
-            session = worker._processing_session  # pyright: ignore[reportPrivateUsage]
+            session = worker._processing_session
             assert session is not None
             await asyncio.sleep(heartbeat.total_seconds() * 8)
             session.cancellation_ready.set()
@@ -149,7 +149,7 @@ async def test_worker_draining_after_disconnect_is_not_announced(docket: Docket)
     @asynccontextmanager
     async def flaky_redis(self: Docket) -> AsyncGenerator[RedisClient, None]:
         async with original_redis(self) as redis:
-            yield FailNextRead(redis)  # type: ignore[arg-type]
+            yield FailNextRead(redis)  # ty: ignore[invalid-yield]
 
     async def worker_is_visible(worker_name: str) -> bool:
         return any(worker.name == worker_name for worker in await docket.workers())
@@ -223,11 +223,9 @@ async def test_heartbeat_recovers_from_connection_error(docket: Docket):
             stopping=asyncio.Event(),
             cancellation_ready=asyncio.Event(),
         )
-        worker._processing_session = session  # pyright: ignore[reportPrivateUsage]
+        worker._processing_session = session
         with patch.object(Docket, "redis", flaky_redis):
-            heartbeat_task = asyncio.create_task(
-                worker._heartbeat()  # pyright: ignore[reportPrivateUsage]
-            )
+            heartbeat_task = asyncio.create_task(worker._heartbeat())
             try:
                 await wait_until(
                     lambda: redis_calls >= 2,
@@ -237,7 +235,7 @@ async def test_heartbeat_recovers_from_connection_error(docket: Docket):
             finally:
                 session.stopping.set()
                 await heartbeat_task
-                worker._processing_session = None  # pyright: ignore[reportPrivateUsage]
+                worker._processing_session = None
 
 
 async def test_remove_heartbeat_suppresses_cleanup_errors(docket: Docket):
@@ -248,7 +246,7 @@ async def test_remove_heartbeat_suppresses_cleanup_errors(docket: Docket):
 
     async with Worker(docket) as worker:
         with patch.object(Docket, "redis", broken_redis):
-            await worker._remove_heartbeat()  # pyright: ignore[reportPrivateUsage]
+            await worker._remove_heartbeat()
 
 
 async def test_remove_heartbeat_tolerates_a_closed_connection(docket: Docket):
@@ -258,8 +256,8 @@ async def test_remove_heartbeat_tolerates_a_closed_connection(docket: Docket):
     heartbeat entry ages out on its own, so skipping the cleanup is safe.
     """
     async with Worker(docket) as worker:
-        await docket._redis.__aexit__(None, None, None)  # pyright: ignore[reportPrivateUsage]
+        await docket._redis.__aexit__(None, None, None)
 
-        await worker._remove_heartbeat()  # pyright: ignore[reportPrivateUsage]
+        await worker._remove_heartbeat()
 
-        await docket._redis.__aenter__()  # pyright: ignore[reportPrivateUsage]
+        await docket._redis.__aenter__()

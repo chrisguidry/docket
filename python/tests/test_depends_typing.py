@@ -1,7 +1,7 @@
 """Static-typing tests for `Depends`.
 
 `assert_type` is a runtime no-op, so these run cleanly under pytest.  The
-real value comes from pyright (strict mode over `tests/`), which verifies
+real value comes from ty, which checks `tests/` and verifies
 that `Depends(factory)` is inferred as the inner value type for each of
 the four factory shapes, rather than collapsing to the
 `R | Awaitable[R] | AbstractContextManager[R] | AbstractAsyncContextManager[R]`

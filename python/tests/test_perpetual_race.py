@@ -17,7 +17,7 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 from typing import AsyncGenerator, Callable
 
-import cloudpickle  # type: ignore[import-untyped]
+import cloudpickle
 import pytest
 from docket import CurrentExecution, Docket, Perpetual, Worker
 from docket.execution import Execution
@@ -216,13 +216,13 @@ async def test_old_message_without_generation_runs_normally(
         b"key": b"old-to-new",
         b"when": datetime.now(timezone.utc).isoformat().encode(),
         b"function": b"legacy_task",
-        b"args": cloudpickle.dumps(()),  # type: ignore[no-untyped-call]
-        b"kwargs": cloudpickle.dumps({}),  # type: ignore[no-untyped-call]
+        b"args": cloudpickle.dumps(()),
+        b"kwargs": cloudpickle.dumps({}),
         b"attempt": b"1",
     }
 
     async with docket.redis() as redis:
-        message_id = await redis.xadd(docket.stream_key, message)  # type: ignore[arg-type]
+        message_id = await redis.xadd(docket.stream_key, message)  # ty: ignore[invalid-argument-type]
 
         # Set up runs hash without generation, as old code would
         await redis.hset(
@@ -277,7 +277,7 @@ async def test_new_task_moved_by_old_scheduler_runs_normally(
             for k, v in parked_data.items()
             if k != b"generation"  # old scheduler doesn't know about this field
         }
-        message_id = await redis.xadd(docket.stream_key, stream_message)  # type: ignore[arg-type]
+        message_id = await redis.xadd(docket.stream_key, stream_message)  # ty: ignore[invalid-argument-type]
 
         # Clean up queue/parked state as the old scheduler would
         await redis.zrem(docket.queue_key, "new-old-new")
@@ -324,7 +324,7 @@ async def test_replace_skips_stale_stream_message(docket: Docket, worker: Worker
     # Re-inject the stale gen=1 message as if the worker had already read it
     # via XREADGROUP before the XDEL could remove it
     async with docket.redis() as redis:
-        await redis.xadd(docket.stream_key, stale_message)  # type: ignore[arg-type]
+        await redis.xadd(docket.stream_key, stale_message)  # ty: ignore[invalid-argument-type]
 
     await worker.run_until_finished()
 

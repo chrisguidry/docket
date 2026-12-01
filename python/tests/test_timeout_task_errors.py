@@ -15,7 +15,7 @@ def error_logged(caplog: pytest.LogCaptureFixture, message: str) -> bool:
     return any(
         record.levelno == logging.ERROR
         and record.exc_info is not None
-        and str(record.exc_info[1]) == message
+        and str(record.exc_info[1]) == message  # ty: ignore[not-subscriptable]
         for record in caplog.records
     )
 
@@ -68,7 +68,7 @@ async def test_a_wait_for_timeout_inside_the_task_fails_the_task(
     assert "exceeded timeout" not in str(raised.value)
 
     logged_errors = [
-        record.exc_info[1]
+        record.exc_info[1]  # ty: ignore[not-subscriptable]
         for record in caplog.records
         if record.levelno == logging.ERROR and record.exc_info is not None
     ]

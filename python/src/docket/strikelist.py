@@ -25,8 +25,6 @@ from typing import (
 
 import cloudpickle
 import redis.exceptions
-from redis.asyncio import Redis
-from redis.asyncio.cluster import RedisCluster
 from redis.credentials import CredentialProvider
 from typing_extensions import Self
 
@@ -36,7 +34,7 @@ from ._telemetry import suppress_instrumentation
 if TYPE_CHECKING:
     from .execution import Execution
 
-from ._redis import RedisConnection
+from ._redis import RedisClient, RedisConnection
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -306,7 +304,7 @@ class StrikeList:
             )
 
         async with self._redis.client() as r:
-            await r.xadd(self.strike_key, instruction.as_message())  # type: ignore[arg-type]
+            await r.xadd(self.strike_key, instruction.as_message())  # ty: ignore[invalid-argument-type]
 
         self.update(instruction)
 
@@ -566,7 +564,7 @@ class StrikeList:
 
     async def _read_strikes(
         self,
-        r: Redis | RedisCluster,
+        r: RedisClient,
         last_id: str,
         initial_load_complete: bool,
         strikes_in_effect: Any,
@@ -594,12 +592,12 @@ class StrikeList:
             self._strikes_loaded.set()
             return last_id, initial_load_complete
 
-        if not streams and initial_load_complete:  # pragma: no cover
+        if not streams:  # pragma: no cover
             return last_id, initial_load_complete
 
         for _, messages in streams:
             for message_id, message in messages:
-                last_id = message_id
+                last_id = message_id  # ty: ignore[invalid-assignment]
                 instruction = StrikeInstruction.from_message(message)
                 self.update(instruction)
                 logger.info(

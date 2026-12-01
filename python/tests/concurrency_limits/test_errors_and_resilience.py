@@ -243,7 +243,7 @@ async def test_the_cancel_subscriber_subscribes_again_after_a_redis_error(
     of a parked task still removes its waiter entry while the holder has the
     slot, which only the subscriber does."""
     subscribed_again = asyncio.Event()
-    original_pubsub = docket._redis.pubsub  # pyright: ignore[reportPrivateUsage]
+    original_pubsub = docket._redis.pubsub
     attempts = 0
 
     @asynccontextmanager
@@ -272,7 +272,7 @@ async def test_the_cancel_subscriber_subscribes_again_after_a_redis_error(
         await asyncio.wait_for(release_holder.wait(), timeout=10)
 
     with (
-        patch.object(docket._redis, "pubsub", first_subscribe_fails),  # pyright: ignore[reportPrivateUsage]
+        patch.object(docket._redis, "pubsub", first_subscribe_fails),
         patch("docket.dependencies._concurrency.RESUBSCRIBE_DELAY", 0.01),
     ):
         await docket.add(holder)(customer_id=1)

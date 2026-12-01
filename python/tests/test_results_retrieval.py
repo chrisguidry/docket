@@ -185,7 +185,7 @@ async def test_reading_a_finished_task_opens_no_pubsub_connection(
     execution = await docket.add(returns_value)()
     await worker.run_until_finished()
 
-    subscription = Mock(wraps=docket._subscription)  # pyright: ignore[reportPrivateUsage]
+    subscription = Mock(wraps=docket._subscription)
     monkeypatch.setattr(docket, "_subscription", subscription)
     assert await read(execution) == expected
     subscription.assert_not_called()

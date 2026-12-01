@@ -50,7 +50,7 @@ async def state_messages(docket: Docket):
     ready = asyncio.Event()
 
     async def collector() -> None:
-        async with docket._subscription(  # pyright: ignore[reportPrivateUsage]
+        async with docket._subscription(
             channels=[docket.key(f"state:{WEIRD_KEY}")]
         ) as subscription:
             ready.set()

@@ -16,7 +16,7 @@ dev = [
     "ipython>=8.0.0",
     "loq>=0.1.0a3",
     "prek>=0.5.5",
-    "pyright>=1.1.408",
+    "ty>=1",
     "zensical>=0.0.32",
     "mkdocstrings>=1.0.2",
     "mkdocstrings-python>=2.0.1",
@@ -32,13 +32,11 @@ examples = [
 [tool.ruff]
 target-version = "py311"
 
-[tool.pyright]
-include = ["conformance"]
-extraPaths = ["conformance/src"]
-typeCheckingMode = "strict"
-venvPath = "."
-venv = ".venv"
-reportUnnecessaryTypeIgnoreComment = "error"
-reportUnnecessaryCast = "error"
-reportUnnecessaryIsInstance = "error"
-reportUnnecessaryComparison = "error"
+[tool.ty.environment]
+# The root project declares no requires-python, so ty would check against the
+# virtual environment's Python.  Check against the oldest one docket supports.
+python-version = "3.11"
+
+[tool.ty.src]
+# The examples run as scripts, and some need the examples dependency group.
+include = ["conformance", "python"]

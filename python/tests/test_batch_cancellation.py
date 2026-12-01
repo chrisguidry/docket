@@ -37,7 +37,7 @@ async def counting_pipeline_executes(
 
     with (
         patch.object(pipeline_type, "execute", spying_execute),
-        patch.object(docket._redis, "publish_many", AsyncMock()),  # pyright: ignore[reportPrivateUsage]
+        patch.object(docket._redis, "publish_many", AsyncMock()),
     ):
         yield count
 
@@ -170,7 +170,7 @@ async def test_cancel_many_chunks_into_bounded_round_trips(
         await docket.cancel_many(
             (f"chunked-{index}" for index in range(25)), chunk_size=10
         )
-        publish_many = docket._redis.publish_many  # pyright: ignore[reportPrivateUsage]
+        publish_many = docket._redis.publish_many
 
     assert round_trips[0] == 3
     assert isinstance(publish_many, AsyncMock)
@@ -283,7 +283,7 @@ async def test_cancel_many_raises_when_every_key_in_a_chunk_fails(
     async with docket.redis() as redis:
         await redis.set(docket.runs_key("wrong-type"), "not a hash")
 
-    with patch.object(docket._redis, "publish_many", AsyncMock()) as publish_many:  # pyright: ignore[reportPrivateUsage]
+    with patch.object(docket._redis, "publish_many", AsyncMock()) as publish_many:
         with pytest.raises(Exception, match="WRONGTYPE"):
             await docket.cancel_many(["wrong-type"])
 

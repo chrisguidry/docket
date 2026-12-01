@@ -22,7 +22,7 @@ def listener_loses_cancels(docket: Docket):
     It reads from Redis until the PSUBSCRIBE confirmation, which the worker
     waits for before it starts.  After that, each read waits until a cancel and
     then returns None, so every cancel lands in a read and is lost."""
-    original_pubsub = docket._redis.pubsub  # pyright: ignore[reportPrivateUsage]
+    original_pubsub = docket._redis.pubsub
 
     @asynccontextmanager
     async def pubsub_that_loses_cancels() -> AsyncGenerator[Any, None]:
@@ -42,10 +42,10 @@ def listener_loses_cancels(docket: Docket):
                     pass
                 return None
 
-            pubsub.get_message = get_message  # type: ignore[method-assign]
+            pubsub.get_message = get_message  # ty: ignore[invalid-assignment]
             yield pubsub
 
-    with patch.object(docket._redis, "pubsub", pubsub_that_loses_cancels):  # pyright: ignore[reportPrivateUsage]
+    with patch.object(docket._redis, "pubsub", pubsub_that_loses_cancels):
         yield
 
 

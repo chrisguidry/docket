@@ -28,7 +28,7 @@ max_lines = 1196
 
 [[rules]]
 path = "python/src/docket/_redis.py"
-max_lines = 1070
+max_lines = 1072
 
 [[rules]]
 path = "python/src/docket/dependencies/_concurrency.py"

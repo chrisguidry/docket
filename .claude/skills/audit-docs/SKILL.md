@@ -68,7 +68,7 @@ After applying any doc edits, run:
 uv run prek run --all-files
 ```
 
-This covers ruff, ruff-format, codespell, loq (file-size limit), and pyright. Pure docstring edits should pass cleanly. If `loq` flags a file as over its limit because a docstring grew it past the threshold, prefer to *trim* the docstring before bumping the loq baseline.
+This covers ruff, ruff-format, codespell, loq (file-size limit), and ty. Pure docstring edits should pass cleanly. If `loq` flags a file as over its limit because a docstring grew it past the threshold, prefer to *trim* the docstring before bumping the loq baseline.
 
 For a cheap behavior-preservation sanity check after touching a lot of docstrings, run:
 

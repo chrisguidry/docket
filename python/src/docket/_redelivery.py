@@ -85,7 +85,7 @@ async def _refresh_lease(
     lease_key: Key[str],
     holder: Arg[str],
     duration_ms: Arg[int],
-) -> int: ...
+) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 async def renew_leases(
@@ -216,7 +216,7 @@ class RedeliverySweep:
             )
         except ResponseError as e:
             if "NOGROUP" in str(e):
-                await self.docket._ensure_stream_and_group()  # pyright: ignore[reportPrivateUsage]
+                await self.docket._ensure_stream_and_group()
                 return await self.claim(redis, available_slots)
             raise  # pragma: no cover
 

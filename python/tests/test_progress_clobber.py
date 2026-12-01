@@ -70,7 +70,7 @@ async def test_superseded_terminal_preserves_successor_progress(
     # successor was claimed (by another worker, after a replace()) before
     # the stale gen=1 finishes.
     async with docket.redis() as redis:
-        await redis.hincrby(stale._redis_key, "generation", 1)  # pyright: ignore[reportPrivateUsage]
+        await redis.hincrby(stale._redis_key, "generation", 1)
     successor = Execution(
         docket=docket,
         function=noop,
@@ -90,7 +90,7 @@ async def test_superseded_terminal_preserves_successor_progress(
 
     # Snapshot the successor's progress hash before stale's termination.
     async with docket.redis() as redis:
-        before = await redis.hgetall(successor.progress._redis_key)  # pyright: ignore[reportPrivateUsage]
+        before = await redis.hgetall(successor.progress._redis_key)
     assert before.get(b"current") == b"3"
     assert before.get(b"total") == b"7"
     assert before.get(b"message") == b"halfway-ish"
@@ -101,7 +101,7 @@ async def test_superseded_terminal_preserves_successor_progress(
     await stale.mark_as_completed()
 
     async with docket.redis() as redis:
-        after = await redis.hgetall(successor.progress._redis_key)  # pyright: ignore[reportPrivateUsage]
+        after = await redis.hgetall(successor.progress._redis_key)
 
     assert after, (
         "SUPERSEDED termination should not have DELed the progress hash "
@@ -155,7 +155,7 @@ async def test_successor_claim_clears_stale_message_and_updated_at(
     # Successor takes over.  Bump generation directly so we can re-claim
     # against the same runs hash without going through the worker.
     async with docket.redis() as redis:
-        await redis.hincrby(stale._redis_key, "generation", 1)  # pyright: ignore[reportPrivateUsage]
+        await redis.hincrby(stale._redis_key, "generation", 1)
     successor = Execution(
         docket=docket,
         function=noop,
@@ -209,17 +209,17 @@ async def test_superseded_terminal_dels_progress_when_no_generation_tag(
     # progress hash with generation": bump generation in the runs hash,
     # rewrite the progress hash *without* a generation field.
     async with docket.redis() as redis:
-        await redis.hincrby(stale._redis_key, "generation", 1)  # pyright: ignore[reportPrivateUsage]
-        await redis.delete(stale.progress._redis_key)  # pyright: ignore[reportPrivateUsage]
+        await redis.hincrby(stale._redis_key, "generation", 1)
+        await redis.delete(stale.progress._redis_key)
         await redis.hset(
-            stale.progress._redis_key,  # pyright: ignore[reportPrivateUsage]
+            stale.progress._redis_key,
             mapping={"current": "1", "total": "5"},
         )
 
     await stale.mark_as_completed()
 
     async with docket.redis() as redis:
-        after = await redis.hgetall(stale.progress._redis_key)  # pyright: ignore[reportPrivateUsage]
+        after = await redis.hgetall(stale.progress._redis_key)
     assert after == {}, (
         f"untagged progress hash should be DELed on SUPERSEDED for "
         f"backwards-compat, got: {after!r}"

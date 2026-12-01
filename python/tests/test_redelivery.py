@@ -36,7 +36,7 @@ async def test_redelivery_from_abandoned_worker(docket: Docket, the_task: AsyncM
     async with Worker(
         docket, redelivery_timeout=timedelta(milliseconds=200)
     ) as worker_a:
-        worker_a._execute = AsyncMock(side_effect=Exception("Nope"))  # pyright: ignore[reportPrivateUsage]
+        worker_a._execute = AsyncMock(side_effect=Exception("Nope"))
         with pytest.raises(ExceptionGroup) as exc_info:
             await worker_a.run_until_finished()
         assert any("Nope" in str(e) for e in exc_info.value.exceptions)
@@ -379,7 +379,7 @@ async def test_lease_renewal_recovers_from_redis_error(  # pragma: no cover
         xclaim_calls += 1
         if xclaim_calls == 1:
             raise ConnectionError("Simulated Redis error")
-        return await original_redis_xclaim(self, *args, **kwargs)  # type: ignore[arg-type]
+        return await original_redis_xclaim(self, *args, **kwargs)  # ty: ignore[no-matching-overload]
 
     async def mock_cluster_xclaim(  # pragma: no cover
         self: RedisCluster,
@@ -390,7 +390,7 @@ async def test_lease_renewal_recovers_from_redis_error(  # pragma: no cover
         xclaim_calls += 1
         if xclaim_calls == 1:
             raise ConnectionError("Simulated Redis error")
-        return await original_cluster_xclaim(self, *args, **kwargs)  # type: ignore[arg-type]
+        return await original_cluster_xclaim(self, *args, **kwargs)  # ty: ignore[no-matching-overload]
 
     with (
         patch.object(Redis, "xclaim", mock_redis_xclaim),

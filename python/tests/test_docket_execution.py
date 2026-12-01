@@ -173,7 +173,7 @@ async def test_get_execution_function_not_registered(
         # Should return execution with placeholder function
         execution = await new_docket.get_execution("task-key")
         assert execution is not None
-        assert execution.function.__name__ == "the_task"
+        assert execution.function.__name__ == "the_task"  # ty: ignore[missing-attribute]
         assert execution.args == ("arg1",)
 
 
@@ -233,7 +233,7 @@ async def test_get_execution_with_missing_when(
     docket: Docket, the_task: AsyncMock, key_leak_checker: KeyCountChecker
 ):
     """get_execution should return None when runs hash is missing when field."""
-    import cloudpickle  # type: ignore[import-untyped]
+    import cloudpickle
 
     docket.register(the_task)
 
@@ -248,8 +248,8 @@ async def test_get_execution_with_missing_when(
             mapping={
                 "state": "scheduled",
                 "function": "the_task",
-                "args": cloudpickle.dumps(()),  # type: ignore[attr-defined]
-                "kwargs": cloudpickle.dumps({}),  # type: ignore[attr-defined]
+                "args": cloudpickle.dumps(()),
+                "kwargs": cloudpickle.dumps({}),
                 # Missing "when" field
             },
         )
@@ -263,7 +263,7 @@ async def test_get_execution_with_unregistered_function_creates_placeholder(
     key_leak_checker: KeyCountChecker,
 ):
     """get_execution should create placeholder function when not registered."""
-    import cloudpickle  # type: ignore[import-untyped]
+    import cloudpickle
 
     # This test manually creates incomplete test data
     runs_key = docket.runs_key("unregistered-task")
@@ -276,15 +276,15 @@ async def test_get_execution_with_unregistered_function_creates_placeholder(
             mapping={
                 "state": "scheduled",
                 "function": "unknown_function",
-                "args": cloudpickle.dumps(("arg1",)),  # type: ignore[attr-defined]
-                "kwargs": cloudpickle.dumps({"key": "value"}),  # type: ignore[attr-defined]
+                "args": cloudpickle.dumps(("arg1",)),
+                "kwargs": cloudpickle.dumps({"key": "value"}),
                 "when": str(datetime.now(timezone.utc).timestamp()),
             },
         )
 
     execution = await docket.get_execution("unregistered-task")
     assert execution is not None
-    assert execution.function.__name__ == "unknown_function"
+    assert execution.function.__name__ == "unknown_function"  # ty: ignore[missing-attribute]
     assert execution.args == ("arg1",)
     assert execution.kwargs == {"key": "value"}
 

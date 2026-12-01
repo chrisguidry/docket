@@ -7,8 +7,6 @@ shapes that matter, a plain task and a Perpetual that reschedules itself, so
 a round-trip cannot creep back in unnoticed.
 """
 
-# pyright: reportPrivateUsage=false
-
 import asyncio
 import contextlib
 from contextlib import asynccontextmanager
@@ -86,7 +84,7 @@ async def recording_commands(
         async with real_redis() as client:
             yield RecordingClient(client, calls)
 
-    docket.redis = recording_redis  # pyright: ignore[reportAttributeAccessIssue]
+    docket.redis = recording_redis  # ty: ignore[invalid-assignment]
     try:
         yield commands
     finally:

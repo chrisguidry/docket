@@ -133,8 +133,7 @@ def test_mixes_bare_class_and_instance_metadata():
 
 
 def test_returns_default_parameter_dependencies():
-    async def func(x: str = StubDependency()) -> None:  # type: ignore[assignment]
-        ...
+    async def func(x: str = StubDependency()) -> None: ...  # ty: ignore[invalid-parameter-default]
 
     params = get_dependency_parameters(func)
 
@@ -177,8 +176,8 @@ def test_validates_single_conflict_in_defaults():
     with pytest.raises(ValueError, match="Only one SingleDependency"):
 
         async def func(
-            a: str = SingleDependency(),  # type: ignore[assignment]
-            b: str = SingleDependency(),  # type: ignore[assignment]
+            a: str = SingleDependency(),  # ty: ignore[invalid-parameter-default]
+            b: str = SingleDependency(),  # ty: ignore[invalid-parameter-default]
         ) -> None: ...
 
         validate_dependencies(func)
@@ -199,7 +198,7 @@ def test_validates_single_conflict_across_defaults_and_annotations():
     with pytest.raises(ValueError, match="Only one SingleDependency"):
 
         async def func(
-            a: str = SingleDependency(),  # type: ignore[assignment]
+            a: str = SingleDependency(),  # ty: ignore[invalid-parameter-default]
             b: Annotated[int, SingleDependency()] = 0,
         ) -> None: ...
 
@@ -234,14 +233,14 @@ def test_failed_dependency_captures_parameter_and_error():
 
 
 def test_signature_cache_is_shared_with_uncalled_for():
-    from docket.execution import _signature_cache  # pyright: ignore[reportPrivateUsage]
-    from uncalled_for.introspection import _signature_cache as uf_cache  # pyright: ignore[reportPrivateUsage]
+    from docket.execution import _signature_cache
+    from uncalled_for.introspection import _signature_cache as uf_cache
 
     assert _signature_cache is uf_cache
 
 
 def test_parameter_cache_is_shared_with_uncalled_for():
-    from docket.dependencies import _parameter_cache  # pyright: ignore[reportPrivateUsage]
-    from uncalled_for.introspection import _parameter_cache as uf_cache  # pyright: ignore[reportPrivateUsage]
+    from docket.dependencies import _parameter_cache
+    from uncalled_for.introspection import _parameter_cache as uf_cache
 
     assert _parameter_cache is uf_cache

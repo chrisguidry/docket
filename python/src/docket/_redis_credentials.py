@@ -105,13 +105,13 @@ class ReauthenticatingPool(ConnectionPool):
                 # credentials when it next connects, so sending its queued AUTH
                 # would only reconnect it early.  A subscriber's connection
                 # always comes back closed.
-                connection.set_re_auth_token(None)  # pyright: ignore[reportArgumentType]
+                connection.set_re_auth_token(None)  # ty: ignore[invalid-argument-type]
         except BaseException:
             # A failed AUTH leaves its token queued, and redis-py's listener
             # would send it again once the connection is available.  Without
             # the token and the socket, the next use reconnects with the
             # provider's current credentials instead.
-            connection.set_re_auth_token(None)  # pyright: ignore[reportArgumentType]
+            connection.set_re_auth_token(None)  # ty: ignore[invalid-argument-type]
             await connection.disconnect(nowait=True)
             raise
         finally:
@@ -227,8 +227,8 @@ def rotation_for(provider: CredentialProvider | None) -> Rotation:
         # redis-py types these callbacks as sync, but its own async clients
         # register coroutine functions here, and the async token managers
         # await them.
-        provider.on_next(rotation.reauthenticate)  # pyright: ignore[reportArgumentType]
-        provider.on_error(rotation.log_error)  # pyright: ignore[reportArgumentType]
+        provider.on_next(rotation.reauthenticate)  # ty: ignore[invalid-argument-type]
+        provider.on_error(rotation.log_error)  # ty: ignore[invalid-argument-type]
         _rotations[provider] = rotation
     return _rotations[provider]
 

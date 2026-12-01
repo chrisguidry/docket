@@ -81,7 +81,7 @@ def pickle_exception(exception: BaseException) -> bytes:
     """Pickle a task's exception for result storage, or an UnpicklableException
     that describes it when the exception itself cannot be pickled."""
     try:
-        return cloudpickle.dumps(exception)  # type: ignore[arg-type]
+        return cloudpickle.dumps(exception)
     except Exception as pickling_error:
         logger.warning(
             "The exception %s could not be pickled (%s: %s); storing its text instead",
@@ -166,7 +166,7 @@ async def schedule_many(
     for chunk_start in range(0, len(executions), per_round_trip):
         chunk = executions[chunk_start : chunk_start + per_round_trip]
         per_execution: list[tuple[Execution, dict[str, Any], bool]] = [
-            (execution, *execution._schedule_script_args(replace))  # pyright: ignore[reportPrivateUsage]
+            (execution, *execution._schedule_script_args(replace))
             for execution in chunk
         ]
 
@@ -182,7 +182,7 @@ async def schedule_many(
                 execution.disposition = Disposition.FAILED
                 execution.schedule_exception = reply
             else:
-                execution._apply_schedule_reply(reply, is_immediate)  # pyright: ignore[reportPrivateUsage]
+                execution._apply_schedule_reply(reply, is_immediate)
 
 
 def get_signature(function: Callable[..., Any]) -> inspect.Signature:
@@ -294,7 +294,7 @@ class Execution:
         # Task definition (immutable)
         self._docket = docket
         self._function = function
-        self._function_name = function_name or function.__name__
+        self._function_name = function_name or function.__name__  # ty: ignore[missing-attribute]
         self._args = args
         self._kwargs = kwargs
         self._key = key
@@ -728,7 +728,7 @@ class Execution:
                 )
 
         self._apply_runs_data(_hash_reply(runs_data))
-        self.progress._apply(_hash_reply(progress_data))  # pyright: ignore[reportPrivateUsage]
+        self.progress._apply(_hash_reply(progress_data))
         self._refused_as_cancelled = status == b"CANCELLED"
 
         if status in (b"SUPERSEDED", b"CANCELLED"):
@@ -1001,11 +1001,11 @@ class Execution:
             async with self.docket.redis() as redis:
                 async with redis.pipeline() as pipe:  # pragma: no branch
                     pipe.hgetall(self._redis_key)
-                    self.progress._read(pipe)  # pyright: ignore[reportPrivateUsage]
+                    self.progress._read(pipe)
                     data, progress_data = await pipe.execute()
 
         self._apply_runs_data(data)
-        self.progress._apply(progress_data)  # pyright: ignore[reportPrivateUsage]
+        self.progress._apply(progress_data)
 
     async def is_superseded(self) -> bool:
         """Check whether a newer schedule has superseded this execution.
@@ -1029,10 +1029,10 @@ class Execution:
 
     def _state_event(self) -> StateEvent:
         """Build a state event from this execution's current attributes."""
-        return {
+        return {  # ty: ignore[invalid-explicit-return]
             "type": "state",
             "key": self.key,
-            "state": self.state,
+            "state": self.state,  # ty: ignore[invalid-argument-type]
             "when": self.when.isoformat(),
             "worker": self.worker,
             "started_at": self.started_at.isoformat() if self.started_at else None,

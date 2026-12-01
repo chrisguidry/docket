@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from docket import Docket, ExecutionState, Worker
-from docket.worker import _stream_due_tasks  # pyright: ignore[reportPrivateUsage]
+from docket.worker import _stream_due_tasks
 
 
 async def stream_due(

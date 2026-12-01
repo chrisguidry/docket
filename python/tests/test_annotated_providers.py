@@ -194,8 +194,8 @@ async def test_strike_matches_a_task_without_provided(docket: Docket, worker: Wo
     docket.register(task)
     await docket.strike(task, "customer_id", "==", 7)
 
-    await docket.add(task)(customer_id=7)  # pyright: ignore[reportCallIssue]
-    await docket.add(task)(customer_id=9)  # pyright: ignore[reportCallIssue]
+    await docket.add(task)(customer_id=7)  # ty: ignore[missing-argument]
+    await docket.add(task)(customer_id=9)  # ty: ignore[missing-argument]
     await worker.run_until_finished()
 
     assert seen == [9]
@@ -213,7 +213,7 @@ async def test_concurrency_limit_reads_an_argument_without_provided(
     ):
         seen.append(customer_id)
 
-    await docket.add(task)(customer_id=8)  # pyright: ignore[reportCallIssue]
+    await docket.add(task)(customer_id=8)  # ty: ignore[missing-argument]
     await worker.run_until_finished()
 
     assert seen == [8]
@@ -227,7 +227,7 @@ async def test_task_argument_sees_positional_arguments_without_provided(
     async def task(customer_id: int, name: Annotated[str, Depends(lookup_customer)]):
         seen.append(name)
 
-    await docket.add(task)(3)  # pyright: ignore[reportCallIssue]
+    await docket.add(task)(3)  # ty: ignore[missing-argument]
     await worker.run_until_finished()
 
     assert seen == ["customer 3"]

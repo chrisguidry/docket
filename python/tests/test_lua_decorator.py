@@ -43,7 +43,7 @@ async def _echo_keys_and_args(
     second_key: Key[str],
     first_arg: Arg[str],
     second_arg: Arg[str],
-) -> list[bytes]: ...
+) -> list[bytes]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -52,7 +52,7 @@ async def _echo_bool(
     *,
     key: Key[str],
     flag: Arg[bool],
-) -> bytes: ...
+) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -62,7 +62,7 @@ async def _echo_numbers(
     key: Key[str],
     count: Arg[int],
     ratio: Arg[float],
-) -> list[bytes]: ...
+) -> list[bytes]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -71,7 +71,7 @@ async def _echo_dict(
     *,
     key: Key[str],
     fields: Args[dict[str, str]],
-) -> list[bytes]: ...
+) -> list[bytes]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -80,7 +80,7 @@ async def _echo_list(
     *,
     key: Key[str],
     items: Args[list[str]],
-) -> list[bytes]: ...
+) -> list[bytes]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -89,7 +89,7 @@ async def _echo_tuple(
     *,
     key: Key[str],
     items: Args[tuple[str, ...]],
-) -> list[bytes]: ...
+) -> list[bytes]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -100,7 +100,7 @@ async def _calc(
     count: Arg[int],
     ratio: Arg[float],
     flag: Arg[bool],
-) -> list[int]: ...
+) -> list[int]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -111,7 +111,7 @@ async def _join_variadic(
     leading: Arg[str],
     also_leading: Arg[str],
     items: Args[list[str]],
-) -> bytes: ...
+) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -121,7 +121,7 @@ async def _count_argv(
     key: Key[str],
     leading: Arg[str],
     rest: Args[dict[str, str]],
-) -> int: ...
+) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -129,7 +129,7 @@ async def _noscript_echo(
     redis: RedisClient,
     *,
     key: Key[str],
-) -> bytes: ...
+) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 def _k(docket: Docket, suffix: str) -> str:
@@ -163,7 +163,7 @@ async def test_positional_script_parameters_are_rejected(docket: Docket) -> None
     """
     async with docket.redis() as redis:
         with pytest.raises(TypeError, match="keyword only"):
-            await _echo_bool(redis, _k(docket, "k"), flag=True)  # pyright: ignore[reportCallIssue]
+            await _echo_bool(redis, _k(docket, "k"), flag=True)  # ty: ignore[missing-argument, too-many-positional-arguments]
 
 
 async def test_enqueue_rejects_positional_script_parameters(docket: Docket) -> None:
@@ -171,7 +171,7 @@ async def test_enqueue_rejects_positional_script_parameters(docket: Docket) -> N
     async with docket.redis() as redis:
         pipeline = redis.pipeline()
         with pytest.raises(TypeError, match="keyword only"):
-            _echo_bool.enqueue(pipeline, _k(docket, "k"), flag=True)  # pyright: ignore[reportCallIssue]
+            _echo_bool.enqueue(pipeline, _k(docket, "k"), flag=True)  # ty: ignore[missing-argument, too-many-positional-arguments]
 
 
 async def test_enqueue_shares_one_pipelined_round_trip() -> None:
@@ -286,7 +286,7 @@ async def _echo_described_key(
     redis: RedisClient,
     *,
     key: Key[Annotated[str, "metadata of its own"]],
-) -> bytes: ...
+) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 async def test_marker_is_found_past_other_annotated_metadata(docket: Docket) -> None:
@@ -323,7 +323,7 @@ async def test_noscript_path_recovers_after_script_flush(  # pragma: no cover
         # Wipe the server's script cache.  The next call's EVALSHA fails
         # with NOSCRIPT and the decorator must transparently reload via
         # SCRIPT LOAD and retry.
-        await redis.execute_command("SCRIPT", "FLUSH")  # type: ignore[attr-defined]
+        await redis.execute_command("SCRIPT", "FLUSH")  # ty: ignore[missing-attribute]
 
         second = await _noscript_echo(redis, key=_k(docket, "k"))
         assert second == b"hello"
@@ -336,7 +336,7 @@ def test_a_header_that_decodes_differently_is_rejected() -> None:
         @redis_script
         async def _misdecoded_flag(
             redis: RedisClient, *, key: Key[str], flag: Arg[bool]
-        ) -> bytes: ...
+        ) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 def test_a_binding_beyond_the_signature_is_rejected() -> None:
@@ -344,7 +344,7 @@ def test_a_binding_beyond_the_signature_is_rejected() -> None:
     with pytest.raises(TypeError, match="must be exactly these lines"):
 
         @redis_script
-        async def _extra_binding(redis: RedisClient, *, key: Key[str]) -> bytes: ...
+        async def _extra_binding(redis: RedisClient, *, key: Key[str]) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 def test_missing_redis_parameter_is_rejected_at_decoration_time() -> None:
@@ -352,8 +352,8 @@ def test_missing_redis_parameter_is_rejected_at_decoration_time() -> None:
         # The decorator's signature requires a leading RedisClient parameter,
         # so this invalid shape is now also a static error -- keep the runtime
         # check covered anyway.
-        @redis_script  # pyright: ignore[reportArgumentType]
-        async def no_redis(*, key: Key[str]) -> bytes: ...
+        @redis_script  # ty: ignore[invalid-argument-type]
+        async def no_redis(*, key: Key[str]) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 def test_untagged_parameter_is_rejected_at_decoration_time() -> None:
@@ -365,7 +365,7 @@ def test_untagged_parameter_is_rejected_at_decoration_time() -> None:
             *,
             key: Key[str],
             mystery: str,
-        ) -> bytes: ...
+        ) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 def test_missing_key_parameter_is_rejected_at_decoration_time() -> None:
@@ -376,7 +376,7 @@ def test_missing_key_parameter_is_rejected_at_decoration_time() -> None:
             redis: RedisClient,
             *,
             something: Arg[str],
-        ) -> bytes: ...
+        ) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 async def test_encode_scalar_rejects_none(docket: Docket) -> None:
@@ -396,7 +396,7 @@ async def test_encode_scalar_rejects_none(docket: Docket) -> None:
                 first_key=_k(docket, "k1"),
                 second_key=_k(docket, "k2"),
                 first_arg="ok",
-                second_arg=None,  # type: ignore[arg-type]
+                second_arg=None,  # ty: ignore[invalid-argument-type]
             )
 
 
@@ -410,7 +410,7 @@ async def test_encode_scalar_rejects_variadic_with_unsupported_element(
             await _echo_list(
                 redis,
                 key=_k(docket, "k"),
-                items=["ok", None, "also-ok"],
+                items=["ok", None, "also-ok"],  # ty: ignore[invalid-argument-type]
             )
 
 
@@ -422,7 +422,7 @@ async def test_encode_scalar_rejects_dict_value(docket: Docket) -> None:
             await _echo_dict(
                 redis,
                 key=_k(docket, "k"),
-                fields={"good": "ok", "bad": None},
+                fields={"good": "ok", "bad": None},  # ty: ignore[invalid-argument-type]
             )
 
 
@@ -444,4 +444,4 @@ def test_arg_after_args_is_rejected_at_decoration_time() -> None:
             key: Key[str],
             fields: Args[dict[str, str]],
             tail: Arg[str],
-        ) -> bytes: ...
+        ) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]

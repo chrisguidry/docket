@@ -432,7 +432,7 @@ async def test_redelivered_tasks_increment_redelivered_counter(
     worker = Worker(docket, redelivery_timeout=timedelta(milliseconds=200))
 
     async with worker:
-        worker._execute = AsyncMock(side_effect=Exception("Simulated worker failure"))  # type: ignore[assignment]
+        worker._execute = AsyncMock(side_effect=Exception("Simulated worker failure"))
 
         with pytest.raises(ExceptionGroup) as exc_info:
             await worker.run_until_finished()
