@@ -24,6 +24,12 @@ Each implementation gets its own virtual environment, and every one of them
 runs the agent from the working tree.  When you give more than one, the
 driver chooses one at random for each agent it starts.
 
+Give more than one only within one language, such as `python@main` with
+`python@release`.  Languages encode task arguments differently, so a worker
+cannot read the tasks that a producer of another language wrote, and the
+driver refuses to run a scenario on two languages.  The `telemetry` scenario
+is the exception, because it runs each implementation on its own docket.
+
 ## Cron expressions
 
 `cron-expressions.json` lists cron expressions, each with its first match after one instant, or `null` for one that the implementations must refuse.  Each language's tests read it, so every `Cron` accepts the same expressions and finds the same matches.

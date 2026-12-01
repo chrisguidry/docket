@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 from .harness import Harness
-from .implementations import prepare
+from .implementations import prepare, refusal
 from .scenarios import SCENARIOS
 from .server import run_redis
 
@@ -52,10 +52,14 @@ if __name__ == "__main__":
         "--implementation",
         action="append",
         help="language@version, such as python@main or python@release; "
-        "give it more than once to mix implementations",
+        "give it more than once to mix versions of one language, or, for "
+        "telemetry only, to compare languages",
     )
     parser.add_argument("--redis", default="8.10", help="the redis image tag")
     arguments = parser.parse_args()
+    names = arguments.implementation or ["python@main"]
+    if message := refusal(arguments.scenario, names):
+        parser.error(message)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -64,7 +68,7 @@ if __name__ == "__main__":
     passed = asyncio.run(
         main(
             arguments.scenario,
-            arguments.implementation or ["python@main"],
+            names,
             arguments.redis,
         )
     )
