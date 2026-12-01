@@ -260,9 +260,9 @@ def redis_ports(redis_server: Container | None) -> tuple[int, ...]:
     if redis_server is None:
         return (0,)
     if CLUSTER_ENABLED:
-        env = dict(entry.split("=", 1) for entry in redis_server.attrs["Config"]["Env"])
+        env = dict(entry.split("=", 1) for entry in redis_server.attrs["Config"]["Env"])  # ty: ignore[not-subscriptable]
         return tuple(int(env[f"CLUSTER_PORT_{i}"]) for i in range(3))
-    port_bindings = redis_server.attrs["HostConfig"]["PortBindings"]["6379/tcp"]
+    port_bindings = redis_server.attrs["HostConfig"]["PortBindings"]["6379/tcp"]  # ty: ignore[not-subscriptable]
     return (int(port_bindings[0]["HostPort"]),)
 
 
@@ -287,7 +287,7 @@ def redis_url(redis_port: int, acl_credentials: ACLCredentials) -> str:
 
     # Each worker owns its Redis, so FLUSHALL is safe
     with sync_redis(f"redis://{userinfo}localhost:{redis_port}/0") as r:
-        r.flushall()  # type: ignore
+        r.flushall()
     return f"redis://{url_userinfo}localhost:{redis_port}/0"
 
 

@@ -191,7 +191,7 @@ def parse_sentinel_url(url: str) -> SentinelConfiguration:
         remaining_query = urlencode(
             [(name, value) for name, values in query.items() for value in values]
         )
-        funneled: dict[str, Any] = parse_url(f"redis:///?{remaining_query}")
+        funneled: dict[str, Any] = parse_url(f"redis:///?{remaining_query}")  # ty: ignore[invalid-assignment]
         # The query string carries only typed pool options; the database comes
         # from the path and credentials from the userinfo, so we don't let
         # parse_url turn a stray ?db=/?username=/?password= into another source.
@@ -248,7 +248,7 @@ class OwnedSentinelConnectionPool(SentinelConnectionPool, ReauthenticatingPool):
         """The Redis clients connected to the Sentinel daemons."""
         return cast(
             "Sequence[Redis]",
-            self.sentinel_manager.sentinels,  # pyright: ignore[reportUnknownMemberType]
+            self.sentinel_manager.sentinels,
         )
 
     async def aclose(self) -> None:

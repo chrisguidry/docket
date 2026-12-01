@@ -16,7 +16,7 @@ from docket.strikelist import StrikeList
 def block_strike_reads(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
     """Holds every strike monitor's reads until the returned event is set."""
     loading = asyncio.Event()
-    read_strikes = StrikeList._read_strikes  # pyright: ignore[reportPrivateUsage]
+    read_strikes = StrikeList._read_strikes
 
     async def slow_read_strikes(self: StrikeList, *args: Any) -> Any:
         await loading.wait()

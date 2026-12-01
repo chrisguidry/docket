@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-# pyright: reportPrivateUsage=false
-
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 import pytest
@@ -62,7 +60,7 @@ async def send_strike(
     instruction = Strike(None, parameter, Operator(operator), value)
     assert strikes._redis is not None
     async with strikes._redis.client() as r:
-        await r.xadd(strikes.strike_key, instruction.as_message())  # type: ignore[arg-type]
+        await r.xadd(strikes.strike_key, instruction.as_message())  # ty: ignore[invalid-argument-type]
 
 
 async def send_restore(
@@ -75,7 +73,7 @@ async def send_restore(
     instruction = Restore(None, parameter, Operator(operator), value)
     assert strikes._redis is not None
     async with strikes._redis.client() as r:
-        await r.xadd(strikes.strike_key, instruction.as_message())  # type: ignore[arg-type]
+        await r.xadd(strikes.strike_key, instruction.as_message())  # ty: ignore[invalid-argument-type]
 
 
 # Basic functionality tests

@@ -212,7 +212,7 @@ async def test_redis_connection_builds_sentinel_pool():
     """Entering a sentinel RedisConnection builds a Sentinel-backed pool."""
     async with RedisConnection(SENTINEL_URL) as connection:
         assert connection.is_connected
-        pool = connection._connection_pool  # pyright: ignore[reportPrivateUsage]
+        pool = connection._connection_pool
         assert isinstance(pool, OwnedSentinelConnectionPool)
         assert pool.service_name == "mymaster"
         assert pool.is_master
@@ -229,7 +229,7 @@ async def test_redis_connection_builds_sentinel_pool():
 async def test_sentinel_pool_close_also_closes_sentinel_clients():
     """Closing the owned pool closes the Sentinel manager's daemon clients."""
     connection = RedisConnection(SENTINEL_URL)
-    pool = await connection._connection_pool_from_url()  # pyright: ignore[reportPrivateUsage]
+    pool = await connection._connection_pool_from_url()
     assert isinstance(pool, OwnedSentinelConnectionPool)
     expected = list(pool.sentinel_clients)
 
@@ -250,7 +250,7 @@ async def test_sentinel_pool_honors_url_pool_options():
     connection = RedisConnection(
         "redis+sentinel://sentinel-a/mymaster?max_connections=50&socket_timeout=7.5"
     )
-    pool = await connection._connection_pool_from_url()  # pyright: ignore[reportPrivateUsage]
+    pool = await connection._connection_pool_from_url()
     assert isinstance(pool, OwnedSentinelConnectionPool)
     assert pool.max_connections == 50
     assert pool.connection_kwargs["socket_timeout"] == 7.5
@@ -263,7 +263,7 @@ async def test_sentinel_pool_defaults_tight_keepalive():
     OS-default keepalive (hours), which Sentinel outpaces by failing over in
     seconds."""
     connection = RedisConnection(SENTINEL_URL)
-    pool = await connection._connection_pool_from_url()  # pyright: ignore[reportPrivateUsage]
+    pool = await connection._connection_pool_from_url()
     assert isinstance(pool, OwnedSentinelConnectionPool)
     assert pool.connection_kwargs["socket_keepalive"] is True
     assert (
@@ -281,7 +281,7 @@ async def test_sentinel_pool_keepalive_is_overridable_from_url():
     connection = RedisConnection(
         "redis+sentinel://sentinel-a/mymaster?socket_keepalive=false"
     )
-    pool = await connection._connection_pool_from_url()  # pyright: ignore[reportPrivateUsage]
+    pool = await connection._connection_pool_from_url()
     assert isinstance(pool, OwnedSentinelConnectionPool)
     assert pool.connection_kwargs["socket_keepalive"] is False
     await pool.aclose()
@@ -290,9 +290,7 @@ async def test_sentinel_pool_keepalive_is_overridable_from_url():
 async def test_result_storage_pool_decodes_responses_for_sentinel():
     """The result store's decoded pool keeps decode_responses for sentinel URLs."""
     connection = RedisConnection(SENTINEL_URL)
-    pool = await connection._connection_pool_from_url(  # pyright: ignore[reportPrivateUsage]
-        decode_responses=True
-    )
+    pool = await connection._connection_pool_from_url(decode_responses=True)
     assert isinstance(pool, OwnedSentinelConnectionPool)
     assert pool.connection_kwargs["decode_responses"] is True
     await pool.aclose()

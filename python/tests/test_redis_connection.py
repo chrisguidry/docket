@@ -1,7 +1,5 @@
 """The Redis client and connection pool that a RedisConnection holds."""
 
-# pyright: reportPrivateUsage=false
-
 import pytest
 from redis.exceptions import ConnectionError
 

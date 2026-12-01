@@ -166,10 +166,7 @@ async def test_cooldown_key_cleaned_up_after_ttl(docket: Docket, worker: Worker)
 
     async with docket.redis() as redis:
         # Scan for any cooldown keys — should all be expired
-        cooldown_keys: list[str] = [
-            key
-            async for key in redis.scan_iter(  # type: ignore[union-attr]
-                match=f"{docket.name}:cooldown:*"
-            )
+        cooldown_keys: list[bytes] = [
+            key async for key in redis.scan_iter(match=f"{docket.name}:cooldown:*")
         ]
         assert cooldown_keys == []

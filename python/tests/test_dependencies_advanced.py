@@ -14,7 +14,7 @@ from docket.dependencies import (
     current_worker,
     resolved_dependencies,
 )
-from docket.dependencies._functional import _Depends  # pyright: ignore[reportPrivateUsage]
+from docket.dependencies._functional import _Depends
 from docket.execution import Execution
 
 

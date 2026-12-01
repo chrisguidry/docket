@@ -165,7 +165,7 @@ async def test_fallback_drop_then_reseed_recovers_chain(
         minimum_check_interval=timedelta(milliseconds=5),
         scheduling_resolution=timedelta(milliseconds=5),
     )
-    await new_worker._schedule_all_automatic_perpetual_tasks()  # type: ignore[protected-access]
+    await new_worker._schedule_all_automatic_perpetual_tasks()
 
     async with docket.redis() as redis:
         assert await redis.hget(runs_key, "known") is not None
@@ -192,7 +192,7 @@ async def test_reseed_is_idempotent_for_live_perpetual(
     docket.register(perpetual_task)
 
     # First seed establishes a live (queued) entry for the perpetual.
-    await worker._schedule_all_automatic_perpetual_tasks()  # type: ignore[protected-access]
+    await worker._schedule_all_automatic_perpetual_tasks()
 
     runs_key = docket.runs_key("perpetual_task")
     async with docket.redis() as redis:
@@ -201,7 +201,7 @@ async def test_reseed_is_idempotent_for_live_perpetual(
 
     # A second seed of the same live perpetual must dedup, not re-schedule -- the
     # generation counter only advances when a task is actually (re)scheduled.
-    await worker._schedule_all_automatic_perpetual_tasks()  # type: ignore[protected-access]
+    await worker._schedule_all_automatic_perpetual_tasks()
 
     async with docket.redis() as redis:
         generation_after = await redis.hget(runs_key, "generation")
@@ -236,12 +236,12 @@ async def test_reseed_does_not_advance_cron_iterator_while_live(
 
     with patch.object(Cron, "next_time", side_effect=advancing):
         # The first seed schedules the cron, consuming one occurrence.
-        await worker._schedule_all_automatic_perpetual_tasks()  # type: ignore[protected-access]
+        await worker._schedule_all_automatic_perpetual_tasks()
         assert next_time_calls == 1
 
         # The cron is now live; further reseeds must leave the iterator alone.
-        await worker._schedule_all_automatic_perpetual_tasks()  # type: ignore[protected-access]
-        await worker._schedule_all_automatic_perpetual_tasks()  # type: ignore[protected-access]
+        await worker._schedule_all_automatic_perpetual_tasks()
+        await worker._schedule_all_automatic_perpetual_tasks()
         assert next_time_calls == 1
 
     await docket.cancel("cron_task")

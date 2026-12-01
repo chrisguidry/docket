@@ -209,7 +209,7 @@ class ResultStorage:
             if self._redis.memory_client is None:
                 raise ValueError("RedisConnection not connected in memory mode")
             self._store = ClusterKeyValueStore(
-                client=self._redis.memory_client,
+                client=self._redis.memory_client,  # ty: ignore[invalid-argument-type]
                 default_collection=self._default_collection,
             )
         else:

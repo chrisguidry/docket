@@ -1,5 +1,3 @@
-# pyright: reportUnknownVariableType=false
-
 import asyncio
 from typing import cast
 
@@ -229,7 +227,7 @@ async def test_different_memory_urls_are_isolated():
         result1 = value
         return value
 
-    async def task_for_server2(value: str) -> str: ...
+    async def task_for_server2(value: str) -> str: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
     # Create two dockets with different memory:// URLs
     async with (

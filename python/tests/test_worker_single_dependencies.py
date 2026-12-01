@@ -84,7 +84,7 @@ async def test_worker_level_perpetual_applies_when_task_has_none(docket: Docket)
     live: dict[str, Perpetual] = {}
 
     class CapturingPerpetual(Perpetual):
-        async def __aenter__(self) -> Perpetual:
+        async def __aenter__(self) -> Perpetual:  # ty: ignore[incompatible-method-override]
             entered = await super().__aenter__()
             live["current"] = entered
             return entered

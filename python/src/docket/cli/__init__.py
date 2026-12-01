@@ -848,7 +848,8 @@ def watch(
                 poll_interval = 1.0  # Check state every 1 second if no events
 
                 async for event in iterate_with_timeout(
-                    execution.subscribe(), poll_interval
+                    execution.subscribe(),  # ty: ignore[invalid-argument-type]
+                    poll_interval,
                 ):  # pragma: no cover
                     if event is None:
                         # Timeout - poll state directly as fallback
@@ -900,7 +901,7 @@ def watch(
                     elif event["type"] == "progress":
                         # Update progress information
                         current_val = event["current"]
-                        total_val: int = event.get("total", execution.progress.total)
+                        total_val: int = event.get("total", execution.progress.total)  # ty: ignore[invalid-assignment]
                         progress_message = event.get(
                             "message", execution.progress.message
                         )
@@ -912,7 +913,7 @@ def watch(
                                 progress_task_id = active_progress.add_task(
                                     progress_message or "Processing...",
                                     total=total_val,
-                                    completed=current_val or 0,
+                                    completed=current_val or 0,  # ty: ignore[invalid-argument-type]
                                 )
                                 # Set start time based on execution.started_at if available
                                 if started_at := execution.started_at:
@@ -923,7 +924,7 @@ def watch(
                                 # Update existing progress task
                                 active_progress.update(
                                     progress_task_id,
-                                    completed=current_val,
+                                    completed=current_val,  # ty: ignore[invalid-argument-type]
                                     total=total_val,
                                     description=progress_message or "Processing...",
                                 )

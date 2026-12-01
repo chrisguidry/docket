@@ -5,8 +5,6 @@ tests/test_credential_rotation.py re-authenticates subscriptions on a real
 Redis.
 """
 
-# pyright: reportPrivateUsage=false
-
 from __future__ import annotations
 
 import asyncio
@@ -362,8 +360,8 @@ async def health_checked_pubsub(  # pragma: no cover
 ) -> AsyncGenerator[PubSubClient, None]:
     """A pub/sub connection that PINGs on any read that comes more than 50 ms
     after the one before.  A URL takes only whole seconds."""
-    client = Redis.from_url(redis_url, health_check_interval=0.05, **request.param)  # pyright: ignore[reportUnknownMemberType]
-    async with client, client.pubsub() as pubsub:  # pyright: ignore[reportUnknownMemberType]
+    client = Redis.from_url(redis_url, health_check_interval=0.05, **request.param)
+    async with client, client.pubsub() as pubsub:
         yield cast(PubSubClient, pubsub)
 
 

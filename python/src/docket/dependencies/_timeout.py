@@ -77,7 +77,7 @@ class Timeout(Runtime["Timeout"]):
 
         docket = current_docket.get()
         task = asyncio.create_task(
-            function(*args, **kwargs),  # type: ignore[arg-type]
+            function(*args, **kwargs),  # ty: ignore[invalid-argument-type]
             name=f"{docket.name} - task:{execution.key}",
         )
 

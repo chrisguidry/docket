@@ -108,7 +108,7 @@ async def test_state_pubsub_does_not_cross_dockets(
         bucket: list[dict[str, object]],
         ready: asyncio.Event,
     ) -> None:
-        async with target_docket._subscription(  # pyright: ignore[reportPrivateUsage]
+        async with target_docket._subscription(
             channels=[target_docket.key(f"state:{task_key}")]
         ) as subscription:
             ready.set()

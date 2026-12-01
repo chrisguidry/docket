@@ -86,7 +86,7 @@ async def counting_redis(
     @asynccontextmanager
     async def wrapped(self: Docket) -> AsyncGenerator[RedisClient, None]:
         async with original_redis(self) as redis:
-            yield CountingClient(redis, counts)  # type: ignore[arg-type]
+            yield CountingClient(redis, counts)  # ty: ignore[invalid-yield]
 
     with patch.object(Docket, "redis", wrapped):
         yield

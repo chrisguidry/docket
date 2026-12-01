@@ -7,7 +7,7 @@ from typing import Callable
 
 import pytest
 
-from docket._uuid7 import _vendored_uuid7  # pyright: ignore[reportPrivateUsage]
+from docket._uuid7 import _vendored_uuid7
 from docket._uuid7 import uuid7 as docket_uuid7
 
 # Build list of implementations to test

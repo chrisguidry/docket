@@ -209,7 +209,7 @@ class _CustomCollector:
     def collect(self) -> Iterable[PrometheusMetric]:
         """Collect metrics for Prometheus exposition."""
         if self._callback is not None:
-            self._callback()  # type: ignore[operator]
+            self._callback()  # ty: ignore[not-callable]
 
         metric_family_id_metric_family: Dict[str, PrometheusMetric] = {}
 
@@ -254,15 +254,15 @@ class _CustomCollector:
 
             metric_name = sanitize_full_name(metric.name)
             metric_description = metric.description or ""
-            metric_unit = map_unit(metric.unit)
+            metric_unit = map_unit(metric.unit)  # ty: ignore[invalid-argument-type]
 
             for number_data_point in metric.data.data_points:
                 label_keys = []
                 label_values = []
 
-                for key, value in sorted(number_data_point.attributes.items()):
+                for key, value in sorted(number_data_point.attributes.items()):  # ty: ignore[missing-union-attribute]
                     label_keys.append(sanitize_attribute(key))
-                    label_values.append(self._check_value(value))
+                    label_values.append(self._check_value(value))  # ty: ignore[invalid-argument-type]
 
                 per_metric_family_ids.append(
                     "|".join(
@@ -286,7 +286,7 @@ class _CustomCollector:
                         }
                     )
                 else:
-                    values.append(number_data_point.value)
+                    values.append(number_data_point.value)  # ty: ignore[missing-union-attribute]
 
             for per_metric_family_id, label_keys, label_values, value in zip(
                 per_metric_family_ids,
@@ -318,7 +318,7 @@ class _CustomCollector:
                                 unit=metric_unit,
                             )
                         )
-                    metric_family_id_metric_family[metric_family_id].add_metric(
+                    metric_family_id_metric_family[metric_family_id].add_metric(  # ty: ignore[missing-attribute]
                         labels=label_values, value=value
                     )
                 elif isinstance(metric.data, Gauge) or should_convert_sum_to_gauge:
@@ -335,7 +335,7 @@ class _CustomCollector:
                                 unit=metric_unit,
                             )
                         )
-                    metric_family_id_metric_family[metric_family_id].add_metric(
+                    metric_family_id_metric_family[metric_family_id].add_metric(  # ty: ignore[missing-attribute]
                         labels=label_values, value=value
                     )
                 elif isinstance(metric.data, Histogram):
@@ -352,13 +352,13 @@ class _CustomCollector:
                                 unit=metric_unit,
                             )
                         )
-                    metric_family_id_metric_family[metric_family_id].add_metric(
+                    metric_family_id_metric_family[metric_family_id].add_metric(  # ty: ignore[missing-attribute]
                         labels=label_values,
                         buckets=_convert_buckets(
-                            value["bucket_counts"],
-                            value["explicit_bounds"],  # type: ignore[index]
+                            value["bucket_counts"],  # ty: ignore[not-subscriptable]
+                            value["explicit_bounds"],  # ty: ignore[not-subscriptable]
                         ),
-                        sum_value=value["sum"],  # type: ignore[index]
+                        sum_value=value["sum"],  # ty: ignore[not-subscriptable]
                     )
                 else:
                     _logger.warning("Unsupported metric data. %s", type(metric.data))
@@ -374,10 +374,10 @@ class _CustomCollector:
     ) -> InfoMetricFamily:
         """Create an Info Metric Family with list of attributes."""
         sanitized_attributes = {
-            sanitize_attribute(str(key)): self._check_value(value)
+            sanitize_attribute(str(key)): self._check_value(value)  # ty: ignore[invalid-argument-type]
             for key, value in (attributes or {}).items()
         }
-        info = InfoMetricFamily(name, description, labels=sanitized_attributes)
+        info = InfoMetricFamily(name, description, labels=sanitized_attributes)  # ty: ignore[invalid-argument-type]
         info.add_metric(
             labels=list(sanitized_attributes.keys()), value=sanitized_attributes
         )

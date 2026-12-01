@@ -168,14 +168,14 @@ async def wait_for_watch_subscribed(
                 pool = ConnectionPool(host=node.host, port=int(node.port))
                 node_client = Redis(connection_pool=pool)
                 try:
-                    result = await node_client.pubsub_numsub(state_channel)  # type: ignore[reportUnknownMemberType]
+                    result = await node_client.pubsub_numsub(state_channel)
                 finally:
                     await node_client.aclose()
                     await pool.aclose()
             else:  # pragma: no cover
-                result = await redis.pubsub_numsub(state_channel)  # type: ignore[misc]
+                result = await redis.pubsub_numsub(state_channel)  # ty: ignore[missing-attribute]
             # Returns list of tuples: [(channel_bytes, count), ...]
-            for channel, count in result:  # type: ignore[misc]
+            for channel, count in result:
                 if isinstance(channel, bytes):  # pragma: no branch
                     channel = channel.decode()
                 if channel == state_channel and count > 0:  # pragma: no branch

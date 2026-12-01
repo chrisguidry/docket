@@ -222,9 +222,9 @@ def metrics_server(
     from prometheus_client import REGISTRY
     from prometheus_client.exposition import (
         ThreadingWSGIServer,
-        _SilentHandler,  # type: ignore[member-access]
-        make_server,  # type: ignore[import]
-        make_wsgi_app,  # type: ignore[import]
+        _SilentHandler,
+        make_server,
+        make_wsgi_app,
     )
 
     set_meter_provider(MeterProvider(metric_readers=[PrometheusMetricReader()]))

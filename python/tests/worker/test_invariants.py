@@ -32,7 +32,7 @@ async def test_invariant_tasks_by_key_empty_after_completion(docket: Docket):
         await worker.run_until_finished()
 
         # After completion, _tasks_by_key should be empty
-        assert len(worker._tasks_by_key) == 0  # type: ignore[protected-access]
+        assert len(worker._tasks_by_key) == 0
 
 
 async def test_invariant_tasks_by_key_no_growth_over_batches(docket: Docket):
@@ -50,7 +50,7 @@ async def test_invariant_tasks_by_key_no_growth_over_batches(docket: Docket):
             await worker.run_until_finished()
 
             # After each batch, verify cleanup
-            assert len(worker._tasks_by_key) == 0, f"Leak after batch {batch}"  # type: ignore[protected-access]
+            assert len(worker._tasks_by_key) == 0, f"Leak after batch {batch}"
 
 
 async def test_invariant_execution_counts_empty_after_completion(docket: Docket):
@@ -68,7 +68,7 @@ async def test_invariant_execution_counts_empty_after_completion(docket: Docket)
         await worker.run_until_finished()
 
         # After normal completion, _execution_counts should be empty
-        assert len(worker._execution_counts) == 0  # type: ignore[protected-access]
+        assert len(worker._execution_counts) == 0
 
 
 async def test_invariant_execution_counts_cleared_after_run_at_most(docket: Docket):
@@ -88,7 +88,7 @@ async def test_invariant_execution_counts_cleared_after_run_at_most(docket: Dock
         await worker.run_at_most({"test-perpetual": 3})
 
         # run_at_most clears _execution_counts in its finally block
-        assert len(worker._execution_counts) == 0  # type: ignore[protected-access]
+        assert len(worker._execution_counts) == 0
 
         assert iteration_count == 3
 
@@ -104,9 +104,9 @@ async def test_invariant_worker_attributes_deleted_after_exit(docket: Docket):
     assert hasattr(worker, "_worker_stopping")
     assert hasattr(worker, "_worker_done")
     assert hasattr(worker, "_heartbeat_task")
-    assert worker._heartbeat_task is None  # type: ignore[protected-access]
+    assert worker._heartbeat_task is None
     assert hasattr(worker, "_processing_session")
-    assert worker._processing_session is None  # type: ignore[protected-access]
+    assert worker._processing_session is None
     assert hasattr(worker, "_shared_context")
 
     await worker.__aexit__(None, None, None)
@@ -137,7 +137,7 @@ async def test_invariant_cleanup_after_task_exceptions(docket: Docket):
         await worker.run_until_finished()
 
         # Even with failures, _tasks_by_key should be empty
-        assert len(worker._tasks_by_key) == 0  # type: ignore[protected-access]
+        assert len(worker._tasks_by_key) == 0
 
 
 async def test_invariant_cleanup_with_varied_tasks(docket: Docket):
@@ -184,7 +184,7 @@ async def test_invariant_cleanup_with_varied_tasks(docket: Docket):
         await worker.run_until_finished()
 
         # Verify cleanup regardless of task type
-        assert len(worker._tasks_by_key) == 0  # type: ignore[protected-access]
+        assert len(worker._tasks_by_key) == 0
 
 
 async def test_invariant_shared_context_reset_after_worker_exit(docket: Docket):

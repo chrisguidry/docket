@@ -9,7 +9,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, AsyncIterator, Self, overload
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Self, overload
 
 from opentelemetry import propagate
 from redis.exceptions import RedisError
@@ -72,7 +72,7 @@ async def _acquire_or_park(
     state_payload: Arg[str],
     token: Arg[str],
     message: Args[dict[bytes, bytes]],
-) -> int: ...
+) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -109,7 +109,7 @@ async def _scavenge_and_wake(
     runs_prefix: Arg[str],
     state_prefix: Arg[str],
     parked_prefix: Arg[str],
-) -> int: ...
+) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 @redis_script
@@ -133,7 +133,7 @@ async def _parked_depth(
     parked_total: Key[str],
     cursor: Arg[int],
     batch: Arg[int],
-) -> int: ...
+) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 # How many waiter streams one heartbeat compares with their counts.
@@ -379,9 +379,7 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
             # If the runs hash shows we've already been forwarded back to
             # the main stream, cancel the leftover safeguard.
             async with docket.redis() as redis:
-                state = await redis.hget(  # type: ignore[misc]
-                    execution._redis_key, "state"
-                )
+                state = await redis.hget(execution._redis_key, "state")
             if state != b"scheduled":
                 await docket.cancel(safeguard_key)
             raise ConcurrencyBlocked(execution, concurrency_key, self.max_concurrent)
@@ -399,7 +397,7 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
 
         return limit
 
-    async def __aexit__(
+    async def __aexit__(  # ty: ignore[incompatible-method-override]
         self,
         exc_type: type[BaseException] | None,
         exc_value: BaseException | None,
@@ -414,7 +412,7 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
     @asynccontextmanager
     async def worker_lifecycle(
         cls, docket: "Docket", worker: "Worker"
-    ) -> AsyncIterator[None]:
+    ) -> AsyncGenerator[None, None]:
         """Worker-scoped setup/teardown for the ConcurrencyLimit dependency.
 
         Registers ``_safeguard_wake`` with the docket so the per-park

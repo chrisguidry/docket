@@ -35,7 +35,7 @@ async def _ratelimit(
     window_ms: Arg[int],
     limit: Arg[int],
     ttl_ms: Arg[int],
-) -> list[int]: ...
+) -> list[int]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 class RateLimit(Dependency["RateLimit"]):

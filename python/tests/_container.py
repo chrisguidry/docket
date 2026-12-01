@@ -64,7 +64,7 @@ def sync_redis(url: str) -> Generator[Redis, None, None]:
     # FLUSHALL on a busy CI container can exceed.  Keep reads bounded but
     # generous so fixture setup fails only when Redis is genuinely stuck.
     pool: ConnectionPool | None = None
-    redis = Redis.from_url(url, socket_timeout=30)  # type: ignore
+    redis = Redis.from_url(url, socket_timeout=30)
     try:
         with redis:
             pool = redis.connection_pool
@@ -88,7 +88,7 @@ def wait_for_redis(port: int) -> None:
     while True:
         try:
             with administrative_redis(port) as r:
-                if r.ping():  # type: ignore
+                if r.ping():
                     return
         except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError):
             time.sleep(0.1)
@@ -104,7 +104,7 @@ def setup_acl(port: int, creds: ACLCredentials) -> None:
             channel_patterns.append(f"{creds.docket_prefix}-{i}:cancel:*")
             channel_patterns.append(f"{creds.docket_prefix}-{i}:state:*")
             channel_patterns.append(f"{creds.docket_prefix}-{i}:progress:*")
-        r.acl_setuser(  # type: ignore[reportUnknownMemberType]
+        r.acl_setuser(
             creds.username,
             enabled=True,
             passwords=[f"+{creds.password}"],
@@ -113,7 +113,7 @@ def setup_acl(port: int, creds: ACLCredentials) -> None:
             commands=["+@all"],
         )
 
-        r.acl_setuser(  # type: ignore[reportUnknownMemberType]
+        r.acl_setuser(
             "default",
             enabled=True,
             passwords=[f"+{creds.admin_password}"],
@@ -131,7 +131,7 @@ def setup_cluster_acl(ports: tuple[int, int, int], creds: ACLCredentials) -> Non
                 channel_patterns.append(f"{{{creds.docket_prefix}-{i}}}:cancel:*")
                 channel_patterns.append(f"{{{creds.docket_prefix}-{i}}}:state:*")
                 channel_patterns.append(f"{{{creds.docket_prefix}-{i}}}:progress:*")
-            r.acl_setuser(  # type: ignore[reportUnknownMemberType]
+            r.acl_setuser(
                 creds.username,
                 enabled=True,
                 passwords=[f"+{creds.password}"],
@@ -140,7 +140,7 @@ def setup_cluster_acl(ports: tuple[int, int, int], creds: ACLCredentials) -> Non
                 commands=["+@all"],
             )
 
-            r.acl_setuser(  # type: ignore[reportUnknownMemberType]
+            r.acl_setuser(
                 "default",
                 enabled=True,
                 passwords=[f"+{creds.admin_password}"],
@@ -296,7 +296,7 @@ def wait_for_cluster(port: int) -> None:
                 continue
 
             # Verify we can execute a command on the cluster
-            r.ping()  # type: ignore[reportUnknownMemberType]
+            r.ping()
             r.close()
             return
         except (
@@ -324,7 +324,7 @@ def cleanup_stale_containers(docker_client: DockerClient) -> None:
     )
     for c in containers:
         try:
-            created_str = c.attrs.get("Created", "")
+            created_str = c.attrs.get("Created", "")  # ty: ignore[missing-union-attribute]
             if created_str:
                 created_str = created_str.split(".")[0] + "+00:00"
                 created = datetime.fromisoformat(created_str)

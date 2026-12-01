@@ -135,7 +135,7 @@ async def abandon_many(docket: Docket, the_task: AsyncMock, count: int) -> None:
     for i in range(count):
         await docket.add(the_task, key=f"abandoned-{i}")()
 
-    await docket._ensure_stream_and_group()  # pyright: ignore[reportPrivateUsage]
+    await docket._ensure_stream_and_group()
     async with docket.redis() as redis:
         await redis.xreadgroup(
             groupname=docket.worker_group_name,

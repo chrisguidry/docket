@@ -48,7 +48,8 @@ async def generic_args(
 ) -> None: ...  # pragma: no cover
 
 
-async def a_dependency() -> str: ...  # pragma: no cover
+async def a_dependency() -> str:  # pragma: no cover
+    raise NotImplementedError
 
 
 async def dependencies(
@@ -68,7 +69,8 @@ async def annotated_dependencies(
 
 
 class CurrentTenant(Provider[str]):
-    async def __aenter__(self) -> str: ...  # pragma: no cover
+    async def __aenter__(self) -> str:  # pragma: no cover
+        raise NotImplementedError
 
 
 async def bare_provider_class(
@@ -126,7 +128,7 @@ async def test_execution_function_is_immutable(docket: Docket):
     assert execution.function == task
 
     with pytest.raises(AttributeError):
-        execution.function = no_args  # type: ignore[misc]
+        execution.function = no_args  # ty: ignore[invalid-assignment]
 
 
 async def test_execution_args_is_immutable(docket: Docket):
@@ -146,7 +148,7 @@ async def test_execution_args_is_immutable(docket: Docket):
     assert execution.args == (5,)
 
     with pytest.raises(AttributeError):
-        execution.args = (10,)  # type: ignore[misc]
+        execution.args = (10,)  # ty: ignore[invalid-assignment]
 
 
 async def test_execution_kwargs_is_immutable(docket: Docket):
@@ -166,7 +168,7 @@ async def test_execution_kwargs_is_immutable(docket: Docket):
     assert execution.kwargs == {"y": 3}
 
     with pytest.raises(AttributeError):
-        execution.kwargs = {"y": 10}  # type: ignore[misc]
+        execution.kwargs = {"y": 10}  # ty: ignore[invalid-assignment]
 
 
 async def test_execution_key_is_immutable(docket: Docket):
@@ -186,20 +188,20 @@ async def test_execution_key_is_immutable(docket: Docket):
     assert execution.key == "test-key"
 
     with pytest.raises(AttributeError):
-        execution.key = "new-key"  # type: ignore[misc]
+        execution.key = "new-key"  # ty: ignore[invalid-assignment]
 
 
 async def test_execution_from_message_without_fallback_raises_for_unknown_task(
     docket: Docket,
 ):
     """Execution.from_message should raise ValueError when task is unknown and no fallback."""
-    import cloudpickle  # type: ignore[import-untyped]
+    import cloudpickle
 
     # Create a message for a task that isn't registered
     message = {
         b"function": b"unknown_task",
-        b"args": cloudpickle.dumps(()),  # pyright: ignore[reportUnknownMemberType]
-        b"kwargs": cloudpickle.dumps({}),  # pyright: ignore[reportUnknownMemberType]
+        b"args": cloudpickle.dumps(()),
+        b"kwargs": cloudpickle.dumps({}),
         b"when": b"2024-01-01T00:00:00+00:00",
         b"key": b"test-key",
         b"attempt": b"1",

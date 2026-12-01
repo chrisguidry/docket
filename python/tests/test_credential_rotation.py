@@ -49,7 +49,7 @@ class Admin:
 
     async def add_user(self, user: User) -> None:
         for node in self.nodes:
-            await node.acl_setuser(  # type: ignore[reportUnknownMemberType]
+            await node.acl_setuser(
                 user.name,
                 enabled=True,
                 passwords=[f"+{user.password}"],
@@ -60,17 +60,13 @@ class Admin:
 
     async def delete_users(self, *users: User) -> None:
         for node in self.nodes:
-            await node.acl_deluser(*(user.name for user in users))  # type: ignore[reportUnknownMemberType]
+            await node.acl_deluser(*(user.name for user in users))
 
     async def client_list(self) -> list[dict[str, Any]]:
-        return [
-            client
-            for node in self.nodes
-            for client in await node.client_list()  # type: ignore[reportUnknownMemberType]
-        ]
+        return [client for node in self.nodes for client in await node.client_list()]
 
     async def publish(self, channel: str, message: str | bytes) -> None:
-        await self.nodes[0].publish(channel, message)  # type: ignore[reportUnknownMemberType]
+        await self.nodes[0].publish(channel, message)
 
 
 @pytest.fixture

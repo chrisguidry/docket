@@ -82,7 +82,7 @@ async def _clear(
     completed_at: Arg[str],
     ttl_seconds: Arg[int],
     batch: Arg[int],
-) -> int: ...
+) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 # How many queue entries and stream messages one clear.lua call removes, so
@@ -166,7 +166,7 @@ class Docket(DocketSnapshotMixin):
 
         from .tasks import standard_tasks
 
-        self.tasks: dict[str, TaskFunction] = {fn.__name__: fn for fn in standard_tasks}
+        self.tasks: dict[str, TaskFunction] = {fn.__name__: fn for fn in standard_tasks}  # ty: ignore[missing-attribute]
 
     @property
     def worker_group_name(self) -> str:
@@ -217,7 +217,7 @@ class Docket(DocketSnapshotMixin):
             self._result_storage = None
             # User-provided storage should handle its own initialization
             if hasattr(self.result_storage, "setup"):
-                await self.result_storage.setup()  # type: ignore[union-attr]
+                await self.result_storage.setup()  # ty: ignore[not-callable]
         else:
             self._result_storage = ResultStorage(self._redis, self.results_collection)
             await self._stack.enter_async_context(self._result_storage)
@@ -272,7 +272,7 @@ class Docket(DocketSnapshotMixin):
         validate_dependencies(function)
 
         if not names:
-            names = [function.__name__]
+            names = [function.__name__]  # ty: ignore[missing-attribute]
 
         for name in names:
             self.tasks[name] = function
@@ -1110,7 +1110,7 @@ class Docket(DocketSnapshotMixin):
             operator: The comparison operator to use.
             value: The value to strike on.
         """
-        function_name = function.__name__ if callable(function) else function
+        function_name = function.__name__ if callable(function) else function  # ty: ignore[missing-attribute]
 
         instruction = Strike(function_name, parameter, Operator(operator), value)
         with tracer.start_as_current_span(
@@ -1134,7 +1134,7 @@ class Docket(DocketSnapshotMixin):
             operator: The comparison operator to use.
             value: The value to restore on.
         """
-        function_name = function.__name__ if callable(function) else function
+        function_name = function.__name__ if callable(function) else function  # ty: ignore[missing-attribute]
 
         instruction = Restore(function_name, parameter, Operator(operator), value)
         with tracer.start_as_current_span(

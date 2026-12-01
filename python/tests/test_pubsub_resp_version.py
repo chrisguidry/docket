@@ -5,8 +5,6 @@ the real-Redis legs of the main matrix and across every redis-py major in the
 test-redis-py job.
 """
 
-# pyright: reportPrivateUsage=false
-
 from typing import cast
 
 import pytest

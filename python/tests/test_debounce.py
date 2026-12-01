@@ -146,10 +146,7 @@ async def test_debounce_keys_cleaned_up_after_execution(docket: Docket, worker: 
     await asyncio.sleep(0.1)
 
     async with docket.redis() as redis:
-        debounce_keys: list[str] = [
-            key
-            async for key in redis.scan_iter(  # type: ignore[union-attr]
-                match=f"{docket.name}:debounce:*"
-            )
+        debounce_keys: list[bytes] = [
+            key async for key in redis.scan_iter(match=f"{docket.name}:debounce:*")
         ]
         assert debounce_keys == []

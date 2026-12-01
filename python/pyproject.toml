@@ -56,7 +56,6 @@ dev = [
     "opentelemetry-instrumentation-logging>=0.60b0",
     "opentelemetry-instrumentation-redis>=0.60b0",
     "opentelemetry-sdk>=1.33.0",
-    "pyright>=1.1.408",
     "pytest>=9.0.2",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=6.0.0",
@@ -66,6 +65,7 @@ dev = [
     "pytest-timeout>=2.4.0",
     "pytest-xdist>=3.6.1",
     "ruff>=0.14.14",
+    "ty>=1",
 ]
 
 [project.scripts]
@@ -148,15 +148,3 @@ parallel = true
 
 [tool.coverage.report]
 exclude_also = ["\\.\\.\\.$"]
-
-[tool.pyright]
-include = ["src", "tests", "conformance-agent"]
-# The agent runs as a directory, so its modules import each other from there.
-executionEnvironments = [{ root = "conformance-agent" }]
-typeCheckingMode = "strict"
-venvPath = ".."
-venv = ".venv"
-reportUnnecessaryTypeIgnoreComment = "error"
-reportUnnecessaryCast = "error"
-reportUnnecessaryIsInstance = "error"
-reportUnnecessaryComparison = "error"

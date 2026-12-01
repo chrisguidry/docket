@@ -71,7 +71,7 @@ REDIS_VERSION=6.2 docker compose run --rm pytest tests/path -v
 uv run prek run --all-files
 ```
 
-This runs ruff, pyright, loq, and other checks in one command.
+This runs ruff, ty, loq, and other checks in one command.
 
 **File size limits**: This project uses [loq](https://github.com/jakekaplan/loq) to enforce file size limits. The default limit is 500 lines. Existing large files have baselines in `loq.toml`. If you need to exceed a limit, run `loq baseline` to update the configuration.
 

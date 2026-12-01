@@ -214,11 +214,8 @@ async def test_rate_limit_key_cleaned_up_after_ttl(docket: Docket, worker: Worke
     await asyncio.sleep(0.15)
 
     async with docket.redis() as redis:
-        ratelimit_keys: list[str] = [
-            key
-            async for key in redis.scan_iter(  # type: ignore[union-attr]
-                match=f"{docket.name}:ratelimit:*"
-            )
+        ratelimit_keys: list[bytes] = [
+            key async for key in redis.scan_iter(match=f"{docket.name}:ratelimit:*")
         ]
         assert ratelimit_keys == []
 

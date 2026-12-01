@@ -32,7 +32,7 @@ async def _progress_write(
     payload: Arg[str],
     clear_message: Arg[bool],
     fields: Args[dict[str, str]],
-) -> bytes: ...
+) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 class ProgressEvent(TypedDict):

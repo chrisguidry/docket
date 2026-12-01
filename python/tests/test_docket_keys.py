@@ -1,7 +1,5 @@
 """Tests for Docket key/prefix methods."""
 
-# pyright: reportPrivateUsage=false
-
 import pytest
 import redis.exceptions
 

@@ -40,7 +40,7 @@ async def test_acked_is_true_when_terminal_raises_during_mark_as_completed(
         with pytest.raises(ConnectionError):
             await execution.mark_as_completed()
 
-    assert execution._acked, (  # pyright: ignore[reportPrivateUsage]
+    assert execution._acked, (
         "Once the Lua call is in flight, the server commit is authoritative; "
         "`_acked` must be True even if the client raises on the response, "
         "so the worker safety net does not overwrite a committed terminal state."
@@ -57,7 +57,7 @@ async def test_acked_is_true_when_terminal_raises_during_mark_as_failed(
         with pytest.raises(ConnectionError):
             await execution.mark_as_failed("boom")
 
-    assert execution._acked  # pyright: ignore[reportPrivateUsage]
+    assert execution._acked
 
 
 async def test_acked_is_true_when_terminal_raises_during_mark_as_cancelled(
@@ -70,4 +70,4 @@ async def test_acked_is_true_when_terminal_raises_during_mark_as_cancelled(
         with pytest.raises(ConnectionError):
             await execution.mark_as_cancelled()
 
-    assert execution._acked  # pyright: ignore[reportPrivateUsage]
+    assert execution._acked

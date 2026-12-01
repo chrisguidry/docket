@@ -4,8 +4,6 @@ A cancel can arrive twice: once from ``Docket.cancel()`` and once from a worker
 that refuses to claim the cancelled task.
 """
 
-# pyright: reportPrivateUsage=false
-
 import asyncio
 
 from docket import Docket, Worker

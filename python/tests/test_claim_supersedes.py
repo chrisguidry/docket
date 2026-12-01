@@ -73,7 +73,7 @@ async def test_claim_superseded_acks_stale_stream_message(docket: Docket) -> Non
     stale = await Execution.from_message(docket, message, message_id=msg_id)
     assert stale.generation == 1
     async with docket.redis() as redis:
-        await redis.hincrby(stale._redis_key, "generation", 1)  # pyright: ignore[reportPrivateUsage]
+        await redis.hincrby(stale._redis_key, "generation", 1)
     stale_with_gen1 = Execution(
         docket=docket,
         function=noop,

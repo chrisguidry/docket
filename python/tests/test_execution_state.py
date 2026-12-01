@@ -78,7 +78,7 @@ async def test_run_state_ttl_after_completion(
     # Verify TTL is set to the configured execution_ttl (default: 1 hour = 3600 seconds)
     expected_ttl = int(docket.execution_ttl.total_seconds())
     async with docket.redis() as redis:
-        ttl = await redis.ttl(execution._redis_key)  # type: ignore[reportPrivateUsage]
+        ttl = await redis.ttl(execution._redis_key)
         assert 0 < ttl <= expected_ttl  # TTL should be set and reasonable
 
 
@@ -103,7 +103,7 @@ async def test_custom_execution_ttl(
             # Verify TTL matches custom value (300 seconds)
             expected_ttl = int(custom_ttl.total_seconds())
         async with docket.redis() as redis:
-            ttl = await redis.ttl(execution._redis_key)  # type: ignore[reportPrivateUsage]
+            ttl = await redis.ttl(execution._redis_key)
             assert 0 < ttl <= expected_ttl
             # Verify it's approximately the custom value (not the default 3600)
             assert ttl > 200  # Should be close to 300, not near 0

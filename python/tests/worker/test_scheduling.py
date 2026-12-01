@@ -2,11 +2,11 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from typing import Callable
+from typing import Any, Callable
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-import cloudpickle  # type: ignore[import]
+import cloudpickle
 import pytest
 
 from docket import CurrentDocket, Docket, Perpetual, Worker
@@ -237,14 +237,14 @@ async def test_duplicate_execution_race_condition_non_perpetual_task(
         task_started.set()
         await asyncio.sleep(0.3)
 
-    docket_kwargs: dict[str, object] = {
+    docket_kwargs: dict[str, Any] = {
         "name": make_docket_name(),
         "url": redis_url,
     }
     if execution_ttl is not None:
         docket_kwargs["execution_ttl"] = execution_ttl
 
-    async with Docket(**docket_kwargs) as docket:  # type: ignore[arg-type]
+    async with Docket(**docket_kwargs) as docket:
         docket.register(slow_task)
         task_key = f"race-test:{uuid4()}"
 
@@ -311,8 +311,8 @@ async def test_wrongtype_error_with_legacy_known_task_key(
                 "key": key,
                 "when": when.isoformat(),
                 "function": "trace",
-                "args": cloudpickle.dumps(["legacy task test"]),  # type: ignore[arg-type]
-                "kwargs": cloudpickle.dumps({}),  # type: ignore[arg-type]
+                "args": cloudpickle.dumps(["legacy task test"]),
+                "kwargs": cloudpickle.dumps({}),
                 "attempt": "1",
             },
         )

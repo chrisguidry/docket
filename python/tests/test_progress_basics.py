@@ -104,7 +104,7 @@ async def test_progress_set_message_none_clears_field(progress: ExecutionProgres
 
     assert progress.message is None
     async with progress.docket.redis() as redis:
-        data = await redis.hgetall(progress._redis_key)  # pyright: ignore[reportPrivateUsage]
+        data = await redis.hgetall(progress._redis_key)
     assert b"message" not in data, (
         f"set_message(None) should HDEL the field, not store an empty string; "
         f"redis hash currently: {data!r}"

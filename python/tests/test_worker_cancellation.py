@@ -14,7 +14,7 @@ import pytest
 
 from docket import Docket, Worker
 from docket._cancellation import (
-    _wait_for_event,  # pyright: ignore[reportPrivateUsage]
+    _wait_for_event,
     cancel_task,
 )
 
@@ -74,7 +74,7 @@ async def _wait_for_worker_readiness(worker: Worker) -> None:
     """Yield until the worker's cancellation listener reports readiness."""
     deadline = asyncio.get_running_loop().time() + 5
     while asyncio.get_running_loop().time() < deadline:
-        session = worker._processing_session  # pyright: ignore[reportPrivateUsage]
+        session = worker._processing_session
         if session is not None and session.cancellation_ready.is_set():
             return
         await asyncio.sleep(0)

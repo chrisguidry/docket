@@ -262,7 +262,7 @@ async def test_agenda_scatter_requires_over_parameter(
     with pytest.raises(
         TypeError, match="missing 1 required positional argument: 'over'"
     ):
-        await agenda.scatter(docket)  # type: ignore[call-arg]
+        await agenda.scatter(docket)  # ty: ignore[missing-argument]
 
 
 async def test_agenda_scatter_with_task_by_name(

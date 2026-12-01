@@ -158,7 +158,7 @@ class Harness:
         the subscription to be confirmed before the block starts.  The list
         fills when the block ends.
         """
-        pubsub: PubSub = self.redis.pubsub()  # pyright: ignore[reportUnknownMemberType]
+        pubsub: PubSub = self.redis.pubsub()
         states: list[str] = []
         async with pubsub:
             await pubsub.subscribe(f"{self.docket}:state:{key}")

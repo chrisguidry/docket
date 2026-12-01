@@ -58,7 +58,7 @@ async def test_worker_reconnects_when_connection_is_lost(
     worker = Worker(docket, reconnection_delay=timedelta(milliseconds=100))
 
     # Mock the _worker_loop method to fail once then succeed
-    original_worker_loop = worker._worker_loop  # type: ignore[protected-access]
+    original_worker_loop = worker._worker_loop
     call_count = 0
 
     async def mock_worker_loop(redis: RedisClient, forever: bool = False):
@@ -66,9 +66,9 @@ async def test_worker_reconnects_when_connection_is_lost(
         call_count += 1
         if call_count == 1:
             raise error
-        return await original_worker_loop(redis, forever=forever)  # type: ignore[arg-type]
+        return await original_worker_loop(redis, forever=forever)
 
-    worker._worker_loop = mock_worker_loop  # type: ignore[protected-access]
+    worker._worker_loop = mock_worker_loop
 
     await docket.add(the_task)()
 
@@ -118,7 +118,7 @@ async def test_worker_reconnects_when_main_loop_read_disconnects(
     @asynccontextmanager
     async def flaky_redis(self: Docket) -> AsyncGenerator[RedisClient, None]:
         async with original_redis(self) as r:
-            yield FailFirstRead(r)  # type: ignore[arg-type]
+            yield FailFirstRead(r)  # ty: ignore[invalid-yield]
 
     await docket.add(the_task)()
 
@@ -145,7 +145,7 @@ async def test_worker_reconnects_when_an_ack_is_refused(
     pending until the redelivery sweep claims it again, so the task runs a
     second time and is acknowledged then."""
     acks = {"count": 0}
-    original_ack = Execution._mark_as_terminal  # type: ignore[protected-access]
+    original_ack = Execution._mark_as_terminal
 
     async def refused_acks(self: Execution, *args: Any, **kwargs: Any) -> None:
         acks["count"] += 1
@@ -177,7 +177,7 @@ async def test_worker_reconnects_when_an_infrastructure_task_fails_on_redis(
     the reconnect loop wrapped in an ExceptionGroup, and the worker has to see
     through the wrapper when every error inside is Redis trouble."""
     runs = {"count": 0}
-    original_scheduler_loop = Worker._scheduler_loop  # type: ignore[protected-access]
+    original_scheduler_loop = Worker._scheduler_loop
 
     async def flaky_scheduler_loop(self: Worker, redis: Any) -> None:
         runs["count"] += 1
@@ -209,16 +209,16 @@ async def test_worker_stops_when_the_docket_connection_closes(docket: Docket):
     worker = Worker(docket, reconnection_delay=timedelta(milliseconds=10))
 
     async def disconnected_worker_loop(redis: RedisClient, forever: bool = False):
-        await docket._redis.__aexit__(None, None, None)  # pyright: ignore[reportPrivateUsage]
+        await docket._redis.__aexit__(None, None, None)
         raise ConnectionError("Simulated server loss")
 
-    worker._worker_loop = disconnected_worker_loop  # type: ignore[protected-access]
+    worker._worker_loop = disconnected_worker_loop
 
     async with worker:
         async with async_timeout(5):
             await worker.run_forever()
 
-        await docket._redis.__aenter__()  # pyright: ignore[reportPrivateUsage]
+        await docket._redis.__aenter__()
 
 
 async def test_heartbeat_resumes_after_reconnect(docket: Docket):
@@ -259,7 +259,7 @@ async def test_heartbeat_resumes_after_reconnect(docket: Docket):
     @asynccontextmanager
     async def flaky_redis(self: Docket) -> AsyncGenerator[RedisClient, None]:
         async with original_redis(self) as redis:
-            yield FailNextRead(redis)  # type: ignore[arg-type]
+            yield FailNextRead(redis)  # ty: ignore[invalid-yield]
 
     @asynccontextmanager
     async def flaky_pubsub(self: RedisConnection) -> AsyncGenerator[Any, None]:
@@ -337,7 +337,7 @@ async def test_worker_reconnects_when_automatic_seeding_disconnects(
     docket.register(automatic_task)
 
     seedings = 0
-    original_seeding = Worker._schedule_all_automatic_perpetual_tasks  # type: ignore[protected-access]
+    original_seeding = Worker._schedule_all_automatic_perpetual_tasks
 
     async def flaky_seeding(self: Worker) -> None:
         nonlocal seedings

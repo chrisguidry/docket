@@ -32,7 +32,7 @@ async def _debounce(
     settle_ms: Arg[int],
     now_ms: Arg[int],
     ttl_ms: Arg[int],
-) -> list[int]: ...
+) -> list[int]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 class Debounce(Dependency["Debounce"]):

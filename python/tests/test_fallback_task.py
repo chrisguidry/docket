@@ -276,7 +276,7 @@ async def test_execution_function_name_matches_for_known_tasks(
     async def known_task(execution: Execution = CurrentExecution()) -> None:
         nonlocal captured_function_name, captured_function_dunder_name
         captured_function_name = execution.function_name
-        captured_function_dunder_name = execution.function.__name__
+        captured_function_dunder_name = execution.function.__name__  # ty: ignore[missing-attribute]
 
     await docket.add(known_task)()
     await worker.run_until_finished()
