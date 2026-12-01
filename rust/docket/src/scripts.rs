@@ -350,6 +350,9 @@ scripts! {
             stream_id_key,
             runs_key,
             state_channel,
+            waiter_index,
+            parked_total,
+            progress_key,
         ],
         args: [
             task_key: Text,

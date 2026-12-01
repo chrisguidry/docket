@@ -417,6 +417,8 @@ await docket.add(process_customer_data)(customer_id=1001)
 await docket.add(process_customer_data)(customer_id=2001)  # Runs in parallel
 ```
 
+A task that waits for a slot keeps its place in line until it runs or is cancelled. When `docket.replace()` replaces it, the task leaves the line, and the replacement runs with its own arguments at its own time, waiting for a slot again if the limit is still full.
+
 ### Per-Task Concurrency
 
 Use a default parameter to limit the total number of concurrent executions of a task, regardless of arguments:

@@ -5,6 +5,9 @@ local queue_key = KEYS[4]
 local stream_id_key = KEYS[5]
 local runs_key = KEYS[6]
 local state_channel = KEYS[7]
+local waiter_index = KEYS[8]
+local parked_total = KEYS[9]
+local progress_key = KEYS[10]
 local task_key = ARGV[1]
 local when_timestamp = tonumber(ARGV[2])
 local is_immediate = ARGV[3] == '1'
@@ -150,6 +153,59 @@ else
     end
     if known_exists then
         return 'EXISTS'
+    end
+end
+
+
+-- A run parked behind a concurrency limit has an entry on that limit's
+-- waiter stream, named by its record.  The new run replaces that run, so
+-- its entry and the safeguard task it scheduled when it parked are removed
+-- here, and the stream's parked counts move with it.  Left on the stream,
+-- the entry would be woken in place of the new run, with the old run's
+-- arguments.  This runs before the reset below, which would drop the
+-- record's waiter fields, and so the entry's location, for a cancelled run.
+-- The waiter stream and the safeguard's keys share the docket's hash tag
+-- with runs_key.  pydocket's in-memory backend has no HMGET in Lua, so each field
+-- is its own HGET, and a key that never parked costs one.
+local waiter_stream = redis.call('HGET', runs_key, 'waiter_stream')
+local waiter_entry_id = waiter_stream and redis.call('HGET', runs_key, 'waiter_entry_id')
+if waiter_entry_id then
+    redis.call('XDEL', waiter_stream, waiter_entry_id)
+    redis.call('HDEL', runs_key, 'waiter_stream', 'waiter_entry_id')
+
+    -- The same count update as record_parked() in release_and_wake.lua.
+    local now = redis.call('XLEN', waiter_stream)
+    local before = tonumber(redis.call('ZSCORE', waiter_index, waiter_stream) or 0)
+    if now == 0 then
+        redis.call('DEL', waiter_stream)
+        redis.call('ZREM', waiter_index, waiter_stream)
+    else
+        redis.call('ZADD', waiter_index, tostring(now), waiter_stream)
+    end
+    if now ~= before then
+        local total = tonumber(redis.call('GET', parked_total) or 0) + now - before
+        if total > 0 then
+            redis.call('SET', parked_total, tostring(total))
+        else
+            redis.call('DEL', parked_total)
+        end
+    end
+
+    -- parked_key and runs_key end with task_key, so cutting it off leaves
+    -- the prefixes of the safeguard's parked hash and record.
+    local safeguard_key = '__safeguard__:' .. task_key
+    redis.call('ZREM', queue_key, safeguard_key)
+    redis.call('DEL', string.sub(parked_key, 1, #parked_key - #task_key) .. safeguard_key)
+    redis.call('DEL', string.sub(runs_key, 1, #runs_key - #task_key) .. safeguard_key)
+
+    -- The replaced run was claimed before it parked, and the claim made its
+    -- progress hash.  A record that a producer without this cleanup moved to
+    -- a newer run still names the old entry, and once a worker claims that
+    -- run the hash is its own, so the hash stays while the record is running.
+    -- A caller from before progress_key was declared passes nine keys, and
+    -- its replace leaves the hash as it did then.
+    if progress_key and redis.call('HGET', runs_key, 'state') ~= 'running' then
+        redis.call('DEL', progress_key)
     end
 end
 

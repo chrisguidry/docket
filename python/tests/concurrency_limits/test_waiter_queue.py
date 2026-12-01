@@ -12,6 +12,7 @@ from docket import (
     Worker,
 )
 
+from tests._key_leak_checker import KeyCountChecker
 from tests.concurrency_limits.waiters import wait_for_xlen
 
 
@@ -307,7 +308,9 @@ async def test_cancel_of_parked_task_removes_waiter_entry_before_release(
     await asyncio.wait_for(worker_task, timeout=5)
 
 
-async def test_cancel_cleanup_script_drains_waiter_entry(docket: Docket):
+async def test_cancel_cleanup_script_drains_waiter_entry(
+    docket: Docket, key_leak_checker: KeyCountChecker
+):
     """Directly exercise the ``_cancel_cleanup`` wrapper.
 
     The wrapper is normally invoked from
@@ -322,9 +325,13 @@ async def test_cancel_cleanup_script_drains_waiter_entry(docket: Docket):
     task_key = "cleanup-direct"
     runs_key = f"{docket.prefix}:runs:{task_key}"
     progress_key = f"{docket.prefix}:progress:{task_key}"
+    # Docket.cancel gives a cancelled record its expiry, and this test writes
+    # the record by hand.
+    key_leak_checker.add_exemption(runs_key)
 
     async with docket.redis() as redis:
         entry_id = await redis.xadd(waiter_stream, {b"key": task_key.encode()})
+        await redis.hset(runs_key, "state", "cancelled")
         await redis.hset(runs_key, "waiter_stream", waiter_stream)
         await redis.hset(runs_key, "waiter_entry_id", entry_id.decode())
         await redis.hset(progress_key, "current", "0")
@@ -334,7 +341,7 @@ async def test_cancel_cleanup_script_drains_waiter_entry(docket: Docket):
         assert await redis.xlen(waiter_stream) == 1
         assert await redis.exists(progress_key) == 1
 
-        await _cancel_cleanup(
+        cleaned = await _cancel_cleanup(
             redis,
             waiters_stream=waiter_stream,
             progress_key=progress_key,
@@ -344,6 +351,7 @@ async def test_cancel_cleanup_script_drains_waiter_entry(docket: Docket):
             waiter_entry_id=entry_id.decode(),
         )
 
+        assert cleaned == 1
         assert await redis.xlen(waiter_stream) == 0
         assert await redis.zcard(docket.waiter_index_key) == 0
         assert await redis.get(docket.parked_total_key) is None
