@@ -74,12 +74,12 @@ async def test_a_repeated_rate_limit_admits_the_task_and_still_holds(
 
 async def held_slots(docket: Docket, function: str) -> int:
     async with docket.redis() as redis:
-        return await redis.zcard(f"{docket.name}:concurrency:{function}")
+        return await redis.zcard(f"{docket.prefix}:concurrency:{function}")
 
 
 async def waiting(docket: Docket, function: str) -> int:
     async with docket.redis() as redis:
-        return await redis.xlen(f"{docket.name}:concurrency:{function}:waiters")
+        return await redis.xlen(f"{docket.prefix}:concurrency:{function}:waiters")
 
 
 async def test_a_repeated_concurrency_check_runs_the_task_at_once(
@@ -108,7 +108,7 @@ async def freed_between_sends(docket: Docket, monkeypatch: pytest.MonkeyPatch):
     concurrency = importlib.import_module("docket.dependencies._concurrency")
     acquire_or_park = getattr(concurrency, "_acquire_or_park")
     release_and_wake = getattr(concurrency, "_release_and_wake")
-    slots = f"{docket.name}:concurrency:limited"
+    slots = f"{docket.prefix}:concurrency:limited"
     async with docket.redis() as redis:
         await redis.zadd(slots, {"holder": time.time()})
 

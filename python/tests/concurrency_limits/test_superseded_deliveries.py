@@ -52,8 +52,8 @@ async def test_a_delivery_without_a_generation_is_admitted(docket: Docket):
         await redis.hset(runs_key, "generation", "5")
         acquired = await acquire_or_park(
             redis,
-            slots_key=f"{docket.name}:concurrency:limited",
-            waiters_stream=f"{docket.name}:concurrency:limited:waiters",
+            slots_key=f"{docket.prefix}:concurrency:limited",
+            waiters_stream=f"{docket.prefix}:concurrency:limited:waiters",
             stream_key=docket.stream_key,
             runs_key=runs_key,
             waiter_index=docket.waiter_index_key,
@@ -70,6 +70,6 @@ async def test_a_delivery_without_a_generation_is_admitted(docket: Docket):
             state_payload="{}",
             message={b"key": b"k", b"generation": b"0"},
         )
-        await redis.delete(runs_key, f"{docket.name}:concurrency:limited")
+        await redis.delete(runs_key, f"{docket.prefix}:concurrency:limited")
 
     assert acquired == 1
