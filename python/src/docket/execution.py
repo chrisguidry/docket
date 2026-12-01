@@ -38,6 +38,7 @@ from uncalled_for.introspection import (
 )
 
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
+from ._execution_state import ExecutionState
 from ._execution_scripts import _claim, _schedule, _terminal
 from ._redis import (
     RedisClient,
@@ -189,28 +190,6 @@ def get_signature(function: Callable[..., Any]) -> inspect.Signature:
     signature = _uncalled_for_get_signature(function)
     CACHE_SIZE.set(len(_signature_cache), {"cache": "signature"})
     return signature
-
-
-class ExecutionState(enum.Enum):
-    """Lifecycle states for task execution."""
-
-    SCHEDULED = "scheduled"
-    """Task is scheduled and waiting in the queue for its execution time."""
-
-    QUEUED = "queued"
-    """Task has been moved to the stream and is ready to be claimed by a worker."""
-
-    RUNNING = "running"
-    """Task is currently being executed by a worker."""
-
-    COMPLETED = "completed"
-    """Task execution finished successfully."""
-
-    FAILED = "failed"
-    """Task execution failed."""
-
-    CANCELLED = "cancelled"
-    """Task was explicitly cancelled before completion."""
 
 
 class Disposition(enum.Enum):
@@ -936,7 +915,7 @@ class Execution:
                 async def wait_for_completion():
                     async for event in self.subscribe():  # pragma: no branch
                         if event["type"] == "state":
-                            state = ExecutionState(event["state"])
+                            state = event["state"]
                             if state in terminal_states:
                                 # Sync to get latest data including result key
                                 await self.sync()
@@ -1052,10 +1031,10 @@ class Execution:
 
     def _state_event(self) -> StateEvent:
         """Build a state event from this execution's current attributes."""
-        return {  # ty: ignore[invalid-explicit-return]
+        return {
             "type": "state",
             "key": self.key,
-            "state": self.state,  # ty: ignore[invalid-argument-type]
+            "state": self.state,
             "when": self.when.isoformat(),
             "worker": self.worker,
             "started_at": self.started_at.isoformat() if self.started_at else None,

@@ -14,6 +14,7 @@ from typing import (
     TypedDict,
 )
 
+from ._execution_state import ExecutionState
 from ._lua import Arg, Args, Key, redis_script
 from ._redis import Pipeline, RedisClient
 
@@ -47,7 +48,10 @@ class ProgressEvent(TypedDict):
 class StateEvent(TypedDict):
     type: Literal["state"]
     key: str
-    state: str
+    # The enum, not its string value: the published payload carries the
+    # value, and subscribe() converts it back so that every event compares
+    # equal to the ExecutionState members.
+    state: ExecutionState
     when: str
     worker: str | None
     started_at: str | None
