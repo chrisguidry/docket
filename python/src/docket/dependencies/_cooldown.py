@@ -24,7 +24,7 @@ async def _cooldown(
     key: Key[str],
     token: Arg[str],
     window_ms: Arg[int],
-) -> int: ...
+) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
 class Cooldown(Dependency["Cooldown"]):
