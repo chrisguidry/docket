@@ -7,6 +7,7 @@ local runs_key = KEYS[6]
 local state_channel = KEYS[7]
 local waiter_index = KEYS[8]
 local parked_total = KEYS[9]
+local progress_key = KEYS[10]
 local task_key = ARGV[1]
 local when_timestamp = tonumber(ARGV[2])
 local is_immediate = ARGV[3] == '1'
@@ -196,6 +197,16 @@ if waiter_entry_id then
     redis.call('ZREM', queue_key, safeguard_key)
     redis.call('DEL', string.sub(parked_key, 1, #parked_key - #task_key) .. safeguard_key)
     redis.call('DEL', string.sub(runs_key, 1, #runs_key - #task_key) .. safeguard_key)
+
+    -- The replaced run was claimed before it parked, and the claim made its
+    -- progress hash.  A record that a producer without this cleanup moved to
+    -- a newer run still names the old entry, and once a worker claims that
+    -- run the hash is its own, so the hash stays while the record is running.
+    -- A caller from before progress_key was declared passes nine keys, and
+    -- its replace leaves the hash as it did then.
+    if progress_key and redis.call('HGET', runs_key, 'state') ~= 'running' then
+        redis.call('DEL', progress_key)
+    end
 end
 
 -- A key used again after its run ended: terminal.lua gave that run's

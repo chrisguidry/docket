@@ -68,6 +68,7 @@ impl Docket {
             state_channel: keys.state(key),
             waiter_index: keys.waiter_index(),
             parked_total: keys.parked_total(),
+            progress_key: keys.progress(key),
             task_key: key.to_owned(),
             when_timestamp: seconds(message.when),
             is_immediate: immediate,

@@ -62,7 +62,10 @@ async fn reconnect(worker: &Shared) {
 /// Removes a cancelled task from the concurrency waiter stream it is parked
 /// on, and cancels the safeguard that would have woken it.  The wake scripts
 /// drop a waiter whose run is no longer parked anyway, so this only tidies
-/// up.
+/// up.  The script does nothing unless the record is still cancelled and
+/// names the entry read here, because a replace can put a new run in place
+/// and park it before this cancel's publish arrives; then the safeguard is
+/// the new run's and stays too.
 async fn forget_waiter(docket: &crate::Docket, key: &str) -> Result<()> {
     let keys = docket.keys();
     let mut connection = docket.handle();
@@ -82,7 +85,10 @@ async fn forget_waiter(docket: &crate::Docket, key: &str) -> Result<()> {
         waiter_entry_id: entry.clone(),
     }
     .call();
-    call.run::<redis::Value, _>(&mut connection).await?;
+    let cleaned: Option<i64> = call.run(&mut connection).await?;
+    if cleaned == Some(0) {
+        return Ok(());
+    }
     docket
         .cancel(&format!("{}{key}", crate::behaviors::SAFEGUARD_PREFIX))
         .await

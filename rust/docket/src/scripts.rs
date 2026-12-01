@@ -352,6 +352,7 @@ scripts! {
             state_channel,
             waiter_index,
             parked_total,
+            progress_key,
         ],
         args: [
             task_key: Text,

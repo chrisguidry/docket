@@ -122,7 +122,7 @@ async def _cancel_cleanup(
     waiter_index: Key[str],
     parked_total: Key[str],
     waiter_entry_id: Arg[str],
-) -> None: ...
+) -> int | None: ...
 
 
 @redis_script
@@ -489,9 +489,12 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
 
         Looks up the waiter location recorded on the task's runs hash by
         ``_ACQUIRE_OR_PARK``; if absent the task wasn't parked and there's
-        nothing to do.  Otherwise XDEL the entry and DEL the
-        ``progress:*`` hash that ``claim()`` left behind before the
-        concurrency gate parked the task.
+        nothing to do.  Otherwise XDEL the entry, DEL the ``progress:*``
+        hash that ``claim()`` left behind before the concurrency gate
+        parked the task, and cancel the task's safeguard.  The script does
+        none of this unless the runs hash is still cancelled and names the
+        same entry, because a replace can put a new run in place and park
+        it before this publish arrives.
         """
         runs_key = f"{docket.prefix}:runs:{task_key}"
         async with docket.redis() as redis:
@@ -501,7 +504,7 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                 return
             waiter_stream = waiter_stream_b.decode()
             waiter_entry_id = waiter_entry_id_b.decode()
-            await _cancel_cleanup(
+            cleaned = await _cancel_cleanup(
                 redis,
                 waiters_stream=waiter_stream,
                 progress_key=f"{docket.prefix}:progress:{task_key}",
@@ -510,6 +513,8 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                 parked_total=docket.parked_total_key,
                 waiter_entry_id=waiter_entry_id,
             )
+        if cleaned == 0:
+            return
         # Drop the safeguard task this waiter scheduled at park time.
         # Cancelling routes through the same cancel pubsub we're subscribed
         # to, but the resulting cleanup callback for the safeguard's own

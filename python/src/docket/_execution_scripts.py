@@ -30,6 +30,7 @@ async def _schedule(
     state_channel: Key[str],
     waiter_index: Key[str],
     parked_total: Key[str],
+    progress_key: Key[str],
     task_key: Arg[str],
     when_timestamp: Arg[float],
     is_immediate: Arg[bool],

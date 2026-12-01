@@ -67,7 +67,11 @@ impl Parked {
             })
             .with(ConcurrencyLimit::per_field("customer", 1));
 
-        docket.add(limited(1, "holder")).await.unwrap();
+        docket
+            .add(limited(1, "holder"))
+            .key("holder")
+            .await
+            .unwrap();
         let run = tokio::spawn(worker(&docket).concurrency(4).run_until_finished());
         within(10, started.notified()).await;
         docket.add(limited(1, "old")).key("parked").await.unwrap();
@@ -93,8 +97,20 @@ impl Parked {
     }
 
     async fn record(&self, field: &str) -> Option<String> {
+        self.record_of("parked", field).await
+    }
+
+    async fn record_of(&self, key: &str, field: &str) -> Option<String> {
         let mut redis = self.docket.redis().await.unwrap();
-        redis.hget(self.runs("parked"), field).await.unwrap()
+        redis.hget(self.runs(key), field).await.unwrap()
+    }
+
+    async fn progress_exists(&self, key: &str) -> bool {
+        let mut redis = self.docket.redis().await.unwrap();
+        redis
+            .exists(docket_key(&self.docket, &format!("progress:{key}")))
+            .await
+            .unwrap()
     }
 
     fn runs(&self, key: &str) -> String {
@@ -204,6 +220,55 @@ async fn replacing_a_parked_task_onto_another_limit_runs_the_new_arguments() {
 }
 
 #[tokio::test]
+async fn replacing_a_parked_task_removes_its_progress() {
+    let parked = Parked::new().await;
+
+    parked
+        .docket
+        .replace(limited(1, "new"), "parked", soon())
+        .await
+        .unwrap();
+    let exists = parked.progress_exists("parked").await;
+
+    parked.finish().await;
+    assert!(!exists);
+}
+
+/// With `stale`, the holder's record names a waiter entry the way a producer
+/// that does not remove waiter entries leaves it when it replaces a parked
+/// run.
+#[rstest]
+#[case::record_untouched(false)]
+#[case::record_names_an_old_entry(true)]
+#[tokio::test]
+async fn replacing_a_running_task_keeps_its_progress(#[case] stale: bool) {
+    let parked = Parked::new().await;
+    if stale {
+        let waiters = parked.waiters().await;
+        let mut redis = parked.docket.redis().await.unwrap();
+        for (field, value) in [
+            ("waiter_stream", waiters.as_str()),
+            ("waiter_entry_id", "0-1"),
+        ] {
+            let _: i64 = redis
+                .hset(parked.runs("holder"), field, value)
+                .await
+                .unwrap();
+        }
+    }
+
+    parked
+        .docket
+        .replace(limited(1, "later"), "holder", soon())
+        .await
+        .unwrap();
+    let exists = parked.progress_exists("holder").await;
+
+    parked.finish().await;
+    assert!(exists);
+}
+
+#[tokio::test]
 async fn replacing_a_parked_task_takes_it_off_the_parked_counts() {
     let parked = Parked::new().await;
     let waiters = parked.waiters().await;
@@ -268,6 +333,44 @@ async fn replacing_a_cancelled_parked_task_runs_the_new_arguments(#[case] delete
         .await
         .unwrap();
     parked.wait_for_entry(first.as_deref()).await;
+
+    assert_eq!(parked.finish().await, ["holder", "new"]);
+}
+
+/// The cancel listener handles the cancel of `parked` only after its
+/// replacement has parked, so the record names the replacement's entry.  The
+/// listener handles its messages in order, so once the cancel of `other`
+/// has taken its entry off, the late cancel of `parked` has been handled.
+#[tokio::test]
+async fn a_late_cancel_cleanup_leaves_the_replacement_parked() {
+    let parked = Parked::new().await;
+    let waiters = parked.waiters().await;
+    let first = parked.record("waiter_entry_id").await;
+    parked.cancel_without_its_publish().await;
+    parked
+        .docket
+        .replace(limited(1, "new"), "parked", Timestamp::now())
+        .await
+        .unwrap();
+    parked.wait_for_entry(first.as_deref()).await;
+    parked
+        .docket
+        .add(limited(1, "other"))
+        .key("other")
+        .await
+        .unwrap();
+    parked.wait_for_length(&waiters, 2).await;
+
+    let mut redis = parked.docket.redis().await.unwrap();
+    let cancel = docket_key(&parked.docket, "cancel:parked");
+    let _: i64 = redis.publish(cancel, "parked").await.unwrap();
+    parked.docket.cancel("other").await.unwrap();
+    within(10, async {
+        while parked.record_of("other", "waiter_entry_id").await.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
 
     assert_eq!(parked.finish().await, ["holder", "new"]);
 }

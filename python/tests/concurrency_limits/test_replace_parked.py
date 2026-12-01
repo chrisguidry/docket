@@ -73,7 +73,7 @@ async def parked(
     """The holder runs and holds the only slot, and the key `parked` waits on
     the limit's waiter stream with the value "old".  Returns the worker's
     task."""
-    await docket.add(limited)(customer_id=1, value="holder")
+    await docket.add(limited, key="holder")(customer_id=1, value="holder")
     worker_task = asyncio.create_task(worker.run_until_finished())
     await started.wait()
     await docket.add(limited, key="parked")(customer_id=1, value="old")
@@ -95,6 +95,63 @@ async def test_replacing_a_parked_task_with_a_later_time_runs_the_new_arguments(
     await asyncio.wait_for(parked, timeout=5)
 
     assert ran == ["holder", "new"]
+
+
+async def progress_exists(docket: Docket, key: str) -> bool:
+    async with docket.redis() as redis:
+        return bool(await redis.exists(f"{docket.prefix}:progress:{key}"))
+
+
+async def test_replacing_a_parked_task_removes_its_progress(
+    docket: Docket,
+    limited: LimitedTask,
+    parked: asyncio.Task[None],
+    hold: asyncio.Event,
+):
+    soon = datetime.now(timezone.utc) + timedelta(milliseconds=500)
+    await docket.replace(limited, soon, "parked")(customer_id=1, value="new")
+    exists = await progress_exists(docket, "parked")
+
+    hold.set()
+    await asyncio.wait_for(parked, timeout=5)
+
+    assert not exists
+
+
+async def leave_the_record_alone(docket: Docket, key: str) -> None:
+    pass
+
+
+async def name_an_old_waiter_entry(docket: Docket, key: str) -> None:
+    """Leaves `key`'s record naming a waiter entry the way a producer that
+    does not remove waiter entries does when it replaces a parked run."""
+    async with docket.redis() as redis:
+        await redis.hset(
+            docket.runs_key(key),
+            mapping={
+                "waiter_stream": f"{docket.prefix}:concurrency:customer_id:1:waiters",
+                "waiter_entry_id": "0-1",
+            },
+        )
+
+
+@pytest.mark.parametrize("record", [leave_the_record_alone, name_an_old_waiter_entry])
+async def test_replacing_a_running_task_keeps_its_progress(
+    docket: Docket,
+    limited: LimitedTask,
+    parked: asyncio.Task[None],
+    hold: asyncio.Event,
+    record: Callable[[Docket, str], Awaitable[None]],
+):
+    await record(docket, "holder")
+    soon = datetime.now(timezone.utc) + timedelta(milliseconds=500)
+    await docket.replace(limited, soon, "holder")(customer_id=1, value="later")
+    exists = await progress_exists(docket, "holder")
+
+    hold.set()
+    await asyncio.wait_for(parked, timeout=5)
+
+    assert exists
 
 
 async def waiter_entry(docket: Docket, key: str) -> bytes | None:
@@ -217,6 +274,30 @@ async def test_one_release_wakes_the_waiter_behind_a_stale_entry(
     await asyncio.wait_for(parked, timeout=5)
 
     assert ran == ["holder", "other"]
+
+
+async def test_a_late_cancel_cleanup_leaves_the_replacement_parked(
+    docket: Docket,
+    limited: LimitedTask,
+    parked: asyncio.Task[None],
+    hold: asyncio.Event,
+    ran: list[str],
+):
+    """The cancel subscriber handles the cancel of `parked` only after its
+    replacement has parked, so the record names the replacement's entry."""
+    first_entry = await waiter_entry(docket, "parked")
+    await cancel_without_its_publish(docket, "parked")
+    await docket.replace(limited, datetime.now(timezone.utc), "parked")(
+        customer_id=1, value="new"
+    )
+    await wait_for_second_park(docket, "parked", first_entry)
+
+    await ConcurrencyLimit._cleanup_cancelled_waiter(docket, "parked")
+
+    hold.set()
+    await asyncio.wait_for(parked, timeout=5)
+
+    assert ran == ["holder", "new"]
 
 
 async def delete_the_record_without_its_publish(docket: Docket, key: str) -> None:
