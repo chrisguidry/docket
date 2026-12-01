@@ -140,6 +140,8 @@ class Docket(DocketSnapshotMixin):
                   (Redis Sentinel master discovery)
                 - "unix:///path/to/redis.sock"
                 - "memory://" (in-memory backend for testing)
+                - "pion:///path/to/data" (Pion in this process, persisted in
+                  that directory; ``pip install pydocket[pion]``)
             heartbeat_interval: How often workers send heartbeat messages to the docket.
             missed_heartbeats: How many heartbeats a worker can miss before it is
                 considered dead.
@@ -152,7 +154,7 @@ class Docket(DocketSnapshotMixin):
                 the username and password for every Redis connection, in place of
                 credentials in the URL.  Use it for rotating credentials such as
                 Azure Entra ID tokens from ``redis-entraid``.  Ignored for
-                "memory://" URLs.
+                "memory://" and "pion://" URLs, which open no connection.
         """
         self.name = name
         self.url = url

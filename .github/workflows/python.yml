@@ -79,6 +79,19 @@ jobs:
             backend:
               name: "Redis 8 with credential provider"
               redis-version: "8.10-provider"
+          # pion:// runs the Pion engine inside the test process (the
+          # optional pionlite wheel), so it is a backend and a dependency;
+          # the oldest and newest Python cover its abi3 wheel
+          - python-version: "3.11"
+            backend:
+              name: "Pion"
+              redis-version: "pion"
+              extras: "--extra pion"
+          - python-version: "3.15"
+            backend:
+              name: "Pion"
+              redis-version: "pion"
+              extras: "--extra pion"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,7 +106,7 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Install dependencies
-        run: uv sync --upgrade-package redis
+        run: uv sync --upgrade-package redis ${{ matrix.backend.extras }}
 
       - name: Run tests
         env:

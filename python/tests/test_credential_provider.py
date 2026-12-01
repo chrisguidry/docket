@@ -25,7 +25,7 @@ from docket import Docket, Worker
 from docket._redis import RedisConnection
 from docket._redis_credentials import ReauthenticatingPool, WithoutPubSubReauth
 from tests._container import ACLCredentials
-from tests.conftest import skip_cluster, skip_memory
+from tests.conftest import skip_cluster, skip_memory, skip_pion
 
 
 class StreamingProvider(StreamingCredentialProvider):
@@ -211,6 +211,7 @@ def acl_provider(acl_credentials: ACLCredentials) -> CountingProvider:
 
 
 @skip_memory
+@skip_pion
 @skip_cluster
 async def test_docket_authenticates_through_the_provider(  # pragma: no cover
     credential_less_url: str,
@@ -234,6 +235,7 @@ async def test_docket_authenticates_through_the_provider(  # pragma: no cover
 
 
 @skip_memory
+@skip_pion
 @skip_cluster
 async def test_wrong_provider_credentials_are_refused(  # pragma: no cover
     credential_less_url: str,

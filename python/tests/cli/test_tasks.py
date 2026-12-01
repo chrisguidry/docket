@@ -9,7 +9,7 @@ from tests.cli.run import run_cli
 
 # Skip CLI tests when using memory backend since CLI rejects memory:// URLs
 pytestmark = pytest.mark.skipif(
-    os.environ.get("REDIS_VERSION") == "memory",
+    os.environ.get("REDIS_VERSION") in ("memory", "pion"),
     reason="CLI commands require a persistent Redis backend",
 )
 

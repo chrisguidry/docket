@@ -35,6 +35,16 @@ skip_memory = pytest.mark.skipif(
     reason="requires real Redis (keys/scan_iter/ttl not available in memory backend)",
 )
 
+# Skip condition for tests that need a Redis server: one other processes can
+# reach (the CLI in a subprocess, ACL users behind a credential provider), or
+# a socket (a client built from a redis:// URL, a transport the test breaks).
+# pion:// is the engine inside this process, with no socket, and another
+# process is refused its data directory.
+skip_pion = pytest.mark.skipif(
+    BASE_VERSION == "pion",
+    reason="needs a Redis server (pion:// is in-process, with no socket)",
+)
+
 # Skip condition for tests whose mechanics don't translate to a clustered
 # topology (e.g. server-wide admin commands that need explicit target_nodes,
 # or assumptions about a single shared script cache).  The broader suite
@@ -190,7 +200,7 @@ def redis_server(
     This eliminates cross-worker coordination complexity and allows using
     FLUSHALL between tests since each worker owns its Redis instance.
     """
-    if BASE_VERSION == "memory":
+    if BASE_VERSION in ("memory", "pion"):
         yield None
         return
 
@@ -271,10 +281,25 @@ def redis_port(redis_ports: tuple[int, ...]) -> int:
     return redis_ports[0]
 
 
+@pytest.fixture(scope="session")
+def pion_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """One data directory per test process: Pion opens one engine per process."""
+    return str(tmp_path_factory.mktemp("pion"))
+
+
 @pytest.fixture
-def redis_url(redis_port: int, acl_credentials: ACLCredentials) -> str:
+def redis_url(
+    redis_port: int, acl_credentials: ACLCredentials, request: pytest.FixtureRequest
+) -> str:
     if BASE_VERSION == "memory":
         return "memory://"
+
+    if BASE_VERSION == "pion":
+        import pionlite
+
+        url = f"pion://{request.getfixturevalue('pion_dir')}"
+        pionlite.from_url(url).flushall()  # type: ignore  # this process owns the engine
+        return url
 
     # On the provider legs the credentials come from credentials_from_a_provider
     userinfo = (

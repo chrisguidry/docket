@@ -28,9 +28,9 @@ from docket._subscription import Subscription
 from redis.exceptions import AuthenticationError
 from tests._container import ACL_ENABLED, ACLCredentials
 from tests._rotating_provider import RotatingProvider
-from tests.conftest import skip_cluster, skip_memory, wait_until
+from tests.conftest import skip_cluster, skip_memory, skip_pion, wait_until
 
-pytestmark = [skip_memory]
+pytestmark = [skip_memory, skip_pion]
 
 
 class User(NamedTuple):

@@ -677,11 +677,11 @@ class RedisConnection:
 
         Args:
             url: Redis URL (redis://, rediss://, redis+sentinel://,
-                redis+cluster://, or memory://)
+                redis+cluster://, memory://, or pion://)
             credential_provider: A redis-py CredentialProvider that supplies the
                 username and password for every Redis connection, in place of
                 credentials in the URL.  Use it for rotating credentials such as
-                Azure Entra ID tokens.  Ignored for memory:// URLs.
+                Azure Entra ID tokens.  Ignored for memory:// and pion:// URLs.
 
         Raises:
             ValueError: If the URL has credentials and a provider is given too.
@@ -824,6 +824,11 @@ class RedisConnection:
         return self._parsed.scheme == "memory"
 
     @property
+    def is_pion(self) -> bool:
+        """Check if this connection is to Pion running in this process."""
+        return self._parsed.scheme == "pion"
+
+    @property
     def cluster_client(self) -> RedisCluster | None:
         """Get the cluster client, if connected in cluster mode."""
         return self._cluster_client
@@ -940,6 +945,18 @@ class RedisConnection:
         Returns:
             A ConnectionPool ready for use with Redis clients
         """
+        if self.is_pion:  # pragma: no cover - runs on the pion leg only
+            # The Pion engine in this process, persisted in the URL's path.  Its
+            # pool is a redis.asyncio.ConnectionPool: past here, redis:// code.
+            from pionlite.asyncio import ConnectionPool as PionPool
+
+            return PionPool.from_url(
+                self.url,
+                decode_responses=decode_responses,
+                **protocol,
+                socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
+                socket_connect_timeout=CONNECT_TIMEOUT,
+            )
         if self.is_sentinel:
             from ._redis_sentinel import sentinel_connection_pool
 
