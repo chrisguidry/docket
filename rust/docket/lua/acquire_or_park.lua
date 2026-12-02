@@ -4,6 +4,9 @@ local stream_key = KEYS[3]
 local runs_key = KEYS[4]
 local waiter_index = KEYS[5]
 local parked_total = KEYS[6]
+local queue_key = KEYS[7]
+local safeguard_parked_key = KEYS[8]
+local safeguard_runs_key = KEYS[9]
 local max_concurrent = tonumber(ARGV[1])
 local task_key = ARGV[2]
 local current_time = tonumber(ARGV[3])
@@ -15,7 +18,16 @@ local worker_group_name = ARGV[8]
 local state_channel = ARGV[9]
 local state_payload = ARGV[10]
 local token = ARGV[11]
-local message_start = 12
+local safeguard_when = tonumber(ARGV[12])
+local safeguard_state_channel = ARGV[13]
+local safeguard_state_payload = ARGV[14]
+local safeguard_length = tonumber(ARGV[15])
+local fields_start = 16
+
+-- The variadic fields hold the safeguard's message, safeguard_length slots
+-- long, and then this delivery's message.
+local safeguard_start = fields_start
+local message_start = fields_start + safeguard_length
 
 -- Records how many tasks are parked on this stream, and moves the docket's
 -- total by the difference from the count recorded before.  A count that is
@@ -40,12 +52,14 @@ local function record_parked()
 end
 
 -- Acquire a concurrency slot, or park the task on the waiter stream
--- atomically.  Returns 1 if acquired (task should run), 0 if parked
--- (the inflight stream message has been XACK+XDEL'd and re-XADD'd
--- into the waiter stream; caller raises ConcurrencyBlocked(handled=True)
--- so the worker takes no further action).  It also returns 0 for a
--- delivery that a newer one superseded, after acking and deleting its
--- message and writing nothing else.
+-- atomically.  Returns 1 if acquired (task should run), and 2 if parked:
+-- the inflight stream message has been XACK+XDEL'd and re-XADD'd into the
+-- waiter stream, and the safeguard task is scheduled, so the caller raises
+-- ConcurrencyBlocked(handled=True) and the worker takes no further action.
+-- Returns 0 for a delivery that a newer one superseded, after acking and
+-- deleting its message and writing nothing else.  Each language bundles its
+-- own copy of this script, so a caller only ever reads the replies of the
+-- copy it sends.
 --
 -- A client can send this script again after its connection dropped before
 -- the reply, though Redis already ran it.  The caller makes token once for
@@ -186,4 +200,66 @@ redis.call('HDEL', runs_key, 'stream_id', 'worker', 'started_at')
 
 redis.call('PUBLISH', state_channel, state_payload)
 
-return 0
+-- Schedule the safeguard task, which wakes this stream's waiters if no
+-- release does, for example after every slot holder died.  It is written in
+-- this script so that a parked task is never without one: scheduled
+-- separately, a replace or a wake between the park and the safeguard's add
+-- could leave the run that parks next with no safeguard, or with one that
+-- names another limit's stream.  The safeguard is named for the key, so this
+-- replaces any safeguard the key already has, the way schedule.lua replaces
+-- a future run: the caller builds the message an add of the safeguard would
+-- send, and this writes the same parked hash, queue entry, record and state
+-- event.  A safeguard that is running finishes as superseded, because its
+-- record now holds a newer generation.
+local safeguard_key = '__safeguard__:' .. task_key
+local safeguard_stream_id = redis.call('HGET', safeguard_runs_key, 'stream_id')
+if safeguard_stream_id then
+    redis.call('XDEL', stream_key, safeguard_stream_id)
+end
+redis.call('DEL', safeguard_parked_key)
+
+-- A safeguard that ended keeps its record for execution_ttl, which the new
+-- one would inherit, so the new one starts a record of its own, keeping only
+-- the generation counter, as in schedule.lua.
+local safeguard_state = redis.call('HGET', safeguard_runs_key, 'state')
+if safeguard_state == 'completed' or safeguard_state == 'failed' or safeguard_state == 'cancelled' then
+    local previous_generation = redis.call('HGET', safeguard_runs_key, 'generation')
+    redis.call('DEL', safeguard_runs_key)
+    if previous_generation then
+        redis.call('HSET', safeguard_runs_key, 'generation', previous_generation)
+    end
+end
+
+local safeguard_generation = redis.call('HINCRBY', safeguard_runs_key, 'generation', 1)
+local safeguard_message = {}
+local safeguard_function, safeguard_args, safeguard_kwargs
+for i = safeguard_start, message_start - 1, 2 do
+    local field_name = ARGV[i]
+    local field_value = ARGV[i + 1]
+    if field_name == 'generation' then
+        field_value = tostring(safeguard_generation)
+    elseif field_name == 'function' then
+        safeguard_function = field_value
+    elseif field_name == 'args' then
+        safeguard_args = field_value
+    elseif field_name == 'kwargs' then
+        safeguard_kwargs = field_value
+    end
+    safeguard_message[#safeguard_message + 1] = field_name
+    safeguard_message[#safeguard_message + 1] = field_value
+end
+
+redis.call('HSET', safeguard_parked_key, unpack(safeguard_message))
+redis.call('ZADD', queue_key, safeguard_when, safeguard_key)
+redis.call('HDEL', safeguard_runs_key, 'stream_id', 'worker', 'started_at', 'completed_at', 'error', 'result_key')
+redis.call('HSET', safeguard_runs_key,
+    'state', 'scheduled',
+    'when', safeguard_when,
+    'known', safeguard_when,
+    'function', safeguard_function,
+    'args', safeguard_args,
+    'kwargs', safeguard_kwargs
+)
+redis.call('PUBLISH', safeguard_state_channel, safeguard_state_payload)
+
+return 2

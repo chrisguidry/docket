@@ -19,6 +19,14 @@ release_and_wake = concurrency._release_and_wake
 
 NOW = time.time()
 TIMEOUT = 300.0
+SAFEGUARD = "__safeguard__:k"
+SAFEGUARD_MESSAGE = [
+    *(b"key", SAFEGUARD.encode()),
+    *(b"function", b"_safeguard_wake"),
+    *(b"args", b"[]"),
+    *(b"kwargs", b"{}"),
+    *(b"generation", b"0"),
+]
 
 
 class Admit(Protocol):
@@ -42,14 +50,17 @@ async def admit(docket: Docket, slots: str, key_leak_checker: KeyCountChecker) -
     """Sends the admission script for a delivery of task `k` under a limit of
     one, at the same instant every time.  The task's record holds generation
     1, as a scheduled task's record holds the generation its message carries.
-    The record, the parked waiter, and the waiter indexes stay behind with no
-    expiry, as for a task that has not run, so those keys alone are exempt
-    from the leak check."""
+    The record, the parked waiter, the waiter indexes, and the safeguard a
+    park schedules stay behind with no expiry, as for a task that has not
+    run, so those keys alone are exempt from the leak check."""
     for key in (
         f"{docket.prefix}:runs:k",
         f"{slots}:waiters",
         docket.waiter_index_key,
         docket.parked_total_key,
+        docket.queue_key,
+        docket.parked_task_key(SAFEGUARD),
+        docket.runs_key(SAFEGUARD),
     ):
         key_leak_checker.add_exemption(key)
     async with docket.redis() as redis:
@@ -71,6 +82,9 @@ async def admit(docket: Docket, slots: str, key_leak_checker: KeyCountChecker) -
                 runs_key=f"{docket.prefix}:runs:k",
                 waiter_index=docket.waiter_index_key,
                 parked_total=docket.parked_total_key,
+                queue_key=docket.queue_key,
+                safeguard_parked_key=docket.parked_task_key(SAFEGUARD),
+                safeguard_runs_key=docket.runs_key(SAFEGUARD),
                 max_concurrent=1,
                 task_key="k",
                 current_time=NOW,
@@ -82,13 +96,18 @@ async def admit(docket: Docket, slots: str, key_leak_checker: KeyCountChecker) -
                 state_channel=f"{docket.prefix}:state:k",
                 state_payload="{}",
                 token=token,
-                message={
-                    b"key": b"k",
-                    b"function": b"limited",
-                    b"args": b"[]",
-                    b"kwargs": b"{}",
-                    b"generation": str(generation).encode(),
-                },
+                safeguard_when=NOW + TIMEOUT,
+                safeguard_state_channel=f"{docket.prefix}:state:{SAFEGUARD}",
+                safeguard_state_payload="{}",
+                safeguard_length=len(SAFEGUARD_MESSAGE),
+                fields=[
+                    *SAFEGUARD_MESSAGE,
+                    *(b"key", b"k"),
+                    *(b"function", b"limited"),
+                    *(b"args", b"[]"),
+                    *(b"kwargs", b"{}"),
+                    *(b"generation", str(generation).encode()),
+                ],
             )
 
     return send
@@ -100,7 +119,7 @@ async def test_another_delivery_at_the_same_instant_parks(admit: Admit):
     first = await admit(token="first")
     second = await admit(token="second", message_id=b"0-2")
 
-    assert (first, second) == (1, 0)
+    assert (first, second) == (1, 2)
 
 
 @pytest.fixture
@@ -142,7 +161,7 @@ async def test_a_repeat_of_an_acquire_that_a_replace_superseded_runs_once(
     repeat = await admit(token="first")
     await release()
 
-    assert (first, replacement, repeat) == (1, 0, 1)
+    assert (first, replacement, repeat) == (1, 2, 1)
     async with docket.redis() as redis:
         assert await redis.zcard(slots) == 0
         assert await redis.xlen(f"{slots}:waiters") == 0

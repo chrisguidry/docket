@@ -199,7 +199,7 @@ impl Docket {
     /// or that a newer copy superseded was neither added nor replaced, so it
     /// does not count.  A replace also counts as a cancel of what it
     /// replaced.
-    pub(super) fn count_scheduled(&self, function: &str, disposition: &Disposition, replace: bool) {
+    pub(crate) fn count_scheduled(&self, function: &str, disposition: &Disposition, replace: bool) {
         if matches!(
             disposition,
             Disposition::Struck | Disposition::Failed(_) | Disposition::Superseded

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use docket::{Docket, Perpetual, Retry, Strike, Timestamp};
+use docket::{ConcurrencyLimit, Docket, Perpetual, Retry, Strike, Timestamp};
 use redis::AsyncCommands;
 
 use crate::snapshots::raw;
@@ -54,6 +54,35 @@ async fn a_cancel_counts_without_a_task_label() {
     assert_eq!(
         points(&docket, "docket_tasks_cancelled"),
         [(Vec::new(), 1.0)]
+    );
+}
+
+/// A park schedules the safeguard in its script, and counts it as an add of
+/// it always counted.
+#[tokio::test]
+async fn a_park_counts_its_safeguard_as_added_and_scheduled() {
+    let docket = docket().await;
+    docket
+        .register(|_ctx, _: Noop| async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok::<_, std::io::Error>(())
+        })
+        .with(ConcurrencyLimit::new(1));
+    docket.add(Noop).await.unwrap();
+    docket.add(Noop).await.unwrap();
+
+    within(30, worker(&docket).concurrency(2).run_until_finished())
+        .await
+        .unwrap();
+
+    let safeguard = "docket.task=__docket_safeguard_wake__";
+    assert_eq!(
+        value(&docket, "docket_tasks_added", &[safeguard]),
+        Some(1.0)
+    );
+    assert_eq!(
+        value(&docket, "docket_tasks_scheduled", &[safeguard]),
+        Some(1.0)
     );
 }
 

@@ -1,8 +1,8 @@
 //! Capping how many copies of a task run at once, across every worker.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
-use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 
 use super::subject::required_subject;
@@ -10,11 +10,11 @@ use super::{Admission, AdmissionBlocked, Admitted, Behavior, Hooks, NotAdmitted,
 use crate::connection::Handle;
 use crate::context::Context;
 use crate::docket::Docket;
-use crate::execution::Message;
+use crate::execution::{Disposition, Message};
 use crate::keys::WORKER_GROUP;
 use crate::scripts;
 use crate::task::Task;
-use crate::wire::seconds;
+use crate::wire::{iso, seconds};
 
 /// The key prefix of the task that wakes parked waiters when no release does.
 pub(crate) const SAFEGUARD_PREFIX: &str = "__safeguard__:";
@@ -89,32 +89,24 @@ impl Admission for ConcurrencyLimit {
             .max(1);
         let now = seconds(docket.now());
         let call = acquire_or_park(ctx, &ctx.delivery().message, &slots, self.max, now, key_ttl);
-        let acquired: crate::Result<(i64, Handle)> = async {
+        let reply: crate::Result<i64> = async {
             let mut connection = docket.connection().await?;
-            let acquired = call.run(&mut connection).await;
-            acquired
-                .map(|acquired| (acquired, connection))
-                .map_err(Into::into)
+            call.run(&mut connection).await.map_err(Into::into)
         }
         .await;
-        match acquired {
-            Ok((1, _)) => Ok(hold(
+        match reply {
+            Ok(ACQUIRED) => Ok(hold(
                 docket, slots, waiters, key, self.max, timeout, key_ttl,
             )),
-            // The script either parked the task on the waiter stream, or
-            // found that a newer delivery superseded this one; either way it
-            // acked and deleted this delivery's message.
-            Ok((_, mut connection)) => {
-                park(
-                    &docket,
-                    &mut connection,
-                    &slots,
-                    &waiters,
-                    &key,
-                    self.max,
-                    timeout,
-                )
-                .await;
+            // The script either parked the task on the waiter stream and
+            // scheduled its safeguard, or found that a newer delivery
+            // superseded this one; either way it acked and deleted this
+            // delivery's message.  The safeguard counts as an add of it
+            // always did.
+            Ok(reply) => {
+                if reply == PARKED {
+                    docket.count_scheduled(SafeguardWake::NAME, &Disposition::Scheduled, false);
+                }
                 Err(AdmissionBlocked::new("the concurrency limit is reached")
                     .handled()
                     .into())
@@ -126,9 +118,16 @@ impl Admission for ConcurrencyLimit {
     }
 }
 
+/// The reply of `acquire_or_park.lua` when it took a slot.
+const ACQUIRED: i64 = 1;
+
+/// The reply of `acquire_or_park.lua` when it parked the task and scheduled
+/// its safeguard.  It replies 0 for a delivery that a newer one superseded.
+const PARKED: i64 = 2;
+
 /// The script that takes a slot at `now` for `ctx`'s task, delivered as
-/// `message`, or parks it, or does neither when a newer delivery superseded
-/// this one.
+/// `message`, or parks it and schedules its safeguard, or does neither when a
+/// newer delivery superseded this one.
 fn acquire_or_park(
     ctx: &Context,
     message: &Message,
@@ -137,17 +136,47 @@ fn acquire_or_park(
     now: f64,
     key_ttl: i64,
 ) -> scripts::Call {
-    let keys = ctx.docket().keys();
+    let docket = ctx.docket();
+    let keys = docket.keys();
     let key = ctx.key();
     let delivery = ctx.delivery();
     let payload = serde_json::json!({"type": "state", "key": key, "state": "scheduled"});
+    let waiters = format!("{slots}:waiters");
+    // The safeguard that the script schedules if it parks the task, as an add
+    // of it would: the same message, record, and state event.
+    let safeguard = Message {
+        key: format!("{SAFEGUARD_PREFIX}{key}"),
+        when: docket.now() + delivery.redelivery_timeout,
+        function: SafeguardWake::NAME.to_owned(),
+        args: serde_json::to_string(&SafeguardWake {
+            slots_key: slots.to_owned(),
+            waiters_stream: waiters.clone(),
+            max_concurrent: max,
+        })
+        .expect("a safeguard's arguments convert to JSON"),
+        attempt: 1,
+        generation: 0,
+        trace: HashMap::new(),
+    };
+    let safeguard_payload = serde_json::json!({
+        "type": "state",
+        "key": safeguard.key,
+        "state": "scheduled",
+        "when": iso(safeguard.when),
+    });
+    let mut fields = safeguard.fields();
+    let safeguard_length = i64::try_from(fields.len() * 2).unwrap_or(i64::MAX);
+    fields.extend(message.fields());
     scripts::AcquireOrPark {
         slots_key: slots.to_owned(),
-        waiters_stream: format!("{slots}:waiters"),
+        waiters_stream: waiters,
         stream_key: keys.stream(),
         runs_key: keys.runs(key),
         waiter_index: keys.waiter_index(),
         parked_total: keys.parked_total(),
+        queue_key: keys.queue(),
+        safeguard_parked_key: keys.parked(&safeguard.key),
+        safeguard_runs_key: keys.runs(&safeguard.key),
         max_concurrent: i64::from(max),
         task_key: key.to_owned(),
         current_time: now,
@@ -161,7 +190,11 @@ fn acquire_or_park(
         // Made once for this admission, so a client that sends the call
         // again sends the same token; see protocol/acquire_or_park.lua.
         token: uuid::Uuid::now_v7().to_string(),
-        message: message.fields(),
+        safeguard_when: seconds(safeguard.when),
+        safeguard_state_channel: keys.state(&safeguard.key),
+        safeguard_state_payload: safeguard_payload.to_string(),
+        safeguard_length,
+        fields,
     }
     .call()
 }
@@ -238,58 +271,6 @@ impl Drop for Renewal {
     }
 }
 
-/// After the script returns 0, schedules the safeguard that wakes the
-/// waiters if no release ever does, for example after every slot holder
-/// died, and cancels it unless the task's state is `scheduled`.  A
-/// superseded delivery parked nothing, so its safeguard is either cancelled
-/// or, when the record is `scheduled`, finds nothing extra to wake.
-async fn park(
-    docket: &Docket,
-    connection: &mut Handle,
-    slots: &str,
-    waiters: &str,
-    key: &str,
-    max: u32,
-    timeout: Duration,
-) {
-    let safeguard = format!("{SAFEGUARD_PREFIX}{key}");
-    let scheduled: crate::Result<()> = async {
-        docket
-            .add(SafeguardWake {
-                slots_key: slots.to_owned(),
-                waiters_stream: waiters.to_owned(),
-                max_concurrent: max,
-            })
-            .key(&safeguard)
-            .after(timeout)
-            .await?;
-        let state: Option<String> = connection.hget(docket.keys().runs(key), "state").await?;
-        cancel_unless_parked(docket, &safeguard, state.as_deref()).await
-    }
-    .await;
-    if let Err(error) = scheduled {
-        tracing::warn!(%error, "scheduling a concurrency safeguard failed");
-    }
-}
-
-/// Cancels a task's safeguard unless the task's state is `scheduled`.  A
-/// release can wake the task between the park and the safeguard's
-/// scheduling; then the safeguard has nothing left to do.  A `scheduled`
-/// record keeps the safeguard even without a waiter entry, as a replace that
-/// superseded the delivery leaves it: the replacement can come due and park
-/// behind the same limit before this cancel, and its own safeguard add is
-/// refused as a duplicate of this one.
-async fn cancel_unless_parked(
-    docket: &Docket,
-    safeguard: &str,
-    state: Option<&str>,
-) -> crate::Result<()> {
-    if state == Some("scheduled") {
-        return Ok(());
-    }
-    docket.cancel(safeguard).await
-}
-
 /// Wakes the parked waiters of a concurrency limit, freeing slots whose
 /// holders stopped renewing them.
 #[derive(Serialize, Deserialize, docket_rs_macros::Task)]
@@ -350,3 +331,6 @@ pub(crate) async fn parked_depth(
 
 #[cfg(all(test, feature = "memory"))]
 mod tests;
+
+#[cfg(all(test, feature = "memory"))]
+mod safeguard_tests;

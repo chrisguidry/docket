@@ -37,6 +37,15 @@ when it parks the task, and `schedule.lua` refuses an add of a key whose run is
 parked or woken, as it refuses an add of any key that holds a run.  A replace
 puts a new run in place, and `schedule.lua` then removes the old run's entry,
 with its safeguard and its progress hash.
+`acquire_or_park.lua` replies 1 when it takes a slot, 2 when it parks the
+task, and 0 when a newer delivery superseded this one.  When it parks the task,
+it also schedules the task's safeguard, `__safeguard__:<key>`, which wakes the
+limit's waiters one redelivery timeout later if no release has.  The caller
+passes the message that an add of the safeguard would send, and the script
+writes the parked hash, queue entry, record, and state event that
+`schedule.lua` writes for a replace of a future run.  A park therefore
+replaces any safeguard the key already has, so the safeguard names the stream
+that the key's newest run waits on.
 `cancel_cleanup.lua` removes the entry of a cancelled run only while the
 record is in state `cancelled` and names the entry its caller read, and
 replies 0 when it does not, so a cancel that reaches a worker after a replace
