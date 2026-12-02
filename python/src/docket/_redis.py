@@ -680,7 +680,7 @@ class RedisConnection:
 
         Args:
             url: Redis URL (redis://, rediss://, redis+sentinel://,
-                redis+cluster://, or memory://)
+                redis+cluster://, memory://, or an installed backend's scheme)
             credential_provider: A redis-py CredentialProvider that supplies the
                 username and password for every Redis connection, in place of
                 credentials in the URL.  Use it for rotating credentials such as
@@ -929,9 +929,9 @@ class RedisConnection:
     ) -> ConnectionPool:
         """Create a Redis connection pool from the URL.
 
-        This is only for real Redis connections (redis://, rediss://, and the
-        +sentinel variants).  Memory backend uses BurnerRedis directly, not
-        connection pools.
+        This is for real Redis connections (redis://, rediss://, and the
+        +sentinel variants) and for the schemes installed backends register
+        (``_redis_backends``).  memory:// uses BurnerRedis, not a pool.
 
         Args:
             decode_responses: If True, decode Redis responses from bytes to strings
@@ -954,7 +954,11 @@ class RedisConnection:
                 socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
                 socket_connect_timeout=CONNECT_TIMEOUT,
             )
-        return ReauthenticatingPool.from_url(
+        from ._redis_backends import connection_pool_factory
+
+        scheme = self._parsed.scheme
+        from_url = connection_pool_factory(scheme) or ReauthenticatingPool.from_url
+        return from_url(
             self.url,
             decode_responses=decode_responses,
             **protocol,
