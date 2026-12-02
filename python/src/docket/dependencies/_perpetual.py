@@ -37,13 +37,18 @@ async def perpetual_is_live(docket: Docket, redis: RedisClient, key: str) -> boo
     ``scheduled`` with a waiter entry, or when a release wakes that run into
     ``queued`` with a stream message, so those states are live too.
     """
-    record = await redis.hgetall(docket.runs_key(key))
-    state = record.get(b"state")
+    # Four HGETs in one pipeline rather than HGETALL, which would also read
+    # the task's arguments on every reseed.
+    runs_key = docket.runs_key(key)
+    async with redis.pipeline() as pipe:
+        for field in ("known", "state", "waiter_entry_id", "stream_id"):
+            pipe.hget(runs_key, field)
+        known, state, waiter_entry_id, stream_id = await pipe.execute()
     return (
-        b"known" in record
+        known is not None
         or state == b"running"
-        or (state == b"scheduled" and b"waiter_entry_id" in record)
-        or (state == b"queued" and b"stream_id" in record)
+        or (state == b"scheduled" and waiter_entry_id is not None)
+        or (state == b"queued" and stream_id is not None)
     )
 
 
