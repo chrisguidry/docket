@@ -371,18 +371,23 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                 when=datetime.now(timezone.utc) + redelivery_timeout,
                 key=safeguard_key,
             )(waiter_stream=waiters_stream, max_concurrent=self.max_concurrent)
-            # The task is still parked only while its record is in state
-            # ``scheduled`` and names a waiter entry.  A wake-on-release may
-            # have forwarded the task between the park script returning and
-            # the docket.add above, when the wake had no safeguard to remove
-            # yet.  A superseded delivery parked nothing, and a replace that
-            # moved the key to a later time leaves the record ``scheduled``
-            # with no waiter entry.  Either way the safeguard would stay in
-            # the future queue with nothing to wake, and keep
-            # ``run_until_finished`` from seeing an empty queue until it ran.
+            # A wake-on-release may have forwarded the task between the park
+            # script returning and the docket.add above, when the wake had no
+            # safeguard to remove yet.  Then the record has left ``scheduled``,
+            # and the safeguard would stay in the future queue with nothing
+            # to wake, keeping ``run_until_finished`` from seeing an empty
+            # queue until it ran, so it is cancelled.
+            #
+            # A record in ``scheduled`` keeps the safeguard even without a
+            # waiter entry, as a replace that superseded this delivery leaves
+            # it.  The read and the cancel are separate round trips: the
+            # replacement can come due and park behind the same limit between
+            # them, and its own safeguard add is refused as a duplicate of
+            # this one.  A safeguard with nothing to wake does no harm when
+            # it runs.
             async with docket.redis() as redis:
-                record = await redis.hgetall(execution._redis_key)
-            if record.get(b"state") != b"scheduled" or b"waiter_entry_id" not in record:
+                state = await redis.hget(execution._redis_key, "state")
+            if state != b"scheduled":
                 await docket.cancel(safeguard_key)
             raise ConcurrencyBlocked(execution, concurrency_key, self.max_concurrent)
 

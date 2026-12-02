@@ -109,10 +109,11 @@ async fn another_delivery_at_the_same_instant_parks() {
 }
 
 /// A replace that moved the key to a later time superseded the claimed
-/// delivery, which parked nothing, so only the replacement waits in the
-/// queue, without a safeguard beside it.
+/// delivery, which parked nothing.  The record is `scheduled`, so the
+/// delivery's safeguard waits in the queue beside the replacement, and finds
+/// nothing to wake when it runs.
 #[tokio::test]
-async fn a_delivery_replaced_for_later_leaves_no_safeguard() {
+async fn a_delivery_replaced_for_later_keeps_its_safeguard() {
     let docket = memory().await;
     let original = delivered(&docket, "k", "0-1", 1, false).await;
     let later = std::time::SystemTime::now() + Duration::from_mins(1);
@@ -121,7 +122,7 @@ async fn a_delivery_replaced_for_later_leaves_no_safeguard() {
     let superseded = blocked(admit(ONE_AT_A_TIME, original).await);
 
     assert!(superseded.handled);
-    assert_eq!(scheduled_keys(&docket).await, ["k"]);
+    assert_eq!(scheduled_keys(&docket).await, ["k", "__safeguard__:k"]);
 }
 
 /// The first send took the slot, and a replace put a newer delivery in
@@ -438,14 +439,12 @@ async fn a_slot_without_redis_warns_on_renewal_and_release() {
 }
 
 #[rstest]
-#[case::still_parked(Some("scheduled"), Some("1-0"), vec!["__safeguard__:a".to_owned()])]
-#[case::scheduled_for_later(Some("scheduled"), None, vec![])]
-#[case::already_woken(Some("queued"), None, vec![])]
-#[case::already_gone(None, None, vec![])]
+#[case::still_scheduled(Some("scheduled"), vec!["__safeguard__:a".to_owned()])]
+#[case::already_woken(Some("queued"), vec![])]
+#[case::already_gone(None, vec![])]
 #[tokio::test]
-async fn a_safeguard_stays_only_while_its_task_is_parked(
+async fn a_safeguard_stays_while_its_task_is_scheduled(
     #[case] state: Option<&str>,
-    #[case] waiter_entry: Option<&str>,
     #[case] expected: Vec<String>,
 ) {
     let docket = memory().await;
@@ -456,7 +455,7 @@ async fn a_safeguard_stays_only_while_its_task_is_parked(
         .await
         .unwrap();
 
-    cancel_unless_parked(&docket, "__safeguard__:a", state, waiter_entry)
+    cancel_unless_parked(&docket, "__safeguard__:a", state)
         .await
         .unwrap();
 

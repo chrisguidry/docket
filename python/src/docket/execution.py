@@ -37,6 +37,7 @@ from uncalled_for.introspection import (
     get_signature as _uncalled_for_get_signature,
 )
 
+from . import _unpickling as unpickling
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
 from ._execution_state import ExecutionState
 from ._execution_scripts import _claim, _schedule, _terminal
@@ -438,8 +439,8 @@ class Execution:
 
         arguments_error: Exception | None = None
         try:
-            args = cloudpickle.loads(message[b"args"])
-            kwargs = cloudpickle.loads(message[b"kwargs"])
+            args = unpickling.loads(message[b"args"])
+            kwargs = unpickling.loads(message[b"kwargs"])
         except Exception as error:
             args, kwargs = (), {}
             arguments_error = error

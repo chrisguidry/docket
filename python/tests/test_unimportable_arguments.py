@@ -170,3 +170,25 @@ async def test_a_worker_that_can_import_the_class_runs_the_task(
     await sent.sync()
     assert sent.state == ExecutionState.COMPLETED
     assert received == [1]
+
+
+async def test_a_module_argument_this_worker_cannot_import_stays_pending(
+    docket: Docket,
+    module: ModuleType,
+    caplog: pytest.LogCaptureFixture,
+):
+    """cloudpickle sends a module as a call that imports it by name, so the
+    failed import happens outside the lookup of a class."""
+
+    async def receive(thing: Any) -> None:
+        pass  # pragma: no cover
+
+    docket.register(receive)
+    sent = await docket.add(receive, key="thing")(module)
+
+    await run_without_the_class(docket, module, hide_the_module, caplog)
+
+    await sent.sync()
+    assert sent.state == ExecutionState.QUEUED
+    assert await pending_count(docket) == 1
+    assert warnings_about(caplog) == 1
