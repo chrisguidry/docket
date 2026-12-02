@@ -55,7 +55,8 @@ async def read_delivery(
     A message whose arguments need a module or class this worker cannot
     import is left pending without a claim: unpickling them raised an
     ImportError anywhere, as a lazy import in ``__setstate__`` can, or an
-    AttributeError while it looked up a module's class or function.  Another
+    AttributeError while it imported a module or looked up a module's class
+    or function.  Another
     worker, or this one after a deploy, may import it, and the redelivery
     sweep hands the message out again once its redelivery timeout passes.
     Arguments that fail to unpickle for any other reason, including an
