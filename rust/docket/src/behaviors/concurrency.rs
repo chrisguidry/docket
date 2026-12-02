@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 
 use super::subject::required_subject;
@@ -239,9 +240,9 @@ impl Drop for Renewal {
 
 /// After the script returns 0, schedules the safeguard that wakes the
 /// waiters if no release ever does, for example after every slot holder
-/// died, and cancels it unless the task is still parked.  A superseded
-/// delivery parked nothing, so its safeguard is cancelled unless a newer
-/// delivery of the key has parked since.
+/// died, and cancels it unless the task's state is `scheduled`.  A
+/// superseded delivery parked nothing, so its safeguard is either cancelled
+/// or, when the record is `scheduled`, finds nothing extra to wake.
 async fn park(
     docket: &Docket,
     connection: &mut Handle,
@@ -262,19 +263,8 @@ async fn park(
             .key(&safeguard)
             .after(timeout)
             .await?;
-        let runs = docket.keys().runs(key);
-        let (state, waiter_entry): (Option<String>, Option<String>) = redis::pipe()
-            .hget(&runs, "state")
-            .hget(&runs, "waiter_entry_id")
-            .query_async(connection)
-            .await?;
-        cancel_unless_parked(
-            docket,
-            &safeguard,
-            state.as_deref(),
-            waiter_entry.as_deref(),
-        )
-        .await
+        let state: Option<String> = connection.hget(docket.keys().runs(key), "state").await?;
+        cancel_unless_parked(docket, &safeguard, state.as_deref()).await
     }
     .await;
     if let Err(error) = scheduled {
@@ -282,18 +272,19 @@ async fn park(
     }
 }
 
-/// Cancels a task's safeguard unless the task is still parked: its record
-/// is in state `scheduled` and names a waiter entry.  A release can wake the
-/// task between the park and the safeguard's scheduling, and a replace that
-/// moves the key to a later time leaves the record `scheduled` with no
-/// waiter entry.  Either way the safeguard has nothing to wake.
+/// Cancels a task's safeguard unless the task's state is `scheduled`.  A
+/// release can wake the task between the park and the safeguard's
+/// scheduling; then the safeguard has nothing left to do.  A `scheduled`
+/// record keeps the safeguard even without a waiter entry, as a replace that
+/// superseded the delivery leaves it: the replacement can come due and park
+/// behind the same limit before this cancel, and its own safeguard add is
+/// refused as a duplicate of this one.
 async fn cancel_unless_parked(
     docket: &Docket,
     safeguard: &str,
     state: Option<&str>,
-    waiter_entry: Option<&str>,
 ) -> crate::Result<()> {
-    if state == Some("scheduled") && waiter_entry.is_some() {
+    if state == Some("scheduled") {
         return Ok(());
     }
     docket.cancel(safeguard).await

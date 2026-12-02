@@ -12,7 +12,7 @@ max_lines = 750
 # Source files that still need exceptions above 750
 [[rules]]
 path = "python/src/docket/worker.py"
-max_lines = 1486
+max_lines = 1487
 
 [[rules]]
 path = "python/src/docket/cli/__init__.py"
@@ -20,7 +20,7 @@ max_lines = 1007
 
 [[rules]]
 path = "python/src/docket/execution.py"
-max_lines = 1179
+max_lines = 1180
 
 [[rules]]
 path = "python/src/docket/docket.py"
@@ -28,7 +28,7 @@ max_lines = 1200
 
 [[rules]]
 path = "python/src/docket/_redis.py"
-max_lines = 1072
+max_lines = 1073
 
 [[rules]]
 path = "python/tests/instrumentation/test_counters.py"

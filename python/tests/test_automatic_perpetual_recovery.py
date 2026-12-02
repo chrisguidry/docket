@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
+from cronsim import CronSim
 
 from docket import Cron, Docket, Perpetual, Worker
 from tests.conftest import wait_until
@@ -245,6 +246,45 @@ async def test_reseed_does_not_advance_cron_iterator_while_live(
         assert next_time_calls == 1
 
     await docket.cancel("cron_task")
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"state": "scheduled", "waiter_entry_id": "1-0"},
+        {"state": "queued", "stream_id": "1-0"},
+    ],
+    ids=["parked", "woken"],
+)
+async def test_reseed_skips_a_cron_that_an_earlier_worker_parked_or_woke(
+    docket: Docket, worker: Worker, held: dict[str, str]
+):
+    """A worker on 0.33.1 or earlier writes no ``known`` when it parks a run
+    behind a concurrency limit, or when a release wakes that run.  The scheduling
+    script refuses an add over either record, and reseeding skips them too,
+    so the cron's iterator stays at its next match, and the run that recovers
+    a lost chain is scheduled there."""
+    declared = datetime.now(timezone.utc)
+
+    async def tick(cron: Cron = Cron("0 * * * *", automatic=True)):
+        pass  # pragma: no cover
+
+    docket.register(tick)
+    runs_key = docket.runs_key("tick")
+    async with docket.redis() as redis:
+        await redis.hset(runs_key, mapping={"function": "tick", **held})
+
+    for _ in range(3):
+        await worker._schedule_all_automatic_perpetual_tasks()
+    async with docket.redis() as redis:
+        await redis.delete(runs_key)
+    await worker._schedule_all_automatic_perpetual_tasks()
+
+    recovered = await docket.get_execution("tick")
+    assert recovered is not None
+    assert recovered.when == next(CronSim("0 * * * *", declared))
+
+    await docket.cancel("tick")
 
 
 async def test_restoring_struck_automatic_perpetual_resumes_without_restart(

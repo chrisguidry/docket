@@ -44,12 +44,13 @@ async def test_a_delivery_replaced_before_its_concurrency_check_does_not_run(
     assert pending["pending"] == 0
 
 
-async def test_a_delivery_replaced_for_later_leaves_no_safeguard(
-    docket: Docket, worker: Worker, monkeypatch: pytest.MonkeyPatch
+async def test_a_delivery_replaced_for_later_runs_once(
+    docket: Docket, monkeypatch: pytest.MonkeyPatch
 ):
     """A replace that moves the key to a later time supersedes the claimed
-    delivery, which parks nothing, so it schedules no safeguard.  A stray
-    safeguard would keep the worker busy for a redelivery timeout."""
+    delivery, which parks nothing.  It still schedules a safeguard, because
+    its record is ``scheduled``, and the safeguard finds nothing to wake when
+    it runs.  Only the replacement runs."""
     ran: list[str] = []
 
     async def limited(text: str, limit: ConcurrencyLimit = ConcurrencyLimit(1)):
@@ -64,10 +65,16 @@ async def test_a_delivery_replaced_for_later_leaves_no_safeguard(
     monkeypatch.setattr(concurrency, "_acquire_or_park", replaced_first)
     await docket.add(limited, key="k")("old")
 
-    await asyncio.wait_for(worker.run_until_finished(), timeout=10)
+    async with Worker(
+        docket,
+        minimum_check_interval=timedelta(milliseconds=5),
+        scheduling_resolution=timedelta(milliseconds=5),
+        redelivery_timeout=timedelta(milliseconds=500),
+    ) as worker:
+        await asyncio.wait_for(worker.run_until_finished(), timeout=10)
 
     assert ran == ["new"]
-    assert [task.key for task in (await docket.snapshot()).future] == []
+    assert (await docket.snapshot()).total_tasks == 0
 
 
 async def test_a_delivery_without_a_generation_is_admitted(docket: Docket):

@@ -14,6 +14,7 @@ from typing import Any
 
 from ._redis import RedisClient
 from .dependencies import CurrentExecution, TaskLogger
+from ._unpickling import MissingGlobal
 from .docket import Docket, Execution, RedisMessage, RedisMessageID
 from .execution import TaskFunction
 
@@ -51,12 +52,17 @@ async def read_delivery(
     no run to claim or mark failed, so it is acknowledged and deleted: its
     redelivery would reach every other worker.
 
-    A message whose arguments name a module or class this worker cannot
-    import is left pending without a claim.  Another worker, or this one
-    after a deploy, may import it, and the redelivery sweep hands the message
-    out again once its redelivery timeout passes.  Arguments that fail to
-    unpickle for any other reason fail the same way everywhere, so the worker
-    runs that execution, and its run fails.
+    A message whose arguments need a module or class this worker cannot
+    import is left pending without a claim: unpickling them raised an
+    ImportError anywhere, as a lazy import in ``__setstate__`` can, or an
+    AttributeError while it imported a module or looked up a module's class
+    or function.  Another
+    worker, or this one after a deploy, may import it, and the redelivery
+    sweep hands the message out again once its redelivery timeout passes.
+    Arguments that fail to unpickle for any other reason, including an
+    AttributeError that an argument's own unpickling code raises, fail the
+    same way everywhere, so the worker runs that execution, and its run
+    fails.
     """
     try:
         # No sync: the worker's claim reads the same hashes back.
@@ -75,10 +81,10 @@ async def read_delivery(
             extra=log_context,
         )
     else:
-        # Unpickling raises ModuleNotFoundError for a missing module, and
-        # AttributeError for a class missing from its module.
         error = execution.arguments_error
-        if not isinstance(error, (ImportError, AttributeError)):
+        if isinstance(error, MissingGlobal):
+            error = error.__cause__
+        elif not isinstance(error, ImportError):
             return execution
         logger.warning(
             "Leaving %s for another worker, because this worker cannot import "

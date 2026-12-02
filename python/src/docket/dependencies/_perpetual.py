@@ -30,15 +30,26 @@ logger = logging.getLogger("docket.dependencies")
 async def perpetual_is_live(docket: Docket, redis: RedisClient, key: str) -> bool:
     """Whether an automatic perpetual already has a live schedule entry.
 
-    A task is live when ``known`` is set, as it is while the task is queued,
-    scheduled, or parked behind a concurrency limit, or while it is running.
-    The add that follows a key this reports as not live is still refused by
-    the scheduling script when the key holds a run.
+    A task is live in each state where the scheduling script refuses an add
+    of its key: when ``known`` is set, as it is while the task is queued or
+    scheduled, or while it is running.  A worker on 0.33.1 or earlier writes
+    no ``known`` when it parks a run behind a concurrency limit, leaving it
+    ``scheduled`` with a waiter entry, or when a release wakes that run into
+    ``queued`` with a stream message, so those states are live too.
     """
+    # Four HGETs in one pipeline rather than HGETALL, which would also read
+    # the task's arguments on every reseed.
     runs_key = docket.runs_key(key)
-    if (await redis.hget(runs_key, "known")) is not None:
-        return True
-    return (await redis.hget(runs_key, "state")) == b"running"
+    async with redis.pipeline() as pipe:
+        for field in ("known", "state", "waiter_entry_id", "stream_id"):
+            pipe.hget(runs_key, field)
+        known, state, waiter_entry_id, stream_id = await pipe.execute()
+    return (
+        known is not None
+        or state == b"running"
+        or (state == b"scheduled" and waiter_entry_id is not None)
+        or (state == b"queued" and stream_id is not None)
+    )
 
 
 class Perpetual(CompletionHandler["Perpetual"]):
