@@ -371,16 +371,18 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                 when=datetime.now(timezone.utc) + redelivery_timeout,
                 key=safeguard_key,
             )(waiter_stream=waiters_stream, max_concurrent=self.max_concurrent)
-            # A wake-on-release may have fired between the park script
-            # returning and the docket.add above.  Its safeguard ZREM was a
-            # no-op (the safeguard hadn't been added yet), and we'd leak
-            # the safeguard into the future queue -- preventing
-            # ``run_until_finished`` from ever seeing an empty queue.
-            # If the runs hash shows we've already been forwarded back to
-            # the main stream, cancel the leftover safeguard.
+            # The task is still parked only while its record is in state
+            # ``scheduled`` and names a waiter entry.  A wake-on-release may
+            # have forwarded the task between the park script returning and
+            # the docket.add above, when the wake had no safeguard to remove
+            # yet.  A superseded delivery parked nothing, and a replace that
+            # moved the key to a later time leaves the record ``scheduled``
+            # with no waiter entry.  Either way the safeguard would stay in
+            # the future queue with nothing to wake, and keep
+            # ``run_until_finished`` from seeing an empty queue until it ran.
             async with docket.redis() as redis:
-                state = await redis.hget(execution._redis_key, "state")
-            if state != b"scheduled":
+                record = await redis.hgetall(execution._redis_key)
+            if record.get(b"state") != b"scheduled" or b"waiter_entry_id" not in record:
                 await docket.cancel(safeguard_key)
             raise ConcurrencyBlocked(execution, concurrency_key, self.max_concurrent)
 
