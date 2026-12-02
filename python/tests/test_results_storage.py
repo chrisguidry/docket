@@ -90,9 +90,6 @@ async def test_result_storage_for_object_return(docket: Docket, worker: Worker):
         def __init__(self, value: int):
             self.value = value
 
-        def __eq__(self, other: Any) -> bool:
-            return isinstance(other, CustomObject) and self.value == other.value
-
     result_value = CustomObject(42)
 
     async def returns_object() -> CustomObject:
@@ -108,7 +105,8 @@ async def test_result_storage_for_object_return(docket: Docket, worker: Worker):
 
     # Retrieve result
     result = await execution.get_result()
-    assert result == result_value
+    assert isinstance(result, CustomObject)
+    assert result.value == 42
 
 
 async def test_no_storage_for_none_annotated_task(docket: Docket, worker: Worker):
