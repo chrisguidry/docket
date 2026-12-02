@@ -19,6 +19,7 @@ from uncalled_for import current_frame
 from .._cancellation import CANCEL_MSG_CLEANUP, cancel_task
 from .._lua import Arg, Args, Key, redis_script
 from .._redis import RedisClient
+from ..execution import Disposition, Execution, ExecutionState
 from ..instrumentation import message_setter
 from ._base import (
     AdmissionBlocked,
@@ -32,7 +33,6 @@ logger = logging.getLogger("docket.dependencies")
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..docket import Docket
-    from ..execution import Execution
     from ..worker import Worker
 
 
@@ -44,6 +44,10 @@ LEASE_RENEWAL_FACTOR = 4
 # Minimum TTL in seconds for Redis keys to avoid immediate expiration when
 # redelivery_timeout is very small (e.g., in tests with 200ms timeouts).
 MINIMUM_TTL_SECONDS = 1
+
+# The replies of the acquire-or-park script other than 1, which acquired.
+SUPERSEDED = 0
+PARKED = 2
 
 # How long the cancel subscriber waits after a Redis error before it subscribes
 # again, the same as the worker's cancellation listener.
@@ -60,6 +64,9 @@ async def _acquire_or_park(
     runs_key: Key[str],
     waiter_index: Key[str],
     parked_total: Key[str],
+    queue_key: Key[str],
+    safeguard_parked_key: Key[str],
+    safeguard_runs_key: Key[str],
     max_concurrent: Arg[int],
     task_key: Arg[str],
     current_time: Arg[float],
@@ -71,7 +78,11 @@ async def _acquire_or_park(
     state_channel: Arg[str],
     state_payload: Arg[str],
     token: Arg[str],
-    message: Args[dict[bytes, bytes]],
+    safeguard_when: Arg[float],
+    safeguard_state_channel: Arg[str],
+    safeguard_state_payload: Arg[str],
+    safeguard_length: Arg[int],
+    fields: Args[list[bytes]],
 ) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 
@@ -319,11 +330,37 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
             int(redelivery_timeout.total_seconds() * LEASE_RENEWAL_FACTOR),
         )
 
+        # The safeguard task that the script schedules if it parks this task,
+        # as an add of it would: the same message, record, and state event.
+        safeguard = Execution(
+            docket,
+            _safeguard_wake,
+            (),
+            {"waiter_stream": waiters_stream, "max_concurrent": self.max_concurrent},
+            f"__safeguard__:{execution.key}",
+            datetime.now(timezone.utc) + redelivery_timeout,
+            attempt=1,
+        )
+        safeguard_message = safeguard.as_message()
+        propagate.inject(safeguard_message, setter=message_setter)
+        safeguard_state_payload = json.dumps(
+            {
+                "type": "state",
+                "key": safeguard.key,
+                "state": ExecutionState.SCHEDULED.value,
+                "when": safeguard.when.isoformat(),
+            }
+        )
+        safeguard_fields = [item for pair in safeguard_message.items() for item in pair]
+
         # One atomic script: either acquire a slot, or XACK+XDEL the main
-        # stream message and re-XADD the payload into the waiter stream.
-        # Folding acquire-and-park together closes a race where a slot holder
-        # releases in the gap between an acquire failure and a Python-side
-        # park, leaving the blocked task with nothing to wake it.
+        # stream message, re-XADD the payload into the waiter stream, and
+        # schedule the safeguard.  Folding acquire-and-park together closes a
+        # race where a slot holder releases in the gap between an acquire
+        # failure and a Python-side park, leaving the blocked task with
+        # nothing to wake it, and scheduling the safeguard in the same step
+        # means a replace or a wake can never come between the park and its
+        # safeguard.
         # Made once for this admission, so a client that sends the script
         # again sends the same token; see lua/acquire_or_park.lua.
         token = uuid.uuid4().hex
@@ -339,6 +376,9 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                 runs_key=execution._redis_key,
                 waiter_index=docket.waiter_index_key,
                 parked_total=docket.parked_total_key,
+                queue_key=docket.queue_key,
+                safeguard_parked_key=docket.parked_task_key(safeguard.key),
+                safeguard_runs_key=safeguard._redis_key,
                 max_concurrent=self.max_concurrent,
                 task_key=execution.key,
                 current_time=current_time,
@@ -350,45 +390,27 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                 state_channel=f"{docket.prefix}:state:{execution.key}",
                 state_payload=park_state_payload,
                 token=token,
-                message=message,
+                safeguard_when=safeguard.when.timestamp(),
+                safeguard_state_channel=f"{docket.prefix}:state:{safeguard.key}",
+                safeguard_state_payload=safeguard_state_payload,
+                safeguard_length=len(safeguard_fields),
+                fields=[
+                    *safeguard_fields,
+                    *(item for pair in message.items() for item in pair),
+                ],
             )
 
-        # A 0 means the script either parked the task on the waiter stream
-        # or found that a newer delivery superseded this one.  Both leave
-        # nothing for this delivery to do.
-        if not bool(result):  # pragma: no branch
+        if result == PARKED:
             logger.debug(
-                "⏳ Task %s parked on waiter stream %s, or superseded",
-                execution.key,
-                waiters_stream,
+                "⏳ Task %s parked on waiter stream %s", execution.key, waiters_stream
             )
-            # Schedule a safeguard task to backstop the normal release path.
-            # If a holder releases first, this becomes a no-op when it runs;
-            # otherwise it scavenges any stale slots and wakes the waiters.
-            safeguard_key = f"__safeguard__:{execution.key}"
-            await docket.add(
-                _safeguard_wake,
-                when=datetime.now(timezone.utc) + redelivery_timeout,
-                key=safeguard_key,
-            )(waiter_stream=waiters_stream, max_concurrent=self.max_concurrent)
-            # A wake-on-release may have forwarded the task between the park
-            # script returning and the docket.add above, when the wake had no
-            # safeguard to remove yet.  Then the record has left ``scheduled``,
-            # and the safeguard would stay in the future queue with nothing
-            # to wake, keeping ``run_until_finished`` from seeing an empty
-            # queue until it ran, so it is cancelled.
-            #
-            # A record in ``scheduled`` keeps the safeguard even without a
-            # waiter entry, as a replace that superseded this delivery leaves
-            # it.  The read and the cancel are separate round trips: the
-            # replacement can come due and park behind the same limit between
-            # them, and its own safeguard add is refused as a duplicate of
-            # this one.  A safeguard with nothing to wake does no harm when
-            # it runs.
-            async with docket.redis() as redis:
-                state = await redis.hget(execution._redis_key, "state")
-            if state != b"scheduled":
-                await docket.cancel(safeguard_key)
+            # Counted as an add of the safeguard always was.
+            safeguard.disposition = Disposition.SCHEDULED
+            docket._record_schedule_metrics(safeguard, replace=False)
+            raise ConcurrencyBlocked(execution, concurrency_key, self.max_concurrent)
+
+        if result == SUPERSEDED:
+            logger.debug("⏳ Task %s superseded by a newer delivery", execution.key)
             raise ConcurrencyBlocked(execution, concurrency_key, self.max_concurrent)
 
         # Acquired.  Start heartbeating the slot and register the release
@@ -600,9 +622,10 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
 async def _safeguard_wake(waiter_stream: str, max_concurrent: int) -> None:
     """Recover a waiter stream that the normal release path may not reach.
 
-    Scheduled by ``ConcurrencyLimit.__aenter__`` as a future-queue task
-    immediately after a successful park.  By the time it runs (one
-    ``redelivery_timeout`` later), one of three things is true:
+    The acquire-or-park script schedules it as a future-queue task in the
+    same step as each park, replacing any safeguard the key already has, so
+    it names the stream that the key's newest run waits on.  By the time it
+    runs (one ``redelivery_timeout`` later), one of three things is true:
 
     1. The normal release path has already drained the stream -- the
        script's ``XLEN == 0`` short-circuit returns immediately.

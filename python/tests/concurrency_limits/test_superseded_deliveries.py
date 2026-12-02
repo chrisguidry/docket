@@ -48,9 +48,8 @@ async def test_a_delivery_replaced_for_later_runs_once(
     docket: Docket, monkeypatch: pytest.MonkeyPatch
 ):
     """A replace that moves the key to a later time supersedes the claimed
-    delivery, which parks nothing.  It still schedules a safeguard, because
-    its record is ``scheduled``, and the safeguard finds nothing to wake when
-    it runs.  Only the replacement runs."""
+    delivery, which parks nothing and schedules no safeguard.  Only the
+    replacement runs."""
     ran: list[str] = []
 
     async def limited(text: str, limit: ConcurrencyLimit = ConcurrencyLimit(1)):
@@ -77,6 +76,46 @@ async def test_a_delivery_replaced_for_later_runs_once(
     assert (await docket.snapshot()).total_tasks == 0
 
 
+async def test_a_superseded_delivery_schedules_no_safeguard(
+    docket: Docket, monkeypatch: pytest.MonkeyPatch
+):
+    """A replace for later supersedes the claimed delivery before its
+    concurrency check, so the script parks nothing, and a safeguard would
+    have nothing to wake."""
+    replies: list[int] = []
+    safeguards_after: list[bool] = []
+
+    async def limited(text: str, limit: ConcurrencyLimit = ConcurrencyLimit(1)):
+        pass
+
+    async def replaced_first(redis: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(concurrency, "_acquire_or_park", acquire_or_park)
+        later = datetime.now(timezone.utc) + timedelta(milliseconds=200)
+        await docket.replace(limited, later, "k")("new")
+        reply = await acquire_or_park(redis, **kwargs)
+        replies.append(reply)
+        safeguards_after.append(
+            await redis.exists(docket.runs_key("__safeguard__:k"))
+            + await redis.exists(docket.parked_task_key("__safeguard__:k"))
+            + (await redis.zscore(docket.queue_key, "__safeguard__:k") is not None)
+            > 0
+        )
+        return reply
+
+    monkeypatch.setattr(concurrency, "_acquire_or_park", replaced_first)
+    await docket.add(limited, key="k")("old")
+
+    async with Worker(
+        docket,
+        minimum_check_interval=timedelta(milliseconds=5),
+        scheduling_resolution=timedelta(milliseconds=5),
+    ) as worker:
+        await asyncio.wait_for(worker.run_until_finished(), timeout=10)
+
+    assert replies == [0]
+    assert safeguards_after == [False]
+
+
 async def test_a_delivery_without_a_generation_is_admitted(docket: Docket):
     """A message from before generations were tracked carries generation 0,
     and is admitted whatever generation the task's record holds."""
@@ -91,6 +130,9 @@ async def test_a_delivery_without_a_generation_is_admitted(docket: Docket):
             runs_key=runs_key,
             waiter_index=docket.waiter_index_key,
             parked_total=docket.parked_total_key,
+            queue_key=docket.queue_key,
+            safeguard_parked_key=docket.parked_task_key("__safeguard__:k"),
+            safeguard_runs_key=docket.runs_key("__safeguard__:k"),
             max_concurrent=1,
             task_key="k",
             current_time=time.time(),
@@ -102,7 +144,11 @@ async def test_a_delivery_without_a_generation_is_admitted(docket: Docket):
             state_channel=f"{docket.prefix}:state:k",
             state_payload="{}",
             token="t",
-            message={b"key": b"k", b"generation": b"0"},
+            safeguard_when=0.0,
+            safeguard_state_channel=f"{docket.prefix}:state:__safeguard__:k",
+            safeguard_state_payload="{}",
+            safeguard_length=0,
+            fields=[b"key", b"k", b"generation", b"0"],
         )
         await redis.delete(runs_key, f"{docket.prefix}:concurrency:limited")
 

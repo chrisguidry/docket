@@ -2,15 +2,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use redis::AsyncCommands;
-use rstest::rstest;
 
-use super::{PARKED_DEPTH_BATCH, acquire_or_park, cancel_unless_parked, hold, parked_depth};
+use super::{PARKED_DEPTH_BATCH, acquire_or_park, hold, parked_depth};
 use crate::behaviors::tests::{Attach, Logs, Noop, admit, blocked, context, memory, unreachable};
 use crate::behaviors::{Behavior, ConcurrencyLimit, Released};
 use crate::context::Context;
 use crate::docket::Docket;
 
-const ONE_AT_A_TIME: Attach = |hooks| ConcurrencyLimit::new(1).attach(hooks);
+pub(super) const ONE_AT_A_TIME: Attach = |hooks| ConcurrencyLimit::new(1).attach(hooks);
 
 async fn scheduled_keys(docket: &Docket) -> Vec<String> {
     let snapshot = docket.snapshot().await.unwrap();
@@ -60,14 +59,14 @@ async fn a_repeated_park_leaves_the_task_to_its_wake() {
     release(Released::Ran).await;
     let repeat = send(&docket, &call).await;
 
-    assert_eq!((first, repeat), (0, 0));
+    assert_eq!((first, repeat), (2, 0));
     assert_eq!(scheduled_keys(&docket).await, ["b"]);
 }
 
 /// The context of a delivery of the noop task under `key`, as the stream
 /// message `message_id`, whose message carries `generation`, the same as the
 /// task's record.
-async fn delivered(
+pub(super) async fn delivered(
     docket: &Docket,
     key: &str,
     message_id: &str,
@@ -105,15 +104,13 @@ async fn another_delivery_at_the_same_instant_parks() {
     let first = send(&docket, &one_at_a_time(&docket, &first)).await;
     let second = send(&docket, &one_at_a_time(&docket, &second)).await;
 
-    assert_eq!((first, second), (1, 0));
+    assert_eq!((first, second), (1, 2));
 }
 
 /// A replace that moved the key to a later time superseded the claimed
-/// delivery, which parked nothing.  The record is `scheduled`, so the
-/// delivery's safeguard waits in the queue beside the replacement, and finds
-/// nothing to wake when it runs.
+/// delivery, which parks nothing and schedules no safeguard.
 #[tokio::test]
-async fn a_delivery_replaced_for_later_keeps_its_safeguard() {
+async fn a_delivery_replaced_for_later_schedules_no_safeguard() {
     let docket = memory().await;
     let original = delivered(&docket, "k", "0-1", 1, false).await;
     let later = std::time::SystemTime::now() + Duration::from_mins(1);
@@ -122,7 +119,7 @@ async fn a_delivery_replaced_for_later_keeps_its_safeguard() {
     let superseded = blocked(admit(ONE_AT_A_TIME, original).await);
 
     assert!(superseded.handled);
-    assert_eq!(scheduled_keys(&docket).await, ["k", "__safeguard__:k"]);
+    assert_eq!(scheduled_keys(&docket).await, ["k"]);
 }
 
 /// The first send took the slot, and a replace put a newer delivery in
@@ -151,7 +148,7 @@ async fn a_repeat_of_an_acquire_that_a_replace_superseded_runs_once() {
     );
     held.release.unwrap()(Released::Ran).await;
 
-    assert_eq!((first, replacement, repeat), (1, 0, 1));
+    assert_eq!((first, replacement, repeat), (1, 2, 1));
     let mut redis = docket.redis().await.unwrap();
     assert_eq!(redis.zcard::<_, u64>(&slots).await.unwrap(), 0);
     assert_eq!(redis.xlen::<_, u64>(&waiters).await.unwrap(), 0);
@@ -244,7 +241,7 @@ async fn scavenge(docket: &Docket) -> i64 {
 
 /// The context of the delivery that a wake gave the parked task `key`, whose
 /// message carries the generation that the wake raised.
-async fn woken(docket: &Docket, key: &str) -> crate::context::Context {
+pub(super) async fn woken(docket: &Docket, key: &str) -> crate::context::Context {
     let mut redis = docket.redis().await.unwrap();
     let mut builder =
         crate::testing::ContextBuilder::named(docket, "noop", serde_json::json!({})).key(key);
@@ -436,28 +433,4 @@ async fn a_slot_without_redis_warns_on_renewal_and_release() {
     release(Released::Ran).await;
 
     assert!(logs.contains("releasing a concurrency slot failed"));
-}
-
-#[rstest]
-#[case::still_scheduled(Some("scheduled"), vec!["__safeguard__:a".to_owned()])]
-#[case::already_woken(Some("queued"), vec![])]
-#[case::already_gone(None, vec![])]
-#[tokio::test]
-async fn a_safeguard_stays_while_its_task_is_scheduled(
-    #[case] state: Option<&str>,
-    #[case] expected: Vec<String>,
-) {
-    let docket = memory().await;
-    docket
-        .add(Noop)
-        .key("__safeguard__:a")
-        .after(Duration::from_secs(60))
-        .await
-        .unwrap();
-
-    cancel_unless_parked(&docket, "__safeguard__:a", state)
-        .await
-        .unwrap();
-
-    assert_eq!(scheduled_keys(&docket).await, expected);
 }

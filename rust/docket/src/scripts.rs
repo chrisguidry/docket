@@ -212,9 +212,20 @@ macro_rules! scripts {
 }
 
 scripts! {
-    /// Takes a concurrency slot, or parks the task as a waiter.
+    /// Takes a concurrency slot, or parks the task as a waiter and schedules
+    /// its safeguard.
     AcquireOrPark = "acquire_or_park" {
-        keys: [slots_key, waiters_stream, stream_key, runs_key, waiter_index, parked_total],
+        keys: [
+            slots_key,
+            waiters_stream,
+            stream_key,
+            runs_key,
+            waiter_index,
+            parked_total,
+            queue_key,
+            safeguard_parked_key,
+            safeguard_runs_key,
+        ],
         args: [
             max_concurrent: Integer,
             task_key: Text,
@@ -227,8 +238,12 @@ scripts! {
             state_channel: Text,
             state_payload: Text,
             token: Text,
+            safeguard_when: Number,
+            safeguard_state_channel: Text,
+            safeguard_state_payload: Text,
+            safeguard_length: Integer,
         ],
-        rest: message,
+        rest: fields,
     }
 
     /// Removes a cancelled task's waiter entry and progress.

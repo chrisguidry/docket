@@ -6,10 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use docket::{ConcurrencyLimit, Docket, Execution, Retry, State};
-use rstest::rstest;
 
 use crate::logs::Logs;
-use crate::support::proxy::Proxy;
 use crate::support::{Noop, docket_through, proxy, within, worker};
 
 /// Registers a task that runs for `duration` under a limit of one at a time.
@@ -91,28 +89,4 @@ async fn a_refused_renewal_still_completes_the_task() {
 
     assert_eq!(state(&execution).await, State::Completed);
     assert!(logs.contains("Concurrency lease renewal failed for"));
-}
-
-/// Runs two tasks under a limit of one, so that one of them parks, with
-/// `fault` set on the proxy just before the worker starts.
-#[rstest]
-#[case::safeguard_refused(|proxy: &Proxy| proxy.fail_script(include_str!("../../lua/schedule.lua"), 1))]
-#[case::parked_state_refused(|proxy: &Proxy| proxy.fail("HGET", 1))]
-#[tokio::test]
-async fn a_parked_task_runs_when_its_safeguard_fails(#[case] fault: fn(&Proxy)) {
-    let Some(proxy) = proxy().await else { return };
-    let (logs, _guard) = Logs::capture();
-    let docket = docket_through(&proxy).await;
-    limited(&docket, Duration::from_millis(200));
-    let first = docket.add(Noop).await.unwrap();
-    let second = docket.add(Noop).await.unwrap();
-    fault(&proxy);
-
-    within(10, worker(&docket).concurrency(2).run_until_finished())
-        .await
-        .unwrap();
-
-    assert_eq!(state(&first).await, State::Completed);
-    assert_eq!(state(&second).await, State::Completed);
-    assert!(logs.contains("scheduling a concurrency safeguard failed"));
 }
