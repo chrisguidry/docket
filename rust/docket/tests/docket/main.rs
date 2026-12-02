@@ -5,6 +5,7 @@
 
 mod support;
 
+mod add_of_a_held_key;
 mod admission;
 mod argument_defaults;
 mod automatic;

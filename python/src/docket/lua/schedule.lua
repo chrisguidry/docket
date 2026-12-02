@@ -140,12 +140,19 @@ if replace then
 
     -- Note: runs_key is updated below, not deleted
 else
-    -- Check if task already exists (check new location first, then legacy)
+    -- An add of a key that holds a run changes nothing.  This script writes
+    -- 'known' for each run it queues or schedules, and a claim removes it.  A
+    -- claimed run is running, or it waits behind a concurrency limit: parked
+    -- in state 'scheduled' with a waiter entry, or woken by a release into
+    -- state 'queued' with a stream message.  A worker that parks a run writes
+    -- 'known' back, but a worker on an earlier version does not, so those
+    -- states are checked too.  The legacy location is checked last.
     local known_exists = redis.call('HEXISTS', runs_key, 'known') == 1
     if not known_exists then
-        -- Check if task is currently running (known field deleted at claim time)
         local state = redis.call('HGET', runs_key, 'state')
-        if state == 'running' then
+        if state == 'running'
+            or (state == 'scheduled' and redis.call('HEXISTS', runs_key, 'waiter_entry_id') == 1)
+            or (state == 'queued' and redis.call('HEXISTS', runs_key, 'stream_id') == 1) then
             return 'EXISTS'
         end
         -- TODO: Remove in next breaking release (v0.14.0) - check legacy location

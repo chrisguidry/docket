@@ -304,10 +304,17 @@ class Execution:
         # newer generation was cancelled.
         self._refused_as_cancelled: bool = False
 
-        # Why the arguments in the stream message could not be unpickled, or
-        # None when they were.  ``from_message`` sets it, and the worker fails
-        # the run instead of running it.
-        self.arguments_error: str | None = None
+        # The error that unpickling the stream message's arguments raised, or
+        # None when they were unpickled.  ``from_message`` sets it, and the
+        # worker raises it in place of calling the task, so the run fails the
+        # way a task that raised fails.
+        self.arguments_error: Exception | None = None
+
+        # The args and kwargs bytes of a stream message whose arguments could
+        # not be unpickled.  ``as_message`` writes them in place of the empty
+        # arguments this execution holds, so a retry, or a Perpetual's next
+        # run, carries the same arguments as the message.
+        self._message_arguments: tuple[bytes, bytes] | None = None
 
         # Lifecycle state (mutable)
         self.state: ExecutionState = ExecutionState.SCHEDULED
@@ -388,8 +395,12 @@ class Execution:
             b"key": self.key.encode(),
             b"when": self.when.isoformat().encode(),
             b"function": self.function_name.encode(),
-            b"args": cloudpickle.dumps(self.args),
-            b"kwargs": cloudpickle.dumps(self.kwargs),
+            b"args": cloudpickle.dumps(self.args)
+            if self._message_arguments is None
+            else self._message_arguments[0],
+            b"kwargs": cloudpickle.dumps(self.kwargs)
+            if self._message_arguments is None
+            else self._message_arguments[1],
             b"attempt": str(self.attempt).encode(),
             b"generation": str(self.generation).encode(),
         }
@@ -411,8 +422,9 @@ class Execution:
         fills in the same attributes from its own reply a moment later.
 
         Arguments that cannot be unpickled do not raise here.  The execution
-        has no arguments, and ``arguments_error`` describes the failure, so
-        that a worker can claim the run and mark it failed.  A function name
+        has no arguments, ``arguments_error`` holds the error, and the
+        message's bytes are kept for the messages this execution writes.  A
+        worker raises the error in place of calling the task.  A function name
         that is not UTF-8 is decoded with replacement characters, and so names
         no registered task.
         """
@@ -424,16 +436,13 @@ class Execution:
                 )
             function = fallback_task
 
-        arguments_error: str | None = None
+        arguments_error: Exception | None = None
         try:
             args = cloudpickle.loads(message[b"args"])
             kwargs = cloudpickle.loads(message[b"kwargs"])
         except Exception as error:
-            # Bytes from another producer, or a class from a module this
-            # process cannot import, fail to unpickle the same way on every
-            # delivery.
             args, kwargs = (), {}
-            arguments_error = f"{type(error).__name__}: {error}"
+            arguments_error = error
 
         instance = cls(
             docket=docket,
@@ -450,6 +459,8 @@ class Execution:
             message_id=message_id,
         )
         instance.arguments_error = arguments_error
+        if arguments_error is not None:
+            instance._message_arguments = (message[b"args"], message[b"kwargs"])
         if sync:
             await instance.sync()
         return instance

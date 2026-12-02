@@ -2,7 +2,8 @@
 
 A message for a task the worker does not know runs the fallback task, and a
 message the worker cannot read ends without running, so that it never stops
-the worker that receives it.
+the worker that receives it.  A message whose arguments name a module or class
+this worker cannot import stays pending for a worker that can.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ from ._redis import RedisClient
 from .dependencies import CurrentExecution, TaskLogger
 from .docket import Docket, Execution, RedisMessage, RedisMessageID
 from .execution import TaskFunction
-from .instrumentation import TASKS_FAILED
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -44,15 +44,23 @@ async def read_delivery(
     fallback_task: TaskFunction,
     log_context: Mapping[str, Any],
 ) -> Execution | None:
-    """The execution a delivered message carries, or None for a message whose
-    key, schedule, attempt, or generation cannot be read.
+    """The execution a delivered message carries, or None for a message this
+    worker does not run.
 
-    No run can be claimed or marked failed for such a message, so it is
-    acknowledged and deleted: its redelivery would reach every other worker.
+    A message whose key, schedule, attempt, or generation cannot be read has
+    no run to claim or mark failed, so it is acknowledged and deleted: its
+    redelivery would reach every other worker.
+
+    A message whose arguments name a module or class this worker cannot
+    import is left pending without a claim.  Another worker, or this one
+    after a deploy, may import it, and the redelivery sweep hands the message
+    out again once its redelivery timeout passes.  Arguments that fail to
+    unpickle for any other reason fail the same way everywhere, so the worker
+    runs that execution, and its run fails.
     """
     try:
         # No sync: the worker's claim reads the same hashes back.
-        return await Execution.from_message(
+        execution = await Execution.from_message(
             docket,
             message,
             redelivered=redelivered,
@@ -66,26 +74,23 @@ async def read_delivery(
             message_id,
             extra=log_context,
         )
+    else:
+        # Unpickling raises ModuleNotFoundError for a missing module, and
+        # AttributeError for a class missing from its module.
+        error = execution.arguments_error
+        if not isinstance(error, (ImportError, AttributeError)):
+            return execution
+        logger.warning(
+            "Leaving %s for another worker, because this worker cannot import "
+            "its arguments: %s: %s",
+            execution.call_repr(),
+            type(error).__name__,
+            error,
+            extra={**log_context, **execution.specific_labels()},
+        )
+        return None
     async with redis.pipeline() as pipeline:
         pipeline.xack(docket.stream_key, docket.worker_group_name, message_id)
         pipeline.xdel(docket.stream_key, message_id)
         await pipeline.execute()
     return None
-
-
-async def fail_unreadable_arguments(
-    execution: Execution,
-    error: str,
-    call: str,
-    labels: Mapping[str, str],
-    log_context: Mapping[str, Any],
-) -> None:
-    """Fail a claimed run whose arguments could not be unpickled, for the
-    reason in ``error``.
-
-    Every delivery reads the same bytes, so the run fails without running,
-    and no retry or failure handler sees it.
-    """
-    TASKS_FAILED.add(1, labels)
-    logger.error("↩ %s: %s", call, error, extra=log_context)
-    await execution.mark_as_failed(error)

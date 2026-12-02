@@ -167,8 +167,13 @@ record_parked()
 
 -- Record the waiter's location so the dependency's cancel subscriber can
 -- find and XDEL the waiter entry when the task transitions to 'cancelled'.
+-- The claim before admission removed 'known', and writing it back makes a
+-- docket.add() of this key change nothing, as it does for any queued or
+-- scheduled run, including from a producer whose schedule.lua checks only
+-- 'known' and 'running'.  The claim after the wake removes it again.
 redis.call('HSET', runs_key,
     'state', 'scheduled',
+    'known', redis.call('HGET', runs_key, 'when') or tostring(current_time),
     'waiter_stream', waiters_stream,
     'waiter_entry_id', waiter_entry_id,
     'function', function_name,

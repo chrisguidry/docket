@@ -26,11 +26,7 @@ import cloudpickle
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode, Tracer
 
-from ._deliveries import (
-    default_fallback_task,
-    fail_unreadable_arguments,
-    read_delivery,
-)
+from ._deliveries import default_fallback_task, read_delivery
 from ._cancellation import CANCEL_MSG_CLEANUP, _wait_for_event, cancel_task, cancelling
 from ._lua import Arg, Key, redis_script
 from ._redelivery import RedeliverySweep, renew_leases
@@ -1076,12 +1072,6 @@ class Worker:
             TASKS_SUPERSEDED.add(1, counter_labels | {"docket.where": "worker"})
             return
 
-        if (error := execution.arguments_error) is not None:
-            await fail_unreadable_arguments(
-                execution, error, call, counter_labels, log_context
-            )
-            return
-
         if execution.key in self._execution_counts:
             self._execution_counts[execution.key] += 1
 
@@ -1127,6 +1117,13 @@ class Worker:
                     for failure in dependency_failures.values():
                         if isinstance(failure.error, AdmissionBlocked):
                             raise failure.error
+
+                    # Arguments that could not be unpickled fail the run as
+                    # the task would by raising, so its Retry and Perpetual
+                    # act on the failure.  This comes before the dependency
+                    # failures, which the missing arguments can cause.
+                    if execution.arguments_error is not None:
+                        raise execution.arguments_error
 
                     if dependency_failures:
                         raise ExceptionGroup(
