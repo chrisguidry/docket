@@ -178,6 +178,7 @@ async def test_chain_survives_replace_failure_inside_on_complete(docket: Docket)
         expected_generation: int = 0,
         *,
         propagate_trace: bool = True,
+        message_arguments: tuple[bytes, bytes] | None = None,
     ) -> Callable[..., Awaitable[Execution]]:
         attempts["count"] += 1
         if attempts["count"] <= 2:
@@ -189,6 +190,7 @@ async def test_chain_survives_replace_failure_inside_on_complete(docket: Docket)
             key,
             expected_generation,
             propagate_trace=propagate_trace,
+            message_arguments=message_arguments,
         )
 
     async with Worker(

@@ -6,12 +6,14 @@ worker: the redelivery would stop every worker that receives it after.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import pickle
 from datetime import timedelta
 
 import pytest
 
-from docket import Docket, Retry, Worker
+from docket import Docket, Perpetual, Retry, Worker
 from docket.execution import Execution, ExecutionState
 
 
@@ -80,24 +82,51 @@ async def test_a_task_whose_arguments_cannot_be_unpickled_is_logged(
     assert "UnpicklingError: invalid load key, '['." in caplog.text
 
 
+def unpickling_failures(caplog: pytest.LogCaptureFixture) -> int:
+    """How many logged failures carry an unpickling error."""
+    return sum(
+        1
+        for record in caplog.records
+        if record.exc_info and isinstance(record.exc_info[1], pickle.UnpicklingError)
+    )
+
+
 async def retried(name: str, retry: Retry = Retry(attempts=3)) -> None:
     pass  # pragma: no cover
 
 
-async def test_a_task_whose_arguments_cannot_be_unpickled_is_not_retried(
-    docket: Docket,
+async def test_a_task_whose_arguments_cannot_be_unpickled_is_retried(
+    docket: Docket, caplog: pytest.LogCaptureFixture
 ):
     docket.register(retried)
     execution = await docket.add(retried, key="retried")("you")
     await replace_in_stream(docket, b"args", b'["a"]')
 
-    await run_worker(docket)
+    with caplog.at_level(logging.ERROR):
+        await run_worker(docket)
 
     await execution.sync()
     assert execution.state == ExecutionState.FAILED
-    async with docket.redis() as redis:
-        assert await redis.zcard(docket.queue_key) == 0
-    assert await stream_length(docket) == 0
+    assert unpickling_failures(caplog) == 3
+
+
+async def perpetual(
+    name: str, perpetual: Perpetual = Perpetual(every=timedelta(milliseconds=10))
+) -> None:
+    pass  # pragma: no cover
+
+
+async def test_a_perpetual_task_whose_arguments_cannot_be_unpickled_runs_again(
+    docket: Docket, worker: Worker, caplog: pytest.LogCaptureFixture
+):
+    docket.register(perpetual)
+    await docket.add(perpetual, key="perpetual")("you")
+    await replace_in_stream(docket, b"args", b'["a"]')
+
+    with caplog.at_level(logging.ERROR):
+        await asyncio.wait_for(worker.run_at_most({"perpetual": 3}), timeout=10)
+
+    assert unpickling_failures(caplog) == 3
 
 
 async def test_a_trace_context_that_is_not_text_is_ignored(

@@ -30,8 +30,10 @@ logger = logging.getLogger("docket.dependencies")
 async def perpetual_is_live(docket: Docket, redis: RedisClient, key: str) -> bool:
     """Whether an automatic perpetual already has a live schedule entry.
 
-    Mirrors the dedup in the scheduling script: a task is live when it's parked
-    or queued (``known`` is set) or currently running.
+    A task is live when ``known`` is set, as it is while the task is queued,
+    scheduled, or parked behind a concurrency limit, or while it is running.
+    The add that follows a key this reports as not live is still refused by
+    the scheduling script when the key holds a run.
     """
     runs_key = docket.runs_key(key)
     if (await redis.hget(runs_key, "known")) is not None:
@@ -150,13 +152,16 @@ class Perpetual(CompletionHandler["Perpetual"]):
         # schedules the next run.  This runs inside this run's span, so the
         # next run's message leaves out the trace context: otherwise every run
         # would link to (or, with parent_task_spans, nest under) the one
-        # before it, and a perpetual task would grow one trace forever.
+        # before it, and a perpetual task would grow one trace forever.  A
+        # run whose arguments could not be unpickled never ran, so the next
+        # run carries the same pickled arguments.
         successor = await docket._replace(
             execution.function,
             when,
             execution.key,
             execution.generation,
             propagate_trace=False,
+            message_arguments=execution._message_arguments,
         )(
             *self.args,
             **self.kwargs,

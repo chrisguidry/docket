@@ -465,6 +465,7 @@ class Docket(DocketSnapshotMixin):
         expected_generation: int = 0,
         *,
         propagate_trace: bool = True,
+        message_arguments: tuple[bytes, bytes] | None = None,
     ) -> Callable[..., Awaitable[Execution]]:
         """Replace a task, optionally only while the caller still holds the key.
 
@@ -475,6 +476,8 @@ class Docket(DocketSnapshotMixin):
         attempt that just finished, so its reschedule and its supersession
         check are one round-trip.  ``Docket.replace`` passes 0, which skips the
         check entirely.  ``propagate_trace`` is as ``Execution.schedule``'s.
+        ``message_arguments`` are the pickled args and kwargs to send in place
+        of the call's, for a run whose own arguments could not be unpickled.
         """
         function_name: str | None = None
         if isinstance(function, str):
@@ -494,6 +497,7 @@ class Docket(DocketSnapshotMixin):
                 attempt=1,
                 function_name=function_name,
             )
+            execution._message_arguments = message_arguments
 
             with tracer.start_as_current_span(
                 "docket.replace",

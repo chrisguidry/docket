@@ -32,8 +32,11 @@ run that parked.
 
 A task that waits behind a concurrency limit has an entry on the limit's
 waiter stream, and its record names that entry in `waiter_stream` and
-`waiter_entry_id`.  `schedule.lua` removes that entry, with the run's
-safeguard and its progress hash, when it puts a new run of the key in place.
+`waiter_entry_id`.  `acquire_or_park.lua` writes `known` back to the record
+when it parks the task, and `schedule.lua` refuses an add of a key whose run is
+parked or woken, as it refuses an add of any key that holds a run.  A replace
+puts a new run in place, and `schedule.lua` then removes the old run's entry,
+with its safeguard and its progress hash.
 `cancel_cleanup.lua` removes the entry of a cancelled run only while the
 record is in state `cancelled` and names the entry its caller read, and
 replies 0 when it does not, so a cancel that reaches a worker after a replace
