@@ -14,7 +14,7 @@ from typing import Any
 
 from ._redis import RedisClient
 from .dependencies import CurrentExecution, TaskLogger
-from ._unpickling import UnimportableArguments
+from ._unpickling import MissingGlobal
 from .docket import Docket, Execution, RedisMessage, RedisMessageID
 from .execution import TaskFunction
 
@@ -53,12 +53,15 @@ async def read_delivery(
     redelivery would reach every other worker.
 
     A message whose arguments need a module or class this worker cannot
-    import is left pending without a claim.  Another worker, or this one
-    after a deploy, may import it, and the redelivery sweep hands the message
-    out again once its redelivery timeout passes.  Arguments that fail to
-    unpickle for any other reason, including an ImportError or AttributeError
-    that an argument's own unpickling code raises, fail the same way
-    everywhere, so the worker runs that execution, and its run fails.
+    import is left pending without a claim: unpickling them raised an
+    ImportError anywhere, as a lazy import in ``__setstate__`` can, or an
+    AttributeError while it looked up a module's class or function.  Another
+    worker, or this one after a deploy, may import it, and the redelivery
+    sweep hands the message out again once its redelivery timeout passes.
+    Arguments that fail to unpickle for any other reason, including an
+    AttributeError that an argument's own unpickling code raises, fail the
+    same way everywhere, so the worker runs that execution, and its run
+    fails.
     """
     try:
         # No sync: the worker's claim reads the same hashes back.
@@ -78,14 +81,16 @@ async def read_delivery(
         )
     else:
         error = execution.arguments_error
-        if not isinstance(error, UnimportableArguments):
+        if isinstance(error, MissingGlobal):
+            error = error.__cause__
+        elif not isinstance(error, ImportError):
             return execution
         logger.warning(
             "Leaving %s for another worker, because this worker cannot import "
             "its arguments: %s: %s",
             execution.call_repr(),
-            type(error.__cause__).__name__,
-            error.__cause__,
+            type(error).__name__,
+            error,
             extra={**log_context, **execution.specific_labels()},
         )
         return None

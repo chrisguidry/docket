@@ -1,9 +1,6 @@
-"""A task whose arguments name classes this worker imports, but raise while
-they unpickle, fails the same way on every worker, so its run fails.
-
-An ImportError or AttributeError raised this way, as by a ``__setstate__``,
-names no module or class the worker is missing, so the message is not left
-pending for another worker.
+"""A task whose arguments raise AttributeError while they unpickle, other than
+in the lookup of a module's class or function, fails the same way on every
+worker, so its run fails, and ``Retry`` handles it.
 """
 
 from __future__ import annotations
@@ -20,25 +17,20 @@ from docket.execution import ExecutionState
 
 
 class Fragile:
-    """An argument whose ``__setstate__`` raises the error it was made with."""
+    """An argument whose ``__setstate__`` reads its state the wrong way."""
 
-    def __init__(self, error: type[Exception]) -> None:
-        self.error = error
+    def __init__(self, n: int) -> None:
+        self.n = n
 
     def __getstate__(self) -> dict[str, Any]:
-        return {"error": self.error}
+        return {"n": self.n}
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        raise state["error"]("raised while unpickling")
+    def __setstate__(self, state: Any) -> None:
+        self.n = state.n
 
 
 async def receive(fragile: Fragile, retry: Retry = Retry(attempts=3)) -> None:
     pass  # pragma: no cover
-
-
-@pytest.fixture(params=[AttributeError, ImportError, ModuleNotFoundError])
-def error(request: pytest.FixtureRequest) -> type[Exception]:
-    return request.param
 
 
 async def run_worker(docket: Docket) -> None:
@@ -57,26 +49,26 @@ async def pending_count(docket: Docket) -> int:
     return pending["pending"]
 
 
-def failures(caplog: pytest.LogCaptureFixture, error: type[Exception]) -> int:
+def failures(caplog: pytest.LogCaptureFixture) -> int:
     """How many logged failures carry the error from ``__setstate__``."""
     return sum(
         1
         for record in caplog.records
-        if record.exc_info and type(record.exc_info[1]) is error
+        if record.exc_info and type(record.exc_info[1]) is AttributeError
     )
 
 
 async def test_the_run_fails_after_its_retries(
-    docket: Docket, error: type[Exception], caplog: pytest.LogCaptureFixture
+    docket: Docket, caplog: pytest.LogCaptureFixture
 ):
     docket.register(receive)
-    execution = await docket.add(receive, key="fragile")(Fragile(error))
+    execution = await docket.add(receive, key="fragile")(Fragile(1))
 
     with caplog.at_level(logging.ERROR):
         await run_worker(docket)
 
     await execution.sync()
     assert execution.state == ExecutionState.FAILED
-    assert execution.error == f"{error.__name__}: raised while unpickling"
+    assert execution.error == "AttributeError: 'dict' object has no attribute 'n'"
     assert await pending_count(docket) == 0
-    assert failures(caplog, error) == 3
+    assert failures(caplog) == 3
