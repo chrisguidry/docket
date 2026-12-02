@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any, AsyncGenerator, Callable
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from redis.exceptions import ConnectionError
 
 from docket import Docket, Worker, testing
@@ -40,13 +41,10 @@ async def test_run_forever_cancels_promptly_with_future_tasks(
     await testing.assert_task_scheduled(docket, the_task, key=execution.key)
 
 
-async def test_run_until_finished_exits_promptly_with_future_tasks(
+async def test_run_until_finished_timeout_leaves_future_task_scheduled(
     docket: Docket, the_task: AsyncMock, now: Callable[[], datetime]
 ):
-    """run_until_finished() should exit promptly when only future tasks exist.
-
-    Issue #260: Perpetual tasks block worker shutdown.
-    """
+    """Timing out the worker should leave a future task available for its next run."""
     execution = await docket.add(the_task, now() + timedelta(seconds=15))()
 
     async with Worker(
@@ -54,8 +52,9 @@ async def test_run_until_finished_exits_promptly_with_future_tasks(
         minimum_check_interval=timedelta(milliseconds=5),
         scheduling_resolution=timedelta(milliseconds=5),
     ) as worker:
-        async with async_timeout(1.0):  # pragma: no branch
-            await worker.run_until_finished()
+        with pytest.raises(TimeoutError):
+            async with async_timeout(1.0):  # pragma: no branch
+                await worker.run_until_finished()
 
     the_task.assert_not_called()
     await testing.assert_task_scheduled(docket, the_task, key=execution.key)
@@ -399,7 +398,10 @@ async def test_cancellation_listener_handles_generic_exception(docket: Docket):
         assert error_count >= 2
 
 
-async def test_worker_drains_active_tasks_on_shutdown(docket: Docket):
+@pytest.mark.parametrize(
+    "forever", [True, False], ids=["run_forever", "run_until_finished"]
+)
+async def test_worker_drains_active_tasks_on_shutdown(docket: Docket, forever: bool):
     """Active tasks are gathered and processed in the finally block at shutdown.
 
     Uses an event handshake so the task is guaranteed to still be running
@@ -423,7 +425,8 @@ async def test_worker_drains_active_tasks_on_shutdown(docket: Docket):
         minimum_check_interval=timedelta(milliseconds=5),
         scheduling_resolution=timedelta(milliseconds=5),
     ) as worker:
-        worker_task = asyncio.create_task(worker.run_forever())
+        run = worker.run_forever if forever else worker.run_until_finished
+        worker_task = asyncio.create_task(run())
         await task_started.wait()
 
         worker_task.cancel()
@@ -435,8 +438,8 @@ async def test_worker_drains_active_tasks_on_shutdown(docket: Docket):
             task_can_finish.set()
 
         release = asyncio.create_task(release_task())
-        with suppress(asyncio.CancelledError):  # pragma: no branch
-            async with async_timeout(5.0):  # pragma: no branch
+        with pytest.raises(asyncio.CancelledError):
+            async with async_timeout(5.0):
                 await worker_task
         await release
 
