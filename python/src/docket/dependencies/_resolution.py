@@ -189,6 +189,42 @@ def _parameter_defaults(function: Any) -> dict[str, Any]:
     }
 
 
+def prepare_task_arguments(
+    execution: Execution, task_dependencies: dict[str, Any]
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Supply resolved positional-only dependencies without moving caller arguments."""
+    kwargs = {**execution.kwargs, **task_dependencies}
+    positional = [
+        parameter
+        for parameter in get_signature(execution.function).parameters.values()
+        if parameter.kind is inspect.Parameter.POSITIONAL_ONLY
+    ]
+    # Only values supplied by resolution can move into args, never an explicit
+    # keyword from the caller. Preserve the ordinary call path when none move.
+    injected = task_dependencies.keys() - execution.kwargs.keys()
+    last = max(
+        (
+            index
+            for index, parameter in enumerate(positional)
+            if parameter.name in injected
+        ),
+        default=-1,
+    )
+    if last < len(execution.args):
+        return execution.args, kwargs
+
+    # Validate missing ordinary required arguments and malformed caller input
+    # before filling any omitted defaults in the positional prefix.
+    execution.bind_arguments()
+    args = list(execution.args)
+    for parameter in positional[len(args) : last + 1]:
+        if parameter.name in injected:
+            args.append(kwargs.pop(parameter.name))
+        else:
+            args.append(parameter.default)
+    return tuple(args), kwargs
+
+
 @asynccontextmanager
 async def resolved_dependencies(
     worker: Worker, execution: Execution

@@ -455,7 +455,7 @@ async def notify(user_id: int, docket: Annotated[Docket, CurrentDocket()]) -> No
     ...
 ```
 
-This resolves exactly like `db: Connection = Depends(get_db_connection)`. The difference is that `db` stays a required parameter, so a type checker flags a direct call to `update_user(1)` that the default form would let through. Declare a parameter's value one way only: a parameter with both a dependency in its metadata and a dependency default raises `TypeError`.
+This resolves exactly like `db: Connection = Depends(get_db_connection)`. Both forms also support positional-only task parameters. The difference is that `db` stays a required parameter, so a type checker flags a direct call to `update_user(1)` that the default form would let through. Declare a parameter's value one way only: a parameter with both a dependency in its metadata and a dependency default raises `TypeError`.
 
 ### Error Handling
 
