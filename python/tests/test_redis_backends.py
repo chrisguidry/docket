@@ -14,6 +14,7 @@ from docket._redis_backends import (
     ENTRY_POINT_GROUP,
     connection_pool_factory,
 )
+from tests._rotating_provider import RotatingProvider
 
 calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -22,6 +23,19 @@ def recording_pool(url: str, **kwargs: Any) -> ConnectionPool:
     """A backend that records how docket called it.  Its pool never connects."""
     calls.append((url, kwargs))
     return ConnectionPool.from_url("redis://localhost:1/0")
+
+
+class FalseLookingFactory:
+    """A backend factory whose truth value is False."""
+
+    def __len__(self) -> int:
+        return 0
+
+    def __call__(self, url: str, **kwargs: Any) -> ConnectionPool:
+        return recording_pool(url, **kwargs)
+
+
+false_looking_pool = FalseLookingFactory()
 
 
 def installed(*entries: tuple[str, str]) -> Any:
@@ -43,7 +57,10 @@ def fake_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         _redis_backends,
         "entry_points",
-        installed(("fake", "tests.test_redis_backends:recording_pool")),
+        installed(
+            ("fake", "tests.test_redis_backends:recording_pool"),
+            ("falsy", "tests.test_redis_backends:false_looking_pool"),
+        ),
     )
 
 
@@ -101,6 +118,23 @@ async def test_a_credential_provider_reaches_the_backend():
     async with RedisConnection("fake://", credential_provider=provider):
         pass
     assert all(kwargs["credential_provider"] is provider for _, kwargs in calls)
+
+
+async def test_a_streaming_credential_provider_is_refused():
+    """Only docket's own pools re-authenticate a rotated connection before the
+    next task can take it."""
+    provider = RotatingProvider("user", "password")
+    with pytest.raises(ValueError, match="streaming credential provider"):
+        async with RedisConnection("fake://", credential_provider=provider):
+            pass  # pragma: no cover
+    assert calls == []
+
+
+async def test_a_factory_whose_truth_value_is_false_is_still_used():
+    assert not false_looking_pool
+    async with RedisConnection("falsy://"):
+        pass
+    assert [url for url, _ in calls] == ["falsy://", "falsy://"]
 
 
 async def test_an_unknown_scheme_fails_when_connecting():

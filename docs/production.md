@@ -226,6 +226,13 @@ Docket has one), and it returns a `redis.asyncio.ConnectionPool`. From that pool
 on, Docket uses the connection exactly as it uses a `redis://` one. A backend
 that can't use a credential provider should refuse one rather than ignore it.
 
+Docket refuses a streaming credential provider with a backend from another
+package, with a `ValueError` when it connects. When a streaming provider's token
+rotates, a connection that is in use gets its `AUTH` as it goes back to its
+pool, and only Docket's own pools send that `AUTH` before another task can take
+the connection. Give such a backend credentials it accepts, or a provider that
+doesn't stream.
+
 With the package installed, its scheme works anywhere a URL does:
 
 ```python
@@ -313,7 +320,7 @@ provider takes the refreshes away from docket.
 For Sentinel URLs the provider authenticates the data nodes, and the Sentinels
 keep the `sentinel_username`/`sentinel_password` from the URL. `memory://`
 ignores it, a [backend from another package](#backends-from-other-packages)
-receives it, and the `docket` CLI doesn't expose it, so run workers from Python
+receives it unless it streams, and the `docket` CLI doesn't expose it, so run workers from Python
 (see `Worker`) when you need it.
 
 ### ACL Configuration

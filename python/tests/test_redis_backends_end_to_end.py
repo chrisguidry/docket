@@ -9,6 +9,7 @@ import pytest
 from redis.asyncio import ConnectionPool
 
 from docket import Docket, Worker, _redis_backends
+from tests._container import PROVIDER_ENABLED, ACLCredentials
 from tests.conftest import skip_cluster, skip_memory
 
 pytestmark = [skip_memory, skip_cluster]
@@ -24,10 +25,20 @@ def forwarding_pool(url: str, **kwargs: Any) -> ConnectionPool:
 
 async def test_tasks_run_on_a_backend_from_an_entry_point(
     redis_url: str,
+    acl_credentials: ACLCredentials,
     make_docket_name: Callable[[], str],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setitem(globals(), "target_url", redis_url)
+    # The provider legs' redis_url has no credentials, and docket gives no
+    # streaming provider to a backend from another package, so this backend
+    # takes the credentials in its URL.
+    userinfo = (
+        f"{acl_credentials.username}:{acl_credentials.password}@"
+        if PROVIDER_ENABLED
+        else ""
+    )
+    target = redis_url.replace("://", f"://{userinfo}", 1)
+    monkeypatch.setitem(globals(), "target_url", target)
     found = EntryPoints(
         [
             EntryPoint(

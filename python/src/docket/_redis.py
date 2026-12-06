@@ -956,8 +956,10 @@ class RedisConnection:
             )
         from ._redis_backends import connection_pool_factory
 
-        scheme = self._parsed.scheme
-        from_url = connection_pool_factory(scheme) or ReauthenticatingPool.from_url
+        factory = connection_pool_factory(
+            self._parsed.scheme, self._credential_provider
+        )
+        from_url = ReauthenticatingPool.from_url if factory is None else factory
         return from_url(
             self.url,
             decode_responses=decode_responses,
