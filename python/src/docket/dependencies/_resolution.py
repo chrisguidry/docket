@@ -199,9 +199,9 @@ def prepare_task_arguments(
         for parameter in get_signature(execution.function).parameters.values()
         if parameter.kind is inspect.Parameter.POSITIONAL_ONLY
     ]
-    # Only values supplied by resolution can move into args, never an explicit
-    # keyword from the caller. Preserve the ordinary call path when none move.
-    injected = task_dependencies.keys() - execution.kwargs.keys()
+    # Only resolved values can fill positional slots. Same-named caller
+    # keywords belong to **kwargs and must survive the positional injection.
+    injected = task_dependencies.keys()
     last = max(
         (
             index
@@ -219,7 +219,11 @@ def prepare_task_arguments(
     args = list(execution.args)
     for parameter in positional[len(args) : last + 1]:
         if parameter.name in injected:
-            args.append(kwargs.pop(parameter.name))
+            args.append(task_dependencies[parameter.name])
+            if parameter.name in execution.kwargs:
+                kwargs[parameter.name] = execution.kwargs[parameter.name]
+            else:
+                kwargs.pop(parameter.name)
         else:
             args.append(parameter.default)
     return tuple(args), kwargs
@@ -252,8 +256,13 @@ async def resolved_dependencies(
                             arguments[slot] = FailedDependency(name, error)
 
                     parameters = get_dependency_parameters(execution.function)
+                    signature = get_signature(execution.function)
                     for parameter, dependency in parameters.items():
-                        if parameter in execution.kwargs:
+                        if (
+                            parameter in execution.kwargs
+                            and signature.parameters[parameter].kind
+                            is not inspect.Parameter.POSITIONAL_ONLY
+                        ):
                             arguments[parameter] = execution.kwargs[parameter]
                             continue
 

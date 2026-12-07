@@ -95,3 +95,89 @@ async def test_positional_only_explicit_and_variadic_arguments(
     await worker.run_until_finished()
     assert await execution.get_result() == ("override", (1, 2), {"label": "custom"})
     assert await automatic.get_result() == ("db", (), {"label": "automatic"})
+
+
+async def test_positional_only_default_with_same_named_payload(
+    docket: Docket, worker: Worker
+):
+    calls = 0
+
+    def get_db() -> str:
+        nonlocal calls
+        calls += 1
+        return "db"
+
+    async def task(
+        db: str = Depends(get_db), /, *args: int, **payload: Any
+    ) -> tuple[str, tuple[int, ...], dict[str, Any]]:
+        return db, args, payload
+
+    automatic = await docket.add(task)(db="payload", extra=1)
+    explicit = await docket.add(task)("override", 2, db="payload", extra=3)
+    await worker.run_until_finished()
+
+    assert await automatic.get_result() == ("db", (), {"db": "payload", "extra": 1})
+    assert await explicit.get_result() == (
+        "override",
+        (2,),
+        {"db": "payload", "extra": 3},
+    )
+    assert calls == 1
+
+
+async def test_positional_only_required_annotation_with_same_named_payload(
+    docket: Docket, worker: Worker
+):
+    async def task(db: DB, /, **payload: Any) -> tuple[str, dict[str, Any]]:
+        return db, payload
+
+    docket.register(task)
+    execution = await docket.add("task")(db="payload")
+    await worker.run_until_finished()
+
+    assert await execution.get_result() == ("db", {"db": "payload"})
+
+
+async def test_positional_only_payload_order_and_runtime(
+    docket: Docket, worker: Worker
+):
+    async def task(
+        prefix: str = "prefix",
+        db: DB = Provided,
+        /,
+        *,
+        label: str = "label",
+        timeout: Timeout = Timeout(timedelta(seconds=5)),
+        **payload: Any,
+    ) -> tuple[str, str, str, list[tuple[str, Any]]]:
+        return prefix, db, label, list(payload.items())
+
+    execution = await docket.add(task)(first=1, db="payload", label="custom", last=2)
+    assert execution.bind_arguments().arguments == {
+        "label": "custom",
+        "payload": {"first": 1, "db": "payload", "last": 2},
+    }
+    await worker.run_until_finished()
+    assert await execution.get_result() == (
+        "prefix",
+        "db",
+        "custom",
+        [("first", 1), ("db", "payload"), ("last", 2)],
+    )
+
+
+async def test_positional_only_keyword_without_variadic_keywords_is_invalid(
+    docket: Docket, worker: Worker
+):
+    async def task(db: DB = Provided, /) -> str:
+        return db
+
+    docket.register(task)
+    execution = await docket.add("task")(db="payload")
+    valid = await docket.add("task")("explicit")
+    with pytest.raises(TypeError):
+        execution.bind_arguments()
+    await worker.run_until_finished()
+    with pytest.raises(TypeError):
+        await execution.get_result()
+    assert await valid.get_result() == "explicit"
