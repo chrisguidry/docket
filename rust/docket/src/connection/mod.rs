@@ -8,6 +8,7 @@ pub(crate) mod slots;
 mod subscription;
 #[cfg(test)]
 mod tests;
+mod topology;
 mod url;
 
 use std::sync::Arc;
@@ -50,9 +51,13 @@ enum Kind {
         /// The same cluster with no response timeout, for an application's
         /// own commands.
         application: Box<ClusterClient>,
-        /// Pub/sub goes through a plain connection to one node, because every
-        /// node relays every published message.
+        /// The URL's node.  A subscription opens a plain connection with its
+        /// credentials, TLS, and TCP settings, to the primary that owns the
+        /// topic's hash slot.
         pubsub: Client,
+        /// Finds the primary that owns a topic's hash slot.  It opens on the
+        /// first subscription.
+        topology: tokio::sync::OnceCell<ClusterConnection>,
     },
     /// Shared with the checks of new credentials, which authenticate
     /// against the primary the sentinels name.
@@ -92,6 +97,7 @@ impl Backend {
                             client,
                             application,
                             pubsub,
+                            topology: tokio::sync::OnceCell::new(),
                         };
                         (kind, checked.clone())
                     })
@@ -219,7 +225,7 @@ impl Backend {
     pub async fn subscribe(&self, topics: Topics) -> RedisResult<Subscription> {
         let opened = within(
             Some(self.settings.connection_timeout),
-            self.connect_for_subscription(),
+            self.connect_for_subscription(&topics),
         )
         .await?;
         match opened {
@@ -235,9 +241,15 @@ impl Backend {
 
     /// Opens a connection for a subscription: RESP3 with a credentials
     /// provider, and redis-rs's `PubSub` without one or on the memory engine.
-    async fn connect_for_subscription(&self) -> RedisResult<Opened> {
+    async fn connect_for_subscription(&self, topics: &Topics) -> RedisResult<Opened> {
         let client = match &self.kind {
-            Kind::Standalone(client) | Kind::Cluster { pubsub: client, .. } => client.clone(),
+            Kind::Standalone(client) => client.clone(),
+            Kind::Cluster {
+                client,
+                pubsub,
+                topology,
+                ..
+            } => topology::slot_owner(client, topology, pubsub, topics.key()).await?,
             Kind::Sentinel(client) => client.lock().await.async_get_client().await?,
             // The memory engine has no HELLO, so it can't speak RESP3, and it
             // ignores credentials, so there are none to renew.

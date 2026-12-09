@@ -284,3 +284,11 @@ mod settings {
         assert_eq!(read.is_ok(), succeeds, "{read:?}");
     }
 }
+
+/// A cluster subscription asks the cluster where to open, so it fails when
+/// no node answers.
+#[tokio::test]
+async fn a_cluster_subscription_fails_when_no_node_answers() {
+    let backend = open("redis+cluster://127.0.0.1:1", None).unwrap();
+    assert!(backend.subscribe(channel()).await.is_err());
+}

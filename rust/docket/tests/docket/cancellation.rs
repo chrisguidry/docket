@@ -11,7 +11,10 @@ use tokio::sync::Notify;
 
 use crate::logs::Logs;
 use crate::support::proxy::Proxy;
-use crate::support::{Echo, Noop, docket, docket_through, proxy, within, worker};
+use crate::support::{
+    Echo, Noop, cluster_proxy, docket, docket_through, docket_through_cluster, proxy, within,
+    worker,
+};
 use crate::undecodable::{PICKLED, docket_key};
 
 /// Whether the docket has a safeguard scheduled for a parked task.
@@ -181,6 +184,49 @@ async fn the_cancel_listener_listens_again_after_redis_drops_it() {
     proxy.cut();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     proxy.heal();
+    within(20, async {
+        while !run.is_finished() {
+            let _ = docket.cancel(execution.key()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+
+    within(10, run).await.unwrap().unwrap();
+    assert_eq!(
+        execution.status().await.unwrap().unwrap().state,
+        State::Cancelled
+    );
+}
+
+/// A cluster URL can name a node that later leaves the cluster, or a
+/// managed service's address that stops passing anything when the node
+/// behind it is replaced.  The proxy refuses connections in the first case
+/// and freezes in the second.  Either way the worker still hears a cancel.
+#[rstest::rstest]
+#[case::refused(Proxy::cut)]
+#[case::frozen(Proxy::freeze)]
+#[tokio::test]
+async fn the_cancel_listener_does_not_depend_on_the_cluster_urls_address(#[case] lose: fn(&Proxy)) {
+    let Some(proxy) = cluster_proxy().await else {
+        return;
+    };
+    let docket = docket_through_cluster(&proxy).await;
+    let started = Arc::new(Notify::new());
+    let signal = Arc::clone(&started);
+    docket.register(move |_ctx, _: Noop| {
+        signal.notify_one();
+        std::future::pending::<Result<(), std::io::Error>>()
+    });
+    let execution = docket.add(Noop).await.unwrap();
+    let run = tokio::spawn(
+        worker(&docket)
+            .reconnection_delay(Duration::from_millis(50))
+            .run_until_finished(),
+    );
+    within(10, started.notified()).await;
+
+    lose(&proxy);
     within(20, async {
         while !run.is_finished() {
             let _ = docket.cancel(execution.key()).await;

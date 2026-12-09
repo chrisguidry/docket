@@ -141,6 +141,12 @@ database (see Times):
 docket-rs = { version = "0.7", default-features = false, features = ["tzdb-bundle"] }
 ```
 
+On a cluster, a subscription, such as a worker's cancellation listener,
+opens on the primary that owns the docket's hash slot when it subscribes, and
+looks that primary up again each time it subscribes again.  So a cluster URL
+can name a node that later leaves the cluster, or a managed service's
+discovery endpoint whose nodes are all replaced.
+
 Every connection docket-rs opens to Redis gives up on a connect after 10
 seconds, and uses TCP keepalive to find a Redis that vanished without closing
 the connection.  As in pydocket, a command waits for Redis as long as it takes,

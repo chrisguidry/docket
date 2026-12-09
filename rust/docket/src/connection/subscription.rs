@@ -46,6 +46,16 @@ pub(crate) enum Topics {
 }
 
 impl Topics {
+    /// The first channel, or the pattern, whose hash slot picks the node a
+    /// cluster subscription opens on.  Docket's channels and patterns for
+    /// one docket share its hash tag, so they share a slot too.
+    pub(super) fn key(&self) -> &str {
+        match self {
+            Topics::Channels(channels) => channels.first().map_or("", String::as_str),
+            Topics::Pattern(pattern) => pattern,
+        }
+    }
+
     pub(super) async fn subscribe_pubsub(&self, pubsub: &mut PubSub) -> RedisResult<()> {
         match self {
             Topics::Channels(channels) => pubsub.subscribe(channels).await,

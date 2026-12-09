@@ -24,7 +24,7 @@ use tokio::sync::{Mutex, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The credentials a provider gives, the first now and each later one when
 /// they rotate.
