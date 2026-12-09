@@ -92,7 +92,9 @@ class Subscription:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        await self._stack.aclose()
+        # The error that ends the subscription reaches the pub/sub context,
+        # which on a cluster refreshes the topology after a connection error.
+        await self._stack.__aexit__(exc_type, exc_value, traceback)
 
     async def _confirm(self) -> None:
         """Read until the server confirms each channel and pattern.  A message

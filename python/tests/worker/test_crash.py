@@ -25,8 +25,10 @@ def listener_loses_cancels(docket: Docket):
     original_pubsub = docket._redis.pubsub
 
     @asynccontextmanager
-    async def pubsub_that_loses_cancels() -> AsyncGenerator[Any, None]:
-        async with original_pubsub() as pubsub:
+    async def pubsub_that_loses_cancels(
+        channel: str | None = None,
+    ) -> AsyncGenerator[Any, None]:
+        async with original_pubsub(channel) as pubsub:
             original_get_message = pubsub.get_message
             subscribed = False
 

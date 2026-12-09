@@ -32,7 +32,7 @@ from ._lua import Arg, Key, redis_script
 from ._redelivery import RedeliverySweep, renew_leases
 from ._redis import RedisClient, redis_is_unavailable
 from ._telemetry import suppress_instrumentation
-from redis.exceptions import LockError, RedisError, ResponseError
+from redis.exceptions import LockError, RedisClusterException, RedisError, ResponseError
 from typing_extensions import Self
 
 from .dependencies import (
@@ -534,7 +534,7 @@ class Worker:
                 try:
                     async with self.docket.redis() as redis:
                         return await self._worker_loop(redis, forever=forever)
-                except (RedisError, BaseExceptionGroup) as error:
+                except (RedisError, RedisClusterException, BaseExceptionGroup) as error:
                     # Redis trouble never ends the worker: it logs, counts
                     # the disruption, waits out the delay, and tries again
                     # for as long as the outage lasts.  Only a bug, a

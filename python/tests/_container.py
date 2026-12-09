@@ -4,6 +4,7 @@ This module handles the lifecycle of Redis containers used in testing,
 including single-node Redis, Redis Cluster, and Valkey variants.
 """
 
+import hashlib
 import os
 import socket
 import sys
@@ -120,7 +121,7 @@ def setup_acl(port: int, creds: ACLCredentials) -> None:
         )
 
 
-def setup_cluster_acl(ports: tuple[int, int, int], creds: ACLCredentials) -> None:
+def setup_cluster_acl(ports: tuple[int, ...], creds: ACLCredentials) -> None:
     """Configure ACL on all cluster nodes."""
     for port in ports:
         with administrative_redis(port) as r:
@@ -179,12 +180,21 @@ def with_image_retry(fn: Callable[P, T], max_retries: int = 3) -> Callable[P, T]
 def build_cluster_image(client: DockerClient, base_image: str) -> str:
     """Build cluster image from base image, return image tag.
 
+    The tag carries a hash of the cluster directory, so a change to its scripts
+    builds a new image instead of reusing a stale one.
+
     Uses a file lock to serialize builds across parallel xdist workers.
     Without the lock, concurrent builds for the same tag race: one build
     re-tags the image and the Docker SDK's post-build inspect on the
     loser's image ID gets a 404.
     """
-    tag = f"docket-cluster:{base_image.replace('/', '-').replace(':', '-')}"
+    cluster_dir = Path(__file__).parent / "cluster"
+    digest = hashlib.sha256()
+    for path in sorted(cluster_dir.iterdir()):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    base = base_image.replace("/", "-").replace(":", "-")
+    tag = f"docket-cluster:{base}-{digest.hexdigest()[:12]}"
 
     try:
         client.images.get(tag)
@@ -210,7 +220,6 @@ def build_cluster_image(client: DockerClient, base_image: str) -> str:
         except docker.errors.ImageNotFound:
             pass
 
-        cluster_dir = Path(__file__).parent / "cluster"
         client.images.build(
             path=str(cluster_dir),
             tag=tag,
@@ -219,8 +228,8 @@ def build_cluster_image(client: DockerClient, base_image: str) -> str:
     return tag
 
 
-def allocate_cluster_ports() -> tuple[int, int, int]:
-    """Allocate 3 free ports for cluster nodes.
+def allocate_cluster_ports(count: int = 3) -> tuple[int, ...]:
+    """Allocate free ports for cluster nodes.
 
     Ports must be < 55536 because Redis cluster bus ports are data_port + 10000,
     and ports cannot exceed 65535.  The nodes share one container, and each binds
@@ -230,7 +239,7 @@ def allocate_cluster_ports() -> tuple[int, int, int]:
     max_port = 55535  # data port + 10000 must be <= 65535
     ports: list[int] = []
 
-    while len(ports) < 3:
+    while len(ports) < count:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -238,13 +247,20 @@ def allocate_cluster_ports() -> tuple[int, int, int]:
             if port <= max_port and not clashes:
                 ports.append(port)
 
-    return ports[0], ports[1], ports[2]
+    return tuple(ports)
 
 
 def run_cluster_container(
-    client: DockerClient, image: str, labels: dict[str, str]
-) -> tuple[Container, tuple[int, int, int]]:
-    """Start the cluster container and return it with its three data ports.
+    client: DockerClient,
+    image: str,
+    labels: dict[str, str],
+    nodes: int = 3,
+    replicas: int = 0,
+) -> tuple[Container, tuple[int, ...]]:
+    """Start the cluster container and return it with its nodes' data ports.
+
+    With ``replicas`` set, ``redis-cli --cluster create`` makes the first
+    ``nodes / (replicas + 1)`` ports primaries and the rest their replicas.
 
     Nothing holds a port between allocate_cluster_ports() releasing it and Docker
     binding it.  Another xdist worker can take the port in that gap, and Docker
@@ -253,8 +269,7 @@ def run_cluster_container(
     """
     attempts = 0
     while True:
-        ports = allocate_cluster_ports()
-        port0, port1, port2 = ports
+        ports = allocate_cluster_ports(nodes)
         try:
             container = with_image_retry(client.containers.run)(
                 image,
@@ -262,15 +277,10 @@ def run_cluster_container(
                 # Only the data ports are published.  The bus ports (data port
                 # + 10000) stay inside the container, and every published port
                 # is one more that another worker's container can publish first.
-                ports={
-                    f"{port0}/tcp": port0,
-                    f"{port1}/tcp": port1,
-                    f"{port2}/tcp": port2,
-                },
+                ports={f"{port}/tcp": port for port in ports},
                 environment={
-                    "CLUSTER_PORT_0": str(port0),
-                    "CLUSTER_PORT_1": str(port1),
-                    "CLUSTER_PORT_2": str(port2),
+                    **{f"CLUSTER_PORT_{i}": str(port) for i, port in enumerate(ports)},
+                    "CLUSTER_REPLICAS": str(replicas),
                 },
                 labels=labels,
                 auto_remove=True,

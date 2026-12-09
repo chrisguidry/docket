@@ -39,11 +39,16 @@ from typing import (
 from urllib.parse import ParseResult, urlparse, urlunparse
 
 from redis.asyncio import ConnectionPool, Redis
-from redis.asyncio.client import PubSub
 from redis.asyncio.cluster import RedisCluster
 from redis.asyncio.connection import Connection, SSLConnection
 from redis.credentials import CredentialProvider
-from redis.exceptions import ConnectionError, RedisError
+from redis.exceptions import (
+    ConnectionError,
+    RedisClusterException,
+    RedisError,
+    SlotNotCoveredError,
+)
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ._redis_credentials import (
     ProtocolOptions,
@@ -53,6 +58,7 @@ from ._redis_credentials import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from ._redis_cluster import DocketRedisCluster, PubSubNodes
     from ._subscription import Subscription
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -573,14 +579,29 @@ def redis_is_unavailable(error: BaseException) -> bool:
     of another, and redis-py gives only some refusals their own class, so the
     whole ``RedisError`` family counts as Redis being unavailable.
 
+    redis-py's cluster client raises ``RedisClusterException``, which is not a
+    ``RedisError``, when a topology refresh reaches no node, with the
+    connection error as its cause, and ``SlotNotCoveredError`` when its
+    topology has no node for a slot.  Both count.  A ``RedisClusterException``
+    with no Redis error as its cause, such as a command whose keys are in
+    different slots, does not.
+
     An error that escapes a TaskGroup arrives wrapped in an ExceptionGroup, so
-    a group counts when every error inside it is a RedisError.  Anything else
-    is a bug that has to reach the caller.
+    a group counts when every error inside it counts.  Anything else is a bug
+    that has to reach the caller.
     """
     if isinstance(error, BaseExceptionGroup):
-        _, other_errors = error.split(RedisError)
+        _, other_errors = error.split(_is_unavailable)
         return other_errors is None
-    return isinstance(error, RedisError)
+    return _is_unavailable(error)
+
+
+def _is_unavailable(error: BaseException) -> bool:
+    if isinstance(error, (RedisError, SlotNotCoveredError)):
+        return True
+    return isinstance(error, RedisClusterException) and isinstance(
+        error.__cause__, RedisError
+    )
 
 
 def is_cluster_client(redis: RedisClient) -> bool:
@@ -663,11 +684,9 @@ class RedisConnection:
     _pubsub_pool: ConnectionPool | None
     # Cluster mode: the RedisCluster client for data operations
     _cluster_client: RedisCluster | None
-    # Cluster mode: connection pool to a single node for pub/sub (cluster doesn't
-    # support pub/sub natively, so we connect directly to one primary node)
-    _node_pool: ConnectionPool | None
-    # Cluster mode: the shared client on the node pool, for the same reason
-    _node_client: Redis | None
+    # Cluster mode: clients for pub/sub, one per primary, because redis-py's
+    # cluster client has no pub/sub that docket can use
+    _pubsub_nodes: PubSubNodes | None
     # Memory mode: in-process BurnerRedis instance
     _memory_client: MemoryRedisClient | None
     _parsed: ParseResult
@@ -722,8 +741,7 @@ class RedisConnection:
         self._client = None
         self._pubsub_pool = None
         self._cluster_client = None
-        self._node_pool = None
-        self._node_client = None
+        self._pubsub_nodes = None
         self._memory_client = None
 
     async def __aenter__(self) -> "RedisConnection":
@@ -734,29 +752,18 @@ class RedisConnection:
         await self._stack.__aenter__()
 
         if self.is_cluster:  # pragma: no cover
-            self._cluster_client = await self._create_cluster_client()
+            from ._redis_cluster import PubSubNodes
+
+            cluster = self._cluster_client = await self._create_cluster_client()
             self._stack.callback(lambda: setattr(self, "_cluster_client", None))
-            self._stack.push_async_callback(
-                close_resource, self._cluster_client, "cluster client"
-            )
-            self._stack.enter_context(
-                self._rotation.following_cluster(self._cluster_client)
-            )
+            self._stack.push_async_callback(close_resource, cluster, "cluster client")
+            self._stack.enter_context(self._rotation.following_cluster(cluster))
 
-            self._node_pool = self._create_node_pool()
-            self._stack.callback(lambda: setattr(self, "_node_pool", None))
-            self._stack.push_async_callback(
-                close_resource, self._node_pool, "node pool"
+            self._pubsub_nodes = PubSubNodes(
+                cluster, self._create_node_pool, self._rotation
             )
-            self._stack.enter_context(self._rotation.following_pool(self._node_pool))
-
-            self._node_client = Redis(
-                connection_pool=self._node_pool, event_dispatcher=WithoutPubSubReauth()
-            )
-            self._stack.callback(lambda: setattr(self, "_node_client", None))
-            self._stack.push_async_callback(
-                close_resource, self._node_client, "node client"
-            )
+            self._stack.callback(lambda: setattr(self, "_pubsub_nodes", None))
+            self._stack.push_async_callback(self._pubsub_nodes.aclose)
         elif self.is_memory:
             from ._redis_memory import get_or_create_memory_client
 
@@ -868,12 +875,13 @@ class RedisConnection:
         new_scheme = self._parsed.scheme.replace("+cluster", "")
         return urlunparse(self._parsed._replace(scheme=new_scheme))
 
-    async def _create_cluster_client(self) -> RedisCluster:  # pragma: no cover
+    async def _create_cluster_client(self) -> DocketRedisCluster:  # pragma: no cover
         """Create and initialize an async RedisCluster client.
 
         Returns:
             An initialized RedisCluster client ready for use
         """
+        from ._redis_cluster import DocketRedisCluster
         from ._redis_credentials import WithoutRotation
 
         credential_kwargs: dict[str, CredentialProvider] = (
@@ -881,33 +889,23 @@ class RedisConnection:
             if self._credential_provider is not None
             else {}
         )
-        client: RedisCluster = RedisCluster.from_url(
+        client = DocketRedisCluster.from_url(
             self._normalized_url(),
             socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
             socket_connect_timeout=CONNECT_TIMEOUT,
             **credential_kwargs,
         )
         await client.initialize()
-        return client
+        # from_url() is annotated as returning RedisCluster, but builds cls
+        return cast(DocketRedisCluster, client)
 
-    def _create_node_pool(self) -> ConnectionPool:  # pragma: no cover
-        """Create a connection pool to a cluster node for pub/sub operations.
-
-        Redis Cluster doesn't natively support pub/sub through the cluster client,
-        so we create a regular connection pool connected to one of the primary nodes.
-        This pool persists for the lifetime of the RedisConnection.
-
-        Returns:
-            A ConnectionPool connected to a cluster primary node
-        """
-        assert self._cluster_client is not None
-        nodes = self._cluster_client.get_primaries()
-        if not nodes:
-            raise RuntimeError("No primary nodes available in cluster")
-        node = nodes[0]
+    def _create_node_pool(
+        self, host: str, port: int
+    ) -> ConnectionPool:  # pragma: no cover
+        """Create a connection pool to one cluster node, for pub/sub."""
         return ReauthenticatingPool(
-            host=node.host,
-            port=int(node.port),
+            host=host,
+            port=port,
             **(  # ty: ignore[invalid-argument-type]
                 self._credential_kwargs
                 or {
@@ -993,13 +991,17 @@ class RedisConnection:
             yield cast(RedisClient, require_open(self._client))
 
     @asynccontextmanager
-    async def pubsub(self) -> AsyncGenerator[PubSubClient, None]:
+    async def pubsub(
+        self, channel: str | None = None
+    ) -> AsyncGenerator[PubSubClient, None]:
         """Get a pub/sub connection, handling standalone, cluster, and memory modes.
 
-        While it is open, a credential rotation re-authenticates it in place
-        (see ``_redis_credentials``)."""
+        On a cluster, the connection goes to the primary that owns
+        ``channel``'s hash slot when it opens, or to any primary when
+        ``channel`` is None.  While it is open, a credential rotation
+        re-authenticates it in place (see ``_redis_credentials``)."""
         if self._cluster_client is not None:  # pragma: no cover
-            async with self._cluster_pubsub() as ps:
+            async with require_open(self._pubsub_nodes).pubsub(channel) as ps:
                 with self._rotation.following_subscriber(ps):
                     yield cast(PubSubClient, ps)
         elif self._memory_client is not None:
@@ -1026,14 +1028,20 @@ class RedisConnection:
         connection of its own that it opens when entered."""
         from ._subscription import Subscription, no_probe, ping
 
+        channels, patterns = list(channels), list(patterns)
         probe = no_probe if self._memory_client is not None else ping
-        return Subscription(self.pubsub(), probe, channels=channels, patterns=patterns)
+        pubsub = self.pubsub(next(iter(channels + patterns), None))
+        return Subscription(pubsub, probe, channels=channels, patterns=patterns)
 
     async def publish(self, channel: str, message: str) -> int:
         """Publish a message to a pub/sub channel."""
         if self._cluster_client is not None:  # pragma: no cover
-            node_client = require_open(self._node_client)
-            return await node_client.publish(channel, message)
+            nodes = require_open(self._pubsub_nodes)
+            try:
+                return await nodes.client_for(channel).publish(channel, message)
+            except (ConnectionError, RedisTimeoutError):
+                await nodes.refresh()
+                raise
         elif self._memory_client is not None:
             return await self._memory_client.publish(channel, message)
         else:  # pragma: no cover - needs a standalone Redis server
@@ -1043,37 +1051,25 @@ class RedisConnection:
     async def publish_many(self, messages: Sequence[tuple[str, str]]) -> None:
         """Publish each ``(channel, message)`` pair in one pipelined round-trip.
 
-        On a cluster this goes through the node client, as ``publish`` does,
-        because redis-py blocks PUBLISH in cluster pipelines.
+        On a cluster this goes through the node client for the first channel,
+        as ``publish`` does, because redis-py blocks PUBLISH in cluster
+        pipelines.
         """
+        nodes: PubSubNodes | None = None
         if self._cluster_client is not None:  # pragma: no cover
-            client = cast(RedisClient, require_open(self._node_client))
+            nodes = require_open(self._pubsub_nodes)
+            first = messages[0][0] if messages else None
+            client = cast(RedisClient, nodes.client_for(first))
         elif self._memory_client is not None:
             client = self._memory_client
         else:  # pragma: no cover - needs a standalone Redis server
             client = cast(RedisClient, require_open(self._client))
-        async with non_transactional_pipeline(client) as pipeline:
-            for channel, message in messages:
-                pipeline.publish(channel, message)
-            await pipeline.execute()
-
-    @asynccontextmanager
-    async def _cluster_pubsub(self) -> AsyncGenerator[PubSub, None]:  # pragma: no cover
-        """Create a pub/sub connection using the shared node pool.
-
-        Redis Cluster doesn't natively support pub/sub through the cluster client,
-        so we use a regular Redis client connected to one of the primary nodes.
-        The client and its connection pool are managed by the RedisConnection
-        lifecycle, so only the PubSub object closes here.
-
-        Yields:
-            A PubSub object connected to a cluster node
-        """
-        pubsub = require_open(self._node_client).pubsub()
         try:
-            yield pubsub
-        finally:
-            try:
-                await pubsub.aclose()
-            except Exception:
-                logger.warning("Failed to close cluster pubsub", exc_info=True)
+            async with non_transactional_pipeline(client) as pipeline:
+                for channel, message in messages:
+                    pipeline.publish(channel, message)
+                await pipeline.execute()
+        except (ConnectionError, RedisTimeoutError):  # pragma: no cover
+            if nodes is not None:
+                await nodes.refresh()
+            raise

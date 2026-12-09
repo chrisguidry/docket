@@ -156,7 +156,10 @@ When using cluster mode, Docket automatically:
 
 - Uses hash-tagged keys (`{docket_name}:*`) to ensure all keys hash to the same slot
 - Manages cluster client lifecycle and connection distribution
-- Handles pub/sub through a dedicated node connection (cluster pub/sub limitation)
+- Opens each pub/sub connection to the primary that owns the docket's slot at the time, and reads the cluster's topology again after a pub/sub connection error
+- Refreshes the topology through both the nodes it discovered and the address in the URL, so a URL that names a managed service's discovery endpoint keeps working after every node behind it is replaced
+
+A worker recovers from a failover or a node replacement without a restart.
 
 **Note:** All Docket data for a single docket name will be stored on the same cluster shard. This ensures atomicity for Lua scripts and simplifies data management, but means individual dockets don't benefit from cluster data distribution.
 

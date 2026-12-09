@@ -247,9 +247,11 @@ async def test_the_cancel_subscriber_subscribes_again_after_a_redis_error(
     attempts = 0
 
     @asynccontextmanager
-    async def first_subscribe_fails() -> AsyncGenerator[Any, None]:
+    async def first_subscribe_fails(
+        channel: str | None = None,
+    ) -> AsyncGenerator[Any, None]:
         nonlocal attempts
-        async with original_pubsub() as pubsub:
+        async with original_pubsub(channel) as pubsub:
             task = asyncio.current_task()
             assert task is not None
             if task.get_name().endswith("concurrency cancel subscriber"):

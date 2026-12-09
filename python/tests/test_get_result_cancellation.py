@@ -4,9 +4,10 @@ task is cancelled."""
 import asyncio
 from contextlib import aclosing
 from datetime import datetime, timedelta
-from typing import AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable
 
 import pytest
+from redis.asyncio.cluster import RedisCluster
 
 from docket import (
     Docket,
@@ -32,7 +33,14 @@ async def wait_for_subscriber(docket: Docket, key: str) -> None:
 
     async def subscribed() -> bool:
         async with docket.redis() as redis:
-            return bool(await redis.pubsub_channels(channel.encode()))  # ty: ignore[missing-attribute]
+            # On a cluster, a subscription opens on the primary that owns the
+            # channel's hash slot, and PUBSUB CHANNELS answers for one node.
+            target: dict[str, Any] = (
+                {"target_nodes": redis.get_node_from_key(channel)}
+                if isinstance(redis, RedisCluster)
+                else {}
+            )
+            return bool(await redis.pubsub_channels(channel.encode(), **target))  # ty: ignore[missing-attribute]
 
     await wait_until(subscribed, description=f"a subscriber on {channel}")
 

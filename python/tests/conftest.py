@@ -209,7 +209,7 @@ def redis_server(
         base_image = f"redis:{BASE_VERSION}"
 
     container: Container
-    cluster_ports: tuple[int, int, int] | None = None
+    cluster_ports: tuple[int, ...] | None = None
 
     if CLUSTER_ENABLED:
         cluster_image = build_cluster_image(docker_client, base_image)

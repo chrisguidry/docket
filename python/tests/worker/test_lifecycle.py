@@ -294,9 +294,9 @@ async def test_cancellation_listener_handles_connection_error(docket: Docket):
     original_pubsub = docket._redis.pubsub
 
     @asynccontextmanager
-    async def failing_pubsub() -> AsyncGenerator[Any, None]:
+    async def failing_pubsub(channel: str | None = None) -> AsyncGenerator[Any, None]:
         nonlocal error_count
-        async with original_pubsub() as pubsub:
+        async with original_pubsub(channel) as pubsub:
             original_get_message = pubsub.get_message
 
             async def failing_get_message(
@@ -340,7 +340,9 @@ async def test_cancellation_listener_stops_during_error_backoff(docket: Docket):
             worker._processing_session = session
 
             @asynccontextmanager
-            async def failing_pubsub() -> AsyncGenerator[Any, None]:
+            async def failing_pubsub(
+                channel: str | None = None,
+            ) -> AsyncGenerator[Any, None]:
                 raise error
                 yield  # pragma: no cover
 
@@ -362,9 +364,9 @@ async def test_cancellation_listener_handles_generic_exception(docket: Docket):
     original_pubsub = docket._redis.pubsub
 
     @asynccontextmanager
-    async def failing_pubsub() -> AsyncGenerator[Any, None]:
+    async def failing_pubsub(channel: str | None = None) -> AsyncGenerator[Any, None]:
         nonlocal error_count
-        async with original_pubsub() as pubsub:
+        async with original_pubsub(channel) as pubsub:
             original_get_message = pubsub.get_message
 
             async def failing_get_message(
