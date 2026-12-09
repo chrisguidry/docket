@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv and set Python version
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           python-version: "3.11"
           enable-cache: true
@@ -29,7 +29,7 @@ jobs:
         run: uv sync
 
       - name: Run prek
-        uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
+        uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         env:
           # The Rust workflow runs rustfmt and clippy with its own toolchain.
           SKIP: rustfmt,clippy
