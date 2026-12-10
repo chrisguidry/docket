@@ -187,14 +187,16 @@ async def test_positional_only_keyword_without_variadic_keywords_is_invalid(
 async def test_a_positional_only_keyword_after_an_omitted_default_is_invalid(
     docket: Docket, worker: Worker
 ):
-    """bind_partial accepts this call on some Python versions, and the
-    dependency would then run the task in place of the caller's value."""
+    """bind_partial accepts this call on some Python versions, and a strike
+    would then match on an argument that the task never receives."""
 
     async def task(prefix: str = "prefix", db: DB = Provided, /) -> str:
         return db  # pragma: no cover
 
     docket.register(task)
     execution = await docket.add("task")(db="payload")
+    with pytest.raises(TypeError, match="positional-only"):
+        execution.bind_arguments()
     await worker.run_until_finished()
     with pytest.raises(TypeError, match="positional-only"):
         await execution.get_result()
@@ -226,7 +228,7 @@ async def test_a_decorator_sees_the_callers_keywords_and_supplies_its_own(
 
     @supplying_a_session
     async def ordinary(
-        customer: int = 0, *, db: DB = Provided, session: str = "none"
+        customer: int = 0, *, db: DB = Provided, session: str
     ) -> tuple[str, int, str]:
         return db, customer, session
 

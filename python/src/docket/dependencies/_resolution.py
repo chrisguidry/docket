@@ -208,14 +208,13 @@ def prepare_task_arguments(
         **execution.bind_arguments().arguments,
         **task_dependencies,
     }
-    args = tuple(values[name] for name in defaults)
     by_keyword = {
         name: value for name, value in task_dependencies.items() if name not in defaults
     }
-    return (
-        args + tuple(execution.args[len(args) :]),
-        {**execution.kwargs, **by_keyword},
-    )
+    # A dependency fills a positional-only slot only when the caller passed too
+    # few positional arguments to reach it, so there are none after these.
+    args = tuple(values[name] for name in defaults)
+    return args, {**execution.kwargs, **by_keyword}
 
 
 @asynccontextmanager
