@@ -481,9 +481,9 @@ class Execution:
     def bind_arguments(self) -> inspect.BoundArguments:
         """Bind the caller's arguments to the task's parameters.
 
-        The caller may leave out a parameter whose value a dependency supplies,
-        including an ``Annotated`` one with no default, because the worker
-        resolves it. Any other missing parameter raises ``TypeError``.
+        The caller may leave out a parameter whose value a dependency supplies, even
+        an ``Annotated`` one with no default, because the worker resolves it.  Any
+        other missing parameter raises ``TypeError``, as calling the task would.
         """
         signature = get_signature(self.function)
         bound = bind_task_arguments(signature, self.args, self.kwargs)

@@ -215,7 +215,7 @@ keepalive, letting the worker follow the Sentinel failover promptly.
 
 ### Backends from Other Packages
 
-A package can add a URL scheme to Docket by registering a backend in the
+A Python package can add a URL scheme to Docket by registering a backend in the
 `docket.backends` entry-point group, named for the scheme:
 
 ```toml
@@ -223,31 +223,50 @@ A package can add a URL scheme to Docket by registering a backend in the
 myscheme = "mypackage.docket:connection_pool"
 ```
 
-The entry point is a callable with the signature of redis-py's
+The name is a lowercase letter followed by lowercase letters, digits, `+`, `-`,
+or `.`. Docket's own schemes (`redis`, `rediss`, `unix`, the `+sentinel` and
+`+cluster` variants, and `memory`) can't be replaced.
+
+The entry point is a synchronous callable with the signature of redis-py's
 `redis.asyncio.ConnectionPool.from_url`. Docket calls it with the whole URL and
 the keyword arguments it gives a `redis://` pool (`decode_responses`, the RESP
 protocol options, the socket timeouts, and `credential_provider` when the
-Docket has one), and it returns a `redis.asyncio.ConnectionPool`. From that pool
-on, Docket uses the connection exactly as it uses a `redis://` one. A backend
+Docket has one), and it returns a `redis.asyncio.ConnectionPool`. Accept keyword
+arguments you don't know, because a later Docket may pass more of them. A backend
 that can't use a credential provider should refuse one rather than ignore it.
 
-Docket refuses a streaming credential provider with a backend from another
-package, with a `ValueError` when it connects. When a streaming provider's token
-rotates, a connection that is in use gets its `AUTH` as it goes back to its
-pool, and only Docket's own pools send that `AUTH` before another task can take
-the connection. Give such a backend credentials it accepts, or a provider that
-doesn't stream.
+From that pool on, Docket uses the connection exactly as it uses a `redis://`
+one, so it expects this of a backend:
 
-With the package installed, its scheme works anywhere a URL does:
+- The server behaves like one standalone Redis 6.2 or later, including its Lua
+  scripts, streams, blocking reads, and pub/sub. Docket hash-tags keys only for
+  its own `+cluster` schemes.
+- Every pool for a URL reaches the same data. Each Docket builds five: one for
+  commands and one for pub/sub, the same two for its strike list, and one for
+  results unless you pass `result_storage`.
+- Each pool closes on its own, with `aclose()`. An in-process engine has to keep
+  running until the last of its pools closes.
+- Connection trouble raises redis-py's `RedisError` types, such as
+  `ConnectionError` and `TimeoutError`. A running worker waits those out and
+  tries again, but any other error stops it.
+
+Docket refuses a streaming credential provider with a backend from another
+package, with a `ValueError` when you create the `Docket`. When a streaming
+provider's token rotates, a connection that is in use gets its `AUTH` as it goes
+back to its pool. Docket's own pools send that `AUTH` before another task can
+take the connection, and redis-py's `ConnectionPool` doesn't. Give such a backend
+credentials it accepts, or a provider that doesn't stream.
+
+With the package installed, its scheme works anywhere Python code or the
+`docket` CLI takes a URL:
 
 ```python
 async with Docket(name="orders", url="myscheme:///some/where") as docket:
     ...
 ```
 
-Docket's own schemes (`redis`, `rediss`, `unix`, the `+sentinel` and `+cluster`
-variants, and `memory`) can't be replaced, and a URL whose scheme no installed
-package provides fails with an error naming the entry-point group.
+A URL whose scheme no installed package provides fails with an error naming the
+entry-point group. Docket for Rust doesn't load these backends.
 
 ### Redis Outages
 

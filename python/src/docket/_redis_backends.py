@@ -6,22 +6,8 @@ group, named for the URL scheme it serves::
     [project.entry-points."docket.backends"]
     myscheme = "mypackage.docket:connection_pool"
 
-The entry point is a callable with the signature of
-``redis.asyncio.ConnectionPool.from_url``.  docket calls it with the whole URL
-and the keyword arguments it gives a ``redis://`` pool: ``decode_responses``,
-the RESP protocol options, the socket timeouts, and ``credential_provider``
-when the Docket was given one, unless that provider is a streaming one.  It
-returns a ``redis.asyncio.ConnectionPool``,
-and past that pool docket treats the connection exactly as it treats
-``redis://``.  A backend that cannot use a credential provider should refuse
-one rather than ignore it.
-
-A streaming credential provider is refused before any backend sees it.  When
-its token rotates, a connection that is in use gets its ``AUTH`` as it goes
-back to its pool, and only docket's own pools send that ``AUTH`` before the
-next task can take the connection (``ReauthenticatingPool``).  A pool another
-package builds would hand the connection on first, and the next task could
-read the ``AUTH`` reply as the reply to its own command.
+The entry point is a ``ConnectionPoolFactory``.  "Backends from Other Packages"
+in docs/production.md is the contract with the packages that provide one.
 
 docket's own schemes are never looked up, so no package can replace them, and
 a URL that uses one costs no entry-point scan.
@@ -50,22 +36,55 @@ BUILT_IN_SCHEMES = frozenset(
 
 
 class ConnectionPoolFactory(Protocol):
-    """What a ``docket.backends`` entry point loads to."""
+    """What a ``docket.backends`` entry point loads to.
+
+    It has the signature of ``redis.asyncio.ConnectionPool.from_url``.  docket
+    calls it once for each pool, with the whole URL and the keyword arguments it
+    gives a ``redis://`` pool, and closes each pool with ``aclose()``.
+    """
 
     def __call__(self, url: str, **kwargs: Any) -> ConnectionPool: ...
 
 
-def connection_pool_factory(
-    scheme: str, credential_provider: CredentialProvider | None = None
-) -> ConnectionPoolFactory | None:
+def refuse_streaming_provider(
+    scheme: str, credential_provider: CredentialProvider | None
+) -> None:
+    """Raise ValueError for a streaming provider with a scheme that isn't docket's.
+
+    When a streaming provider's token rotates, a connection that is in use gets
+    its ``AUTH`` as it goes back to its pool.  redis-py's ``ConnectionPool``
+    makes the connection available first, so the next task could read the
+    ``AUTH`` reply as the reply to its own command.  docket's pools send the
+    ``AUTH`` first (``ReauthenticatingPool``), and docket can't count on that
+    from a pool another package builds.
+    """
+    if scheme in BUILT_IN_SCHEMES:
+        return
+    if isinstance(credential_provider, StreamingCredentialProvider):
+        raise ValueError(
+            "A streaming credential provider works only with docket's own URL "
+            "schemes, because docket re-authenticates rotated connections only "
+            "in the connection pools it builds itself.  Give the backend "
+            "credentials it accepts, or a credential provider that doesn't stream."
+        )
+
+
+def connection_pool_factory(scheme: str) -> ConnectionPoolFactory | None:
     """The installed backend for a URL scheme, or None for docket's own schemes.
 
     Raises:
-        ValueError: If no installed package provides the scheme, if more than
-            one does, or if the credential provider is a streaming one.
+        ValueError: If the scheme is empty, if no installed package provides
+            it, or if more than one does.
     """
     if scheme in BUILT_IN_SCHEMES:
         return None
+    if not scheme:
+        # urlparse reports a scheme with any other character as no scheme.
+        raise ValueError(
+            "The docket URL has no usable scheme.  It must start with a scheme "
+            "like redis://, and a scheme is a letter followed by letters, "
+            "digits, '+', '-', or '.'."
+        )
     found = entry_points(group=ENTRY_POINT_GROUP, name=scheme)
     if not found:
         raise ValueError(
@@ -78,13 +97,6 @@ def connection_pool_factory(
         providers = ", ".join(sorted(ep.value for ep in found))
         raise ValueError(
             f"More than one installed package provides {scheme}:// URLs: {providers}"
-        )
-    if isinstance(credential_provider, StreamingCredentialProvider):
-        raise ValueError(
-            f"A streaming credential provider can't be used with {scheme}:// "
-            "URLs: docket re-authenticates rotated connections only in the "
-            "connection pools it builds itself.  Give the backend credentials "
-            "it accepts, or a credential provider that doesn't stream."
         )
     factory: ConnectionPoolFactory = next(iter(found)).load()
     return factory
