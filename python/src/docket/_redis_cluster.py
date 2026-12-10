@@ -221,7 +221,12 @@ class DocketRedisCluster(RedisCluster):
         # Taken before the read, because what the client learns during the read
         # can be newer than the reply.
         own_primaries = primaries_in(self._own_slots)
-        slots = await read_slots(nodes, self.keyslot(channel), within=CONNECT_TIMEOUT)
+        slots = await read_slots(
+            nodes,
+            self.keyslot(channel),
+            within=CONNECT_TIMEOUT,
+            listed=nodes_in(self._complete_slots),
+        )
         self._pubsub_slots, self._own_primaries = slots, own_primaries
         if len(slots) == REDIS_CLUSTER_HASH_SLOTS:  # pragma: no cover - needs a cluster
             self._complete_slots = slots

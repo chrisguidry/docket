@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-from typing import Any, Iterable
+from typing import Any, Container, Iterable
 
 from redis.asyncio.cluster import ClusterNode
 from redis.cluster import REDIS_CLUSTER_HASH_SLOTS
@@ -75,35 +75,44 @@ class TopologyNode(ClusterNode):
         return slots
 
 
-async def read_slots(nodes: Iterable[TopologyNode], slot: int, within: float) -> Slots:
+async def read_slots(
+    nodes: Iterable[TopologyNode], slot: int, within: float, listed: Container[str]
+) -> Slots:
     """Ask every node at once, and return the first reply that covers all the
-    hash slots.
+    hash slots and comes from a node whose name is in ``listed``, the nodes of
+    the last complete topology.
 
-    If no node gives one, return the partial reply that covers the most slots,
-    of those that name a primary for ``slot``, and the earliest of equals.  A
-    node that was cut off from the cluster can know only its own slots, and it
-    still names itself their primary after another node takes them over.  A
-    node that has just joined answers before it learns who owns the slots.
+    If no node gives one, return the reply that covers the most slots, of those
+    that name a primary for ``slot``, and the earliest of equals.  A node that
+    was cut off from the cluster still names itself the primary of its slots
+    after another node takes them over.  It can know only its own slots, or
+    still cover all of them, and then the URL can be what leads to it.  A node
+    that has just joined answers before it learns who owns the slots.
 
-    A node that is gone or never answers doesn't hold up a complete reply.  A
-    partial reply is returned once every node has answered or failed,
-    ``COMPLETE_REPLY_WAIT`` after the first one, or after ``within`` seconds.
+    A node that is gone or never answers doesn't hold up a complete reply from
+    a listed node.  Any other reply is returned once every node has answered or
+    failed, ``COMPLETE_REPLY_WAIT`` after the first one, or after ``within``
+    seconds.
     """
+
+    async def ask(node: TopologyNode) -> tuple[Slots, bool]:
+        return await node.slots(), node.name in listed
+
     loop = asyncio.get_running_loop()
     deadline = loop.time() + within
     nodes = list(nodes)
-    asking = [asyncio.create_task(node.slots()) for node in nodes]
+    asking = [asyncio.create_task(ask(node)) for node in nodes]
     best: Slots = {}
     failure: Exception | None = None
     try:
         async with asyncio.timeout_at(deadline) as limit:
             for answer in asyncio.as_completed(asking):
                 try:
-                    slots = await answer
+                    slots, is_listed = await answer
                 except (RedisError, OSError) as error:
                     failure = error
                     continue
-                if len(slots) == REDIS_CLUSTER_HASH_SLOTS:
+                if is_listed and len(slots) == REDIS_CLUSTER_HASH_SLOTS:
                     return slots
                 if slot in slots and not best:
                     limit.reschedule(min(deadline, loop.time() + COMPLETE_REPLY_WAIT))
@@ -125,7 +134,7 @@ async def read_slots(nodes: Iterable[TopologyNode], slot: int, within: float) ->
     ) from failure
 
 
-async def _close(nodes: list[TopologyNode], asking: list[asyncio.Task[Slots]]) -> None:
+async def _close(nodes: list[TopologyNode], asking: list[asyncio.Task[Any]]) -> None:
     """End the reads, then close the nodes.  A read that is cancelled while it
     closes its own connection can leave it open."""
     for task in asking:
