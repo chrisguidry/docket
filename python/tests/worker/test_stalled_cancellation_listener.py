@@ -161,7 +161,10 @@ async def test_cancellation_listener_reconnects_from_a_stalled_connection(
                 description="the cancellation listener to subscribe again",
             )
 
-        assert "Redis error in cancellation listener, reconnecting..." in caplog.text
+        [warning] = [r.message for r in caplog.records if "listener" in r.message]
+        assert warning.startswith(
+            "Redis error in cancellation listener, reconnecting... (ConnectionError: "
+        )
         assert pubsubs[0].stalled_reads < 10
         await cancel_a_running_task(docket, slow_task)
 
