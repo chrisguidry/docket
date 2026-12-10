@@ -6,6 +6,7 @@ import logging
 import os
 import socket
 import sys
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from functools import partial, wraps
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, Generator
@@ -17,9 +18,11 @@ import pytest
 from docket import Docket, Worker
 from docket._redis import RedisConnection
 from docket.strikelist import StrikeList
+from tests._cluster_processes import clusters_container
 from tests._container import (
     ACL_ENABLED,
     ACLCredentials,
+    BASE_IMAGE,
     BASE_VERSION,
     CLUSTER_ENABLED,
     PROVIDER_ENABLED,
@@ -115,13 +118,32 @@ if sys.platform != "win32" or TYPE_CHECKING:
     from tests._container import (
         build_cluster_image,
         cleanup_stale_containers,
-        run_cluster_container,
+        prepare_images,
+        running_cluster_container,
+        running_container,
         setup_acl,
         setup_cluster_acl,
         wait_for_cluster,
         wait_for_redis,
-        with_image_retry,
     )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtestloop(session: pytest.Session) -> None:
+    """Prepare the images before this process runs its first test, because a
+    test's time limit includes the fixtures that it sets up.  Nothing here runs
+    in the xdist controller, which runs no tests, or for --collect-only,
+    --fixtures, or a run that deselected every test.  xdist workers that find
+    no cluster image wait on build_cluster_image's lock while one builds it."""
+    if (
+        BASE_VERSION == "memory"
+        or session.config.getoption("collectonly")
+        or not session.items
+    ):
+        return
+
+    with closing(DockerClient.from_env()) as docker_client:
+        prepare_images(docker_client)
 
 
 @pytest.fixture(scope="session")
@@ -194,63 +216,49 @@ def redis_server(
         yield None
         return
 
-    docker_client = DockerClient.from_env()
-
-    # Clean up stale containers from previous runs
-    cleanup_stale_containers(docker_client)
-
     # Unique label per worker
     container_label = f"docket-test-{worker_id or 'main'}-{os.getpid()}"
 
-    # Determine base image
-    if BASE_VERSION.startswith("valkey-"):
-        base_image = f"valkey/valkey:{BASE_VERSION.replace('valkey-', '')}"
-    else:
-        base_image = f"redis:{BASE_VERSION}"
+    with closing(DockerClient.from_env()) as docker_client:
+        cleanup_stale_containers(docker_client)
 
-    container: Container
-    cluster_ports: tuple[int, ...] | None = None
+        if CLUSTER_ENABLED:
+            cluster_image = build_cluster_image(docker_client, BASE_IMAGE)
+            with running_cluster_container(
+                docker_client, cluster_image, container_label
+            ) as (container, cluster_ports):
+                wait_for_cluster(cluster_ports[0])
 
-    if CLUSTER_ENABLED:
-        cluster_image = build_cluster_image(docker_client, base_image)
-        container, cluster_ports = run_cluster_container(
-            docker_client,
-            cluster_image,
-            labels={
-                "source": "docket-unit-tests",
-                "container_label": container_label,
-            },
-        )
+                if ACL_ENABLED:
+                    setup_cluster_acl(cluster_ports, acl_credentials)
 
-        wait_for_cluster(cluster_ports[0])
+                yield container
+        else:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                redis_port = s.getsockname()[1]
 
-        if ACL_ENABLED:
-            setup_cluster_acl(cluster_ports, acl_credentials)
-    else:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind(("127.0.0.1", 0))
-            redis_port = s.getsockname()[1]
+            with running_container(
+                docker_client,
+                BASE_IMAGE,
+                container_label,
+                "docker-entrypoint.sh redis-server &",
+                ports={"6379/tcp": redis_port},
+            ) as container:
+                wait_for_redis(redis_port)
 
-        container = with_image_retry(docker_client.containers.run)(
-            base_image,
-            detach=True,
-            ports={"6379/tcp": redis_port},
-            labels={
-                "source": "docket-unit-tests",
-                "container_label": container_label,
-            },
-            auto_remove=True,
-        )
+                if ACL_ENABLED:
+                    setup_acl(redis_port, acl_credentials)
 
-        wait_for_redis(redis_port)
+                yield container
 
-        if ACL_ENABLED:
-            setup_acl(redis_port, acl_credentials)
 
-    try:
-        yield container
-    finally:
-        container.stop()
+@pytest.fixture(scope="session", autouse=True)
+def remove_clusters_container() -> Generator[None, None, None]:
+    """Remove the container that own_cluster's clusters run in, if any test
+    started one."""
+    yield
+    clusters_container.remove()
 
 
 @pytest.fixture(scope="session")
