@@ -170,7 +170,7 @@ async fn a_refused_auth_keeps_a_runs_events_arriving() {
 /// A connection, as the suite's user, to each node of the suite's server:
 /// the one server, the Sentinel primary, or each node of the cluster.  A
 /// cluster keeps its ACL users and its client list per node.
-async fn nodes(url: &str) -> Vec<RedisConnection> {
+pub async fn nodes(url: &str) -> Vec<RedisConnection> {
     let connect = |url: String| async move {
         let admin = Docket::builder("docket-test-admin", url).connect().await;
         admin.unwrap().redis().await.unwrap()
@@ -201,20 +201,25 @@ async fn users(nodes: &mut [RedisConnection]) -> [BasicAuth; 2] {
         .map(|when| BasicAuth::new(format!("docket-test-worker-{when}"), format!("{when}-pw")));
     for node in nodes.iter_mut() {
         for user in &users {
-            redis::cmd("ACL")
-                .arg("SETUSER")
-                .arg(user.username())
-                .arg("on")
-                .arg(format!(">{}", user.password()))
-                .arg("~*")
-                .arg("&*")
-                .arg("+@all")
-                .query_async::<()>(node)
-                .await
-                .unwrap();
+            allow(node, user).await;
         }
     }
     users
+}
+
+/// Gives `user` every permission on `node`.
+async fn allow(node: &mut RedisConnection, user: &BasicAuth) {
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(user.username())
+        .arg("on")
+        .arg(format!(">{}", user.password()))
+        .arg("~*")
+        .arg("&*")
+        .arg("+@all")
+        .query_async::<()>(node)
+        .await
+        .unwrap();
 }
 
 /// The users that the connections authenticated as one of `users` are
@@ -305,6 +310,44 @@ async fn a_worker_runs_tasks_before_and_after_a_rotation() {
 
     let second = docket.add(Echo::new("after")).await.unwrap();
     assert_eq!(within(10, second.result()).await.unwrap(), "after");
+    running.abort();
+}
+
+/// The docs promise that a wrong password in the URL shows up as a warning
+/// on every retry and does not end the worker.  The user appears once the
+/// worker has been refused, as when the deploy that creates it runs late.
+#[tokio::test]
+async fn a_worker_with_refused_credentials_retries_until_the_server_takes_them() {
+    let (logs, _guard) = Logs::capture();
+    let Some(suite) = std::env::var("DOCKET_TEST_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+    else {
+        return;
+    };
+    let name = format!("docket-test-{}", uuid::Uuid::now_v7());
+    let (scheme, host) = split(&suite)
+        .0
+        .split_once("://")
+        .map(|(scheme, host)| (scheme.to_owned(), host.to_owned()))
+        .unwrap();
+    let url = format!("{scheme}://{name}:late@{host}");
+    let docket = Docket::connect(&name, url).await.unwrap();
+    docket.register(|_ctx, args: Echo| async move { Ok::<_, std::io::Error>(args.text) });
+    let running = tokio::spawn(
+        worker(&docket)
+            .reconnection_delay(Duration::from_millis(50))
+            .run_forever(),
+    );
+    logs.wait_for("Redis is unavailable, retrying in").await;
+
+    let user = BasicAuth::new(name, "late".into());
+    for node in &mut nodes(&suite).await {
+        allow(node, &user).await;
+    }
+
+    let execution = docket.add(Echo::new("late")).await.unwrap();
+    assert_eq!(within(10, execution.result()).await.unwrap(), "late");
     running.abort();
 }
 

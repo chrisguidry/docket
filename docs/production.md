@@ -285,7 +285,10 @@ their own, such as a wrong password or host in the URL, or a key of the wrong
 type under the docket's prefix. Those show up as the same warning with a
 traceback on every retry, from the first poll onward, so alert on
 `docket_redis_disruptions` to catch them. Only an error from outside redis-py,
-a bug in docket or in a dependency, stops a running worker.
+a bug in docket or in a dependency, stops a running worker. With a wrong
+password for a cluster, Docket for Python raises when you enter the `Docket`,
+before a worker runs, while a Docket for Rust worker retries as it does on any
+other Redis.
 
 ### Authentication
 
@@ -350,41 +353,56 @@ receives it unless it streams, and the `docket` CLI doesn't expose it, so run wo
 
 ### ACL Configuration
 
-When using Redis ACLs with a restricted user, grant access to the key pattern matching your docket name.
+When using Redis ACLs with a restricted user, grant access to the keys and channels of your docket. These examples are for a docket named `orders`.
 
-**Standalone Redis:** Keys follow the pattern `{docket_name}:*`
+**Standalone Redis and Sentinel:** Keys and channels start with the docket's name, as in `orders:*`. Behind Sentinel, create the user on every data node, because a replica can become the primary.
 
 ```bash
-# Create a user with restricted permissions for a docket named "orders"
-ACL SETUSER docket-user on >secure-password ~orders:* &orders:* +@all
+# All commands (standalone and Sentinel)
+ACL SETUSER docket-user on >secure-password \
+  ~orders:* resetchannels &orders:* &orders:cancel:* \
+  +@all
 ```
 
-**Redis Cluster:** Keys are hash-tagged with curly braces `{docket_name}:*`
+**Redis Cluster:** Keys and channels start with the docket's name in curly braces, as in `{orders}:*`. Create the user on every node.
 
 ```bash
-# For cluster mode, the pattern includes the hash tag braces
-ACL SETUSER docket-user on >secure-password ~{orders}:* &{orders}:* +@all
+# All commands (cluster)
+ACL SETUSER docket-user on >secure-password \
+  ~{orders}:* resetchannels &{orders}:* &{orders}:cancel:* \
+  +@all
 ```
 
 The required permissions are:
 
-- **Key pattern**: `~{docket_name}:*` (standalone) or `~\{docket_name\}:*` (cluster) - matches all Redis keys used by Docket
-- **Channel pattern**: `&{docket_name}:*` (standalone) or `&\{docket_name\}:*` (cluster) - required for task cancellation pub/sub
-- **Commands**: `+@all` or the specific command categories Docket uses
+- **Key pattern**: `~orders:*` (standalone and Sentinel) or `~{orders}:*` (cluster) matches all Redis keys used by Docket
+- **Channel patterns**: `&orders:*` and `&orders:cancel:*` (standalone and Sentinel) or `&{orders}:*` and `&{orders}:cancel:*` (cluster) allow the pub/sub channels for task state, progress, and cancellation. Workers subscribe to the pattern `orders:cancel:*`, and Redis allows a pattern subscription only when the ACL lists that exact pattern, so `&orders:*` does not cover it.
+- **`resetchannels`**: Redis 6.2 gives a new user access to every channel, and refuses to add a channel pattern until `resetchannels` removes that access. Later versions accept it too.
+- **Commands**: `+@all`, or the command categories and commands in the examples below
 
-For production deployments, you may restrict to only the required command categories:
+For production deployments, you may restrict to only the required commands:
 
 ```bash
-# More restrictive command permissions (standalone)
+# Only the required commands (standalone)
 ACL SETUSER docket-user on >secure-password \
-  ~orders:* &orders:* \
-  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection
+  ~orders:* resetchannels &orders:* &orders:cancel:* \
+  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection \
+  +multi +exec
 
-# More restrictive command permissions (cluster)
+# Only the required commands (Sentinel)
 ACL SETUSER docket-user on >secure-password \
-  ~{orders}:* &{orders}:* \
-  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection
+  ~orders:* resetchannels &orders:* &orders:cancel:* \
+  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection \
+  +multi +exec +role
+
+# Only the required commands (cluster)
+ACL SETUSER docket-user on >secure-password \
+  ~{orders}:* resetchannels &{orders}:* &{orders}:cancel:* \
+  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection \
+  +cluster|slots
 ```
+
+Docket for Python needs `+multi` and `+exec` for its pipelines, except on a cluster. Docket for Rust needs `+role` behind Sentinel, to check that the server the Sentinels name is the primary. Both need `+cluster|slots` to find the nodes of a cluster. If your own code runs other commands through `docket.redis()`, grant those too.
 
 ### Valkey Support
 

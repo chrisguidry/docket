@@ -155,14 +155,24 @@ does not recover when the URL's node and every remembered node are gone.  A
 process that has never opened a subscription has no remembered nodes, so it
 opens every new connection from the URL's address.
 
-Every connection docket-rs opens to Redis gives up on a connect after 10
-seconds, and uses TCP keepalive to find a Redis that vanished without closing
-the connection.  As in pydocket, a command waits for Redis as long as it takes,
-because some of docket's Lua scripts, such as clearing a large docket, run for
-a long time.  Commands to a cluster retry up to 10 times, waiting from 10
-milliseconds to 1 second, so they survive the redirects of a slot migration.
-They wait about 5 seconds at most in all, less than a cluster failover takes,
-so a command sent during a failover fails, and a worker reconnects.
+Every connection docket-rs opens to a Redis server gives up on a connect after
+10 seconds, and uses TCP keepalive to find a Redis that vanished without
+closing the connection.  As in pydocket, a command waits for Redis as long as
+it takes, because some of docket's Lua scripts, such as clearing a large
+docket, run for a long time.  Commands to a cluster retry up to 10 times,
+waiting from 10 milliseconds to 1 second, so they survive the redirects of a
+slot migration.  They wait about 5 seconds at most in all, less than a cluster
+failover takes, so a command sent during a failover fails, and a worker
+reconnects.
+
+Opening a connection for commands to a cluster can take longer than 10 seconds
+while a node does not answer, because it connects to every node and asks one of
+them for the cluster's slots.  It gives up after 5 times the connection
+timeout, 50 seconds by default.  If it then tries the remembered nodes, that
+attempt can take as long again.  With a response timeout, that timeout limits
+each of these commands instead, except for `docket.redis()`, which never has
+one.
+
 `Docket::builder` changes each of these, and sets a response timeout:
 
 ```rust,no_run

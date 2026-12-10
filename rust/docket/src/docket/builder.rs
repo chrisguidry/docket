@@ -71,9 +71,11 @@ impl DocketBuilder {
         self
     }
 
-    /// How long a connect to Redis may take before it fails.  The default
-    /// is 10 seconds.  It does not reach the Sentinels of a
-    /// `redis+sentinel://` URL, whose connections keep redis-rs's own
+    /// How long a connect to a Redis server may take before it fails.  The
+    /// default is 10 seconds.  Opening a connection for commands to a cluster
+    /// connects to every node, and without a response timeout each attempt
+    /// fails after 5 times this.  The timeout does not reach the Sentinels of
+    /// a `redis+sentinel://` URL, whose connections keep redis-rs's own
     /// timeouts of 1 second to connect and 500 ms to answer.
     #[must_use]
     pub fn connection_timeout(mut self, timeout: Duration) -> Self {

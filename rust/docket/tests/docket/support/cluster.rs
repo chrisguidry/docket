@@ -49,6 +49,12 @@ impl Cluster {
 
     /// Answers every `CLUSTER SLOTS` with the nodes' proxies.
     pub fn announce(&self) {
+        self.announce_after(Duration::ZERO);
+    }
+
+    /// Answers every `CLUSTER SLOTS` with the nodes' proxies once `delay` has
+    /// passed.
+    pub fn announce_after(&self, delay: Duration) {
         let mut reply = format!("*{}\r\n", self.ranges.len());
         for (first, last, node) in &self.ranges {
             let port = self.nodes[node].address().port();
@@ -57,7 +63,10 @@ impl Cluster {
                 "*3\r\n:{first}\r\n:{last}\r\n*3\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$2\r\nid\r\n"
             );
         }
-        self.answer_slots(reply.as_bytes());
+        let reply = reply.as_bytes();
+        self.url.answer_slots_after(reply, delay);
+        self.nodes()
+            .for_each(|node| node.answer_slots_after(reply, delay));
     }
 
     /// Answers every `CLUSTER SLOTS` with `reply`, a RESP reply.

@@ -209,12 +209,19 @@ impl Proxy {
     /// Answers every `CLUSTER SLOTS` from now on with `reply`, a RESP reply,
     /// without sending it to Redis.  The latest reply wins.
     pub fn answer_slots(&self, reply: &[u8]) {
+        self.answer_slots_after(reply, Duration::ZERO);
+    }
+
+    /// Answers every `CLUSTER SLOTS` as `answer_slots` does, once `delay` has
+    /// passed.
+    pub fn answer_slots_after(&self, reply: &[u8], delay: Duration) {
         let rule = Rule::new(usize::MAX, Some(reply.to_vec()), |args| {
             args[0].eq_ignore_ascii_case(b"CLUSTER")
                 && args
                     .get(1)
                     .is_some_and(|arg| arg.eq_ignore_ascii_case(b"SLOTS"))
         });
+        let rule = Rule { delay, ..rule };
         self.state.lock().unwrap().rules.insert(0, rule);
     }
 

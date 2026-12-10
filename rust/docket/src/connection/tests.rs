@@ -220,10 +220,14 @@ mod credentials {
 }
 
 mod settings {
+    use std::net::SocketAddr;
     use std::time::Duration;
 
     use redis::{AsyncCommands, RedisResult};
     use rstest::rstest;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
 
     use super::super::{Backend, Settings, slots};
     use super::{channel, silent};
@@ -258,6 +262,52 @@ mod settings {
             .await
             .expect("the subscription gives up in time");
         assert!(subscribed.is_err());
+    }
+
+    /// A server that takes one connection, completes redis-rs's handshake, and
+    /// answers nothing after it.  The task ends when the client closes the
+    /// connection.
+    async fn silent_after_the_handshake() -> (SocketAddr, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut chunk = [0; 1024];
+            while let Ok(read @ 1..) = client.read(&mut chunk).await {
+                let setup = String::from_utf8_lossy(&chunk[..read]);
+                let replies = "+OK\r\n".repeat(setup.matches("SETINFO").count());
+                client.write_all(replies.as_bytes()).await.unwrap();
+            }
+        });
+        (address, serving)
+    }
+
+    /// The connect also closes what it had opened when it gives up.
+    #[rstest]
+    #[case::without_a_response_timeout(None)]
+    #[case::with_a_response_timeout(Some(Duration::from_millis(100)))]
+    #[tokio::test]
+    async fn a_cluster_connect_gives_up_on_a_node_that_goes_silent_after_the_handshake(
+        #[case] response_timeout: Option<Duration>,
+    ) {
+        let (address, serving) = silent_after_the_handshake().await;
+        let settings = Settings {
+            connection_timeout: Duration::from_millis(100),
+            response_timeout,
+            ..Settings::default()
+        };
+        let url = format!("redis+cluster://{address}");
+        let backend = Backend::open(&url, None, settings).unwrap();
+
+        let connected = tokio::time::timeout(Duration::from_secs(5), backend.connect())
+            .await
+            .expect("the connect gives up in time");
+
+        assert!(connected.is_err());
+        tokio::time::timeout(Duration::from_secs(5), serving)
+            .await
+            .expect("the connection closes")
+            .unwrap();
     }
 
     /// A slot move makes the cluster redirect commands to the slot's new
