@@ -70,7 +70,7 @@ async fn a_docket_runs_with_credentials_from_a_provider() {
 
 /// Gives the credentials in force when a connection subscribes, then each
 /// later set, the way a provider that refreshes a token does.
-struct Rotating(watch::Sender<BasicAuth>);
+pub struct Rotating(pub watch::Sender<BasicAuth>);
 
 impl StreamingCredentialsProvider for Rotating {
     fn subscribe(
@@ -94,7 +94,7 @@ fn refresh(rotations: &watch::Sender<BasicAuth>) {
 }
 
 /// Reads a run's events until it finishes, and returns whether it completed.
-async fn completes(mut events: Events) -> bool {
+pub async fn completes(mut events: Events) -> bool {
     while let Some(event) = events.next().await {
         if let Event::State(state) = event.unwrap()
             && state.state.is_terminal()
@@ -208,7 +208,7 @@ async fn users(nodes: &mut [RedisConnection]) -> [BasicAuth; 2] {
 }
 
 /// Gives `user` every permission on `node`.
-async fn allow(node: &mut RedisConnection, user: &BasicAuth) {
+pub async fn allow(node: &mut RedisConnection, user: &BasicAuth) {
     redis::cmd("ACL")
         .arg("SETUSER")
         .arg(user.username())
@@ -224,7 +224,10 @@ async fn allow(node: &mut RedisConnection, user: &BasicAuth) {
 
 /// The users that the connections authenticated as one of `users` are
 /// authenticated as, on every node, subscribed or not.
-async fn connected_as(nodes: &mut [RedisConnection], users: &[BasicAuth; 2]) -> BTreeSet<String> {
+pub async fn connected_as(
+    nodes: &mut [RedisConnection],
+    users: &[BasicAuth; 2],
+) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for node in nodes.iter_mut() {
         let listing: String = redis::cmd("CLIENT")
@@ -248,7 +251,7 @@ async fn connected_as(nodes: &mut [RedisConnection], users: &[BasicAuth; 2]) -> 
 
 /// Waits until every connection of `users` is authenticated as `user`, and
 /// fails with what they are if they are not within ten seconds.
-async fn settle(nodes: &mut [RedisConnection], users: &[BasicAuth; 2], user: &BasicAuth) {
+pub async fn settle(nodes: &mut [RedisConnection], users: &[BasicAuth; 2], user: &BasicAuth) {
     let expected = BTreeSet::from([user.username().to_owned()]);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -353,15 +356,16 @@ async fn a_worker_with_refused_credentials_retries_until_the_server_takes_them()
 
 /// A server without HELLO repeats its arguments in the error, and those are
 /// the provider's credentials.
+#[rstest::rstest]
+#[case::redis_7_and_later("'3' 'AUTH' 'bob' 'hunter2' ")]
+#[case::redis_6("`3`, `AUTH`, `bob`, `hunter2`, ")]
 #[tokio::test]
-async fn the_cancel_listener_logs_no_credentials_that_redis_repeats() {
+async fn the_cancel_listener_logs_no_credentials_that_redis_repeats(#[case] arguments: &str) {
     let (logs, _guard) = Logs::capture();
     let Some(proxy) = proxy().await else { return };
     let (url, provider) = split(&proxy.url());
-    proxy.always_fail_with(
-        "HELLO",
-        "ERR unknown command 'HELLO', with args beginning with: '3' 'AUTH' 'bob' 'hunter2' ",
-    );
+    let error = format!("ERR unknown command 'HELLO', with args beginning with: {arguments}");
+    proxy.always_fail_with("HELLO", &error);
     let docket = Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), url)
         .credentials_provider(provider)
         .connect()

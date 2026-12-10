@@ -17,6 +17,8 @@ mod claim_replies;
 #[cfg(feature = "cli")]
 mod cli;
 mod cluster;
+mod cluster_broken_subscriptions;
+mod cluster_url_options;
 mod concurrency;
 mod connection_settings;
 mod context;

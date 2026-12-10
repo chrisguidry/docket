@@ -284,13 +284,12 @@ same at-least-once delivery you get when a worker crashes.
 
 This covers every error redis-py raises, including ones that will not clear on
 their own, such as a wrong password or host in the URL, or a key of the wrong
-type under the docket's prefix. Those show up as the same warning with a
-traceback on every retry, from the first poll onward, so alert on
-`docket_redis_disruptions` to catch them. Only an error from outside redis-py,
-a bug in docket or in a dependency, stops a running worker. With a wrong
-password for a cluster, Docket for Python raises when you enter the `Docket`,
-before a worker runs, while a Docket for Rust worker retries as it does on any
-other Redis.
+type under the docket's prefix. The worker logs a warning on every retry for as
+long as those last, so alert on `docket_redis_disruptions` to catch them. Only an
+error from outside redis-py, a bug in docket or in a dependency, stops a running
+worker. With a wrong password for a cluster, Docket for Python raises when you
+enter the `Docket`, before a worker runs, while a Docket for Rust worker retries
+as it does on any other Redis.
 
 ### Authentication
 

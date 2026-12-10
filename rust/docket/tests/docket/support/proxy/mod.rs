@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use resp::{parse_command, reply_end};
@@ -41,6 +42,9 @@ struct State {
     /// name.  A client writes a pipeline at once and waits for its replies,
     /// so a small pipeline arrives in one read.
     batches: std::collections::HashMap<String, usize>,
+    /// Keeps the commands with this upper-case name from Redis while it is
+    /// set, with everything after them on their connections.
+    held: watch::Sender<Option<String>>,
     /// Ends every subscribed connection, and only those.
     drop_subscribers: Arc<tokio::sync::Notify>,
 }
@@ -150,6 +154,18 @@ impl Proxy {
         let mut state = self.state.lock().unwrap();
         state.cut = false;
         state.silent = false;
+    }
+
+    /// Holds every command named `command` back from Redis, and what its
+    /// connection sends after it, until `release`.  Other connections work.
+    pub fn hold(&self, command: &str) {
+        let command = command.to_ascii_uppercase();
+        self.state.lock().unwrap().held.send_replace(Some(command));
+    }
+
+    /// Sends Redis what `hold` held back.
+    pub fn release(&self) {
+        self.state.lock().unwrap().held.send_replace(None);
     }
 
     /// Drops every connection that has subscribed to a channel, as if Redis
@@ -446,12 +462,15 @@ async fn commands(
                 pending.push_back(Pending::Injected(error));
             }
         }
-        {
+        let mut held = {
             let mut state = state.lock().unwrap();
-            for name in names {
-                *state.batches.entry(name).or_default() += 1;
+            for name in &names {
+                *state.batches.entry(name.clone()).or_default() += 1;
             }
-        }
+            state.held.subscribe()
+        };
+        let passes = |held: &Option<String>| !held.iter().any(|name| names.contains(name));
+        let _ = held.wait_for(passes).await;
         if !forward.is_empty() && server.write_all(&forward).await.is_err() {
             break;
         }

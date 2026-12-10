@@ -69,17 +69,6 @@ fn own_commands(docket: Docket) -> BoxFuture<'static, docket::Result<()>> {
     async move { docket.snapshot().await.map(drop) }.boxed()
 }
 
-/// A docket of the test's own on `cluster` with no response timeout, as by
-/// default.
-async fn cluster_docket(cluster: &Cluster, connection_timeout: Duration) -> Docket {
-    let url = format!("redis+cluster://{}", cluster.url.address());
-    Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), url)
-        .connection_timeout(connection_timeout)
-        .connect()
-        .await
-        .unwrap()
-}
-
 /// To open a cluster connection, redis-rs sends commands after each
 /// handshake: a PING to every node, and `CLUSTER SLOTS` to one of them.  A
 /// node can stop answering between the handshake and either command.  The
@@ -103,7 +92,9 @@ async fn a_cluster_connect_ends_when_a_node_goes_silent_after_the_handshake(
     let Some(cluster) = Cluster::start().await else {
         return;
     };
-    let docket = cluster_docket(&cluster, Duration::from_millis(200)).await;
+    let docket = cluster
+        .docket_without_a_response_timeout(Duration::from_millis(200))
+        .await;
     go_silent(&cluster, &docket);
 
     let connected = tokio::time::timeout(Duration::from_secs(5), connect(docket)).await;
@@ -120,7 +111,7 @@ async fn a_cluster_connect_outlasts_a_remembered_node_that_never_answers() {
         return;
     };
     let timeout = Duration::from_millis(500);
-    let docket = cluster_docket(&cluster, timeout).await;
+    let docket = cluster.docket_without_a_response_timeout(timeout).await;
     let execution = docket.add(Noop).await.unwrap();
     drop(execution.subscribe().await.unwrap());
     cluster.url.cut();

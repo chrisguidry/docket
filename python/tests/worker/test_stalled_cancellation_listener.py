@@ -13,7 +13,7 @@ from typing import Any, AsyncGenerator, Iterator
 from unittest.mock import patch
 
 import pytest
-from redis.exceptions import ConnectionError, ResponseError
+from redis.exceptions import ConnectionError, NoPermissionError, ResponseError
 
 import docket._subscription
 from docket import Docket, Worker
@@ -167,6 +167,26 @@ async def test_cancellation_listener_reconnects_from_a_stalled_connection(
         )
         assert pubsubs[0].stalled_reads < 10
         await cancel_a_running_task(docket, slow_task)
+
+
+async def test_the_cancel_listener_logs_why_redis_refused_it(
+    docket: Docket, worker: Worker, caplog: pytest.LogCaptureFixture
+):
+    error = NoPermissionError("no access to the channel")
+
+    with patch.object(RedisConnection, "pubsub", side_effect=error):
+        async with running(worker):
+            await wait_until(
+                lambda: "cancellation listener" in caplog.text,
+                timeout=10.0,
+                description="the cancellation listener to fail",
+            )
+
+    [warning, *_] = [r.message for r in caplog.records if "listener" in r.message]
+    assert warning == (
+        "Redis error in cancellation listener, reconnecting... "
+        "(NoPermissionError: no access to the channel)"
+    )
 
 
 @pytest.mark.parametrize(

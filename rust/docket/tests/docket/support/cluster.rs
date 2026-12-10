@@ -47,6 +47,23 @@ impl Cluster {
         self.announce();
     }
 
+    /// Takes a node that does not own the docket's slot out of the cluster,
+    /// and returns its proxy.  Another node that does not own the docket's
+    /// slot gets its slots.
+    pub fn remove_bystander(&mut self, docket: &Docket) -> Proxy {
+        let owner = self.owner_address(docket).clone();
+        let mut others = self.nodes.keys().filter(|node| **node != owner).cloned();
+        let (left, heir) = (others.next().unwrap(), others.next().unwrap());
+        for (_, _, node) in &mut self.ranges {
+            if *node == left {
+                node.clone_from(&heir);
+            }
+        }
+        let proxy = self.nodes.remove(&left).unwrap();
+        self.announce();
+        proxy
+    }
+
     /// Answers every `CLUSTER SLOTS` with the nodes' proxies.
     pub fn announce(&self) {
         self.announce_after(Duration::ZERO);
@@ -105,6 +122,17 @@ impl Cluster {
     /// test wait out a node that never answers.
     pub async fn docket(&self) -> Docket {
         self.docket_with(|builder| builder).await
+    }
+
+    /// A docket of the test's own on the cluster with no response timeout, as
+    /// by default.
+    pub async fn docket_without_a_response_timeout(&self, connection_timeout: Duration) -> Docket {
+        let url = format!("redis+cluster://{}", self.url.address());
+        Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), url)
+            .connection_timeout(connection_timeout)
+            .connect()
+            .await
+            .unwrap()
     }
 
     /// A docket of the test's own on the cluster, with the settings

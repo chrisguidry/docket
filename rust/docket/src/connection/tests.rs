@@ -57,6 +57,27 @@ async fn a_tls_connect_reaches_the_network() {
     assert!(error.is_connection_refusal(), "{error}");
 }
 
+/// A TLS client speaks first, and the first byte of its handshake is 22.
+#[cfg(feature = "tls-ring")]
+#[rstest]
+#[case::standalone("rediss")]
+#[case::cluster("rediss+cluster")]
+#[tokio::test]
+async fn a_subscription_uses_the_urls_tls(#[case] scheme: &str) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let backend = open(&format!("{scheme}://{address}"), None).unwrap();
+    let first_byte = async {
+        let (mut client, _) = listener.accept().await.unwrap();
+        tokio::io::AsyncReadExt::read_u8(&mut client).await.unwrap()
+    };
+
+    tokio::select! {
+        byte = first_byte => assert_eq!(byte, 22),
+        _ = backend.subscribe(channel()) => panic!("the server never answers"),
+    }
+}
+
 /// The address of a server that accepts connections and never answers.
 pub(super) async fn silent() -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
