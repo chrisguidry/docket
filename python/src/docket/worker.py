@@ -59,6 +59,7 @@ from .dependencies._concurrency import PARKED_DEPTH_BATCH, parked_depth
 from .dependencies._perpetual import perpetual_is_live
 from .dependencies._resolution import (
     detect_single_conflicts,
+    prepare_task_arguments,
     validate_worker_dependencies,
 )
 from .docket import (
@@ -1148,21 +1149,20 @@ class Worker:
                         for k, v in dependencies.items()
                         if not k.startswith("__worker_dep__")
                     }
-                    final_kwargs = {**execution.kwargs, **task_dependencies}
-
+                    final_args, final_kwargs = prepare_task_arguments(
+                        execution, task_dependencies
+                    )
                     # Check for a Runtime dependency (e.g., Timeout) that controls execution
                     runtime = get_single_dependency_of_type(dependencies, Runtime)
                     if runtime:
                         result = await runtime.run(
                             execution,
                             execution.function,
-                            execution.args,
+                            final_args,
                             final_kwargs,
                         )
                     else:
-                        result = await execution.function(
-                            *execution.args, **final_kwargs
-                        )
+                        result = await execution.function(*final_args, **final_kwargs)
 
                     duration = log_context["duration"] = time.time() - start
                     TASKS_SUCCEEDED.add(1, counter_labels)

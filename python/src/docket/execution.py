@@ -38,6 +38,7 @@ from uncalled_for.introspection import (
 )
 
 from . import _unpickling as unpickling
+from ._execution_arguments import bind_task_arguments
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
 from ._execution_state import ExecutionState
 from ._execution_scripts import _claim, _schedule, _terminal
@@ -482,11 +483,10 @@ class Execution:
 
         The caller may leave out a parameter whose value a dependency supplies,
         including an ``Annotated`` one with no default, because the worker
-        resolves it.  Any other missing parameter raises ``TypeError``, as
-        calling the task would.
+        resolves it. Any other missing parameter raises ``TypeError``.
         """
         signature = get_signature(self.function)
-        bound = signature.bind_partial(*self.args, **self.kwargs)
+        bound = bind_task_arguments(signature, self.args, self.kwargs)
         supplied = uncalled_for.get_dependency_parameters(self.function)
         for name, parameter in signature.parameters.items():
             if (

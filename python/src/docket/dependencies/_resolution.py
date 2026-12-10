@@ -189,6 +189,46 @@ def _parameter_defaults(function: Any) -> dict[str, Any]:
     }
 
 
+def prepare_task_arguments(
+    execution: Execution, task_dependencies: dict[str, Any]
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Supply resolved positional-only dependencies without moving caller arguments."""
+    kwargs = {**execution.kwargs, **task_dependencies}
+    positional = [
+        parameter
+        for parameter in get_signature(execution.function).parameters.values()
+        if parameter.kind is inspect.Parameter.POSITIONAL_ONLY
+    ]
+    # Only resolved values can fill positional slots. Same-named caller
+    # keywords belong to **kwargs and must survive the positional injection.
+    injected = task_dependencies.keys()
+    last = max(
+        (
+            index
+            for index, parameter in enumerate(positional)
+            if parameter.name in injected
+        ),
+        default=-1,
+    )
+    if last < len(execution.args):
+        return execution.args, kwargs
+
+    # Validate missing ordinary required arguments and malformed caller input
+    # before filling any omitted defaults in the positional prefix.
+    execution.bind_arguments()
+    args = list(execution.args)
+    for parameter in positional[len(args) : last + 1]:
+        if parameter.name in injected:
+            args.append(task_dependencies[parameter.name])
+            if parameter.name in execution.kwargs:
+                kwargs[parameter.name] = execution.kwargs[parameter.name]
+            else:
+                kwargs.pop(parameter.name)
+        else:
+            args.append(parameter.default)
+    return tuple(args), kwargs
+
+
 @asynccontextmanager
 async def resolved_dependencies(
     worker: Worker, execution: Execution
@@ -216,8 +256,13 @@ async def resolved_dependencies(
                             arguments[slot] = FailedDependency(name, error)
 
                     parameters = get_dependency_parameters(execution.function)
+                    signature = get_signature(execution.function)
                     for parameter, dependency in parameters.items():
-                        if parameter in execution.kwargs:
+                        if (
+                            parameter in execution.kwargs
+                            and signature.parameters[parameter].kind
+                            is not inspect.Parameter.POSITIONAL_ONLY
+                        ):
                             arguments[parameter] = execution.kwargs[parameter]
                             continue
 
