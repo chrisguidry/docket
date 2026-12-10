@@ -139,6 +139,32 @@ async def test_a_cancelled_caller_does_not_end_a_read_that_others_share():
         assert await replacement.topology_reads() - before == 1
 
 
+async def test_a_subscription_waiting_for_a_read_fails_when_the_connection_closes():
+    """Closing the connection ends the read.  The subscription must not then
+    open at the URL's address, where nothing would close it."""
+    async with (
+        own_cluster(nodes=1, replicas=0) as first,
+        own_cluster(nodes=1, replicas=0) as second,
+        forwarder(first.nodes[0].port) as address,
+    ):
+        url = f"redis+cluster://localhost:{address.port}"
+        async with RedisConnection(url) as connection:
+            address.target_port = second.nodes[0].port
+            # Hold back the read until the connection closes
+            address.delay = 0.5
+            await first.nodes[0].shut_down()
+
+            async def listen() -> None:
+                async with connection.subscription(channels=["{a}:c"]) as subscription:
+                    await subscription.get_message(timeout=None)
+
+            listening = asyncio.create_task(listen())
+            await asyncio.sleep(0.25)
+
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(listening, timeout=5)
+
+
 async def test_publishes_after_the_slots_owner_is_replaced():
     """The first PUBLISH after the change can fail, and it makes the next one
     go to the new owner."""

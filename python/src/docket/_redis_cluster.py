@@ -319,6 +319,10 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
     def client_for(self, channel: str | None) -> Redis:
         """The client for the primary that owns ``channel``'s hash slot, or for
         the URL's address when ``channel`` is None or its owner isn't known."""
+        if self._closed:
+            # A subscription that was waiting for a topology read gets here
+            # after aclose(), and nothing would close a client made for it.
+            raise ConnectionError("The Redis connection is closed")
         node = self.owner(channel) or self._cluster.url_node
         entry = self._clients.get(node.name)
         if entry is None:
