@@ -9,13 +9,15 @@
 //! after a subscription fails to open or loses its connection.  A read asks
 //! every remembered node and the URL's address at once, because either the
 //! URL's address or all of the remembered nodes can be gone.  It takes the
-//! first reply that covers every slot, so a node that is gone or never answers
-//! doesn't hold up a complete reply.
+//! first reply that covers every slot and comes from a node that the last
+//! complete reply listed, so a node that is gone or never answers doesn't hold
+//! up such a reply.
 //!
-//! A node that was cut off from the cluster can know only its own slots, and
-//! still names itself their primary after another node takes them over.  So a
-//! read uses a partial reply only when no node gives a complete one within
-//! [`COMPLETE_REPLY_WAIT`] of the first partial one.
+//! A node that was cut off from the cluster still names itself the primary of
+//! its slots after another node takes them over.  It can know only its own
+//! slots, or still cover all of them, and then the URL can be what leads to
+//! it.  So a read uses any other reply only when no listed node gives a
+//! complete one within [`COMPLETE_REPLY_WAIT`] of the first reply.
 //!
 //! redis-rs follows the redirects that commands get, and doesn't report them.
 //! So [`Topology::moved`] takes a reply that came back with a command on the
@@ -47,15 +49,24 @@ const SHARES: u32 = 3;
 /// How many hash slots a cluster has.
 const SLOTS: usize = 16384;
 
-/// How long a read waits for a complete reply once a partial reply names the
-/// slot's primary.  A cluster that leaves slots unassigned has no complete
-/// reply to give, so without this limit one node that never answers would make
-/// every read of that cluster last until its deadline.
+/// How long a read waits for a complete reply from a listed node once another
+/// reply names the slot's primary.  A cluster that leaves slots unassigned has
+/// no complete reply to give, so without this limit one node that never answers
+/// would make every read of that cluster last until its deadline.
 const COMPLETE_REPLY_WAIT: Duration = Duration::from_secs(1);
 
 /// How long a finished read counts for other subscriptions that the same
 /// event broke.
 const RECENT: Duration = Duration::from_secs(1);
+
+/// How long one subscription's check of the slot's owner, by
+/// [`Topology::moved`], counts for the others that open on that owner.
+///
+/// Without it, every `result()` would cost the owner a `CLUSTER SLOTS`.  It
+/// gives up little: a subscription that opens this soon after a confirmed one
+/// is in the same position as that one, which is already open and doesn't move
+/// when the slot does.
+const CONFIRMED: Duration = Duration::from_secs(1);
 
 pub(crate) struct Topology {
     /// The URL's address, with the credentials, TLS, and TCP settings that
@@ -84,6 +95,16 @@ struct State {
     reads: u64,
     /// When the last of those was.
     read_at: Option<Instant>,
+    /// The last check that found the same owner, unless one of those came
+    /// after it.
+    confirmed: Option<Confirmed>,
+}
+
+/// That the node with the ID `owner_id` still owned `slot`.
+struct Confirmed {
+    slot: Slot,
+    owner_id: String,
+    at: Instant,
 }
 
 /// What one node's `CLUSTER SLOTS` reply says.
@@ -169,20 +190,40 @@ impl Topology {
     ///
     /// If so, the next subscription uses `reply`, even a partial one.  A read
     /// could end with the old owner's reply again, because a node that left the
-    /// cluster can give a complete reply that is out of date.
+    /// cluster can give a complete reply that is out of date.  If `reply` names
+    /// `owner_id`, that counts as a check for [`Topology::confirmed`].
     pub fn moved(&self, key: &str, owner_id: &str, reply: Value) -> bool {
         let slot = Slot::for_key(key);
         let ranges = ranges(reply).unwrap_or_default();
-        let Some(owner) = primary_of(&ranges, slot)
-            .filter(|owner| owner.id.as_deref().is_some_and(|id| id != owner_id))
+        let Some((owner, id)) =
+            primary_of(&ranges, slot).and_then(|owner| Some((owner, owner.id.as_deref()?)))
         else {
             return false;
         };
+        if id == owner_id {
+            self.state().confirmed = Some(Confirmed {
+                slot,
+                owner_id: owner_id.to_owned(),
+                at: Instant::now(),
+            });
+            return false;
+        }
         // redis-rs doesn't say which node answered.  A reply that leaves out
         // the hosts comes from nodes that share one, which is the URL's.
         let known = Known::new(&self.url, slot, owner, &ranges);
         self.state().finish(Some(known));
         true
+    }
+
+    /// Whether [`Topology::moved`] found within the last [`CONFIRMED`] that
+    /// `key`'s slot still belongs to `owner_id`.
+    pub fn confirmed(&self, key: &str, owner_id: &str) -> bool {
+        let slot = Slot::for_key(key);
+        self.state().confirmed.as_ref().is_some_and(|confirmed| {
+            confirmed.slot == slot
+                && confirmed.owner_id == owner_id
+                && confirmed.at.elapsed() < CONFIRMED
+        })
     }
 
     /// Makes the next subscription read the topology, after a subscription
@@ -230,10 +271,12 @@ impl Topology {
         if self.state().reads != reads {
             return;
         }
-        let asking = [self.url.clone()]
-            .into_iter()
-            .chain(self.remembered())
-            .map(|node| ask(node, slot, credentials));
+        let complete = self.state().complete.clone();
+        let nodes = [self.url.clone()].into_iter().chain(self.remembered());
+        let asking = nodes.map(|node| {
+            let listed = includes(&complete, &node);
+            async move { Ok((ask(node, slot, credentials).await?, listed)) }
+        });
         let known = most_complete(asking.collect(), deadline).await;
         self.state().finish(known);
     }
@@ -254,6 +297,7 @@ impl State {
     fn finish(&mut self, found: Option<Known>) {
         self.reads += 1;
         self.read_at = Some(Instant::now());
+        self.confirmed = None;
         if let Some(found) = found {
             if found.is_complete() {
                 self.complete.clone_from(&found.nodes);
@@ -264,20 +308,22 @@ impl State {
     }
 }
 
-/// The first answer that covers every slot.  If none has come by `deadline`, or
-/// [`COMPLETE_REPLY_WAIT`] after the first partial one, or every node has
-/// answered or failed, the one that covers the most, and the earliest of
-/// equals.  Returning drops the other requests, which closes their
-/// connections.
+/// The first answer that covers every slot and comes from a listed node, which
+/// each answer says.  If none has come by `deadline`, or
+/// [`COMPLETE_REPLY_WAIT`] after the first answer, or every node has answered
+/// or failed, the one that covers the most, and the earliest of equals.
+/// Returning drops the other requests, which closes their connections.
+///
+/// The first read asks only the URL's address, so it ends with that answer.
 async fn most_complete(
-    mut asking: FuturesUnordered<impl Future<Output = RedisResult<Known>>>,
+    mut asking: FuturesUnordered<impl Future<Output = RedisResult<(Known, bool)>>>,
     mut deadline: tokio::time::Instant,
 ) -> Option<Known> {
     let mut best: Option<Known> = None;
     while let Ok(Some(answer)) = timeout_at(deadline, asking.next()).await {
         match answer {
-            Ok(known) if known.is_complete() => return Some(known),
-            Ok(known) => {
+            Ok((known, true)) if known.is_complete() => return Some(known),
+            Ok((known, _)) => {
                 if best.is_none() {
                     deadline = deadline.min(tokio::time::Instant::now() + COMPLETE_REPLY_WAIT);
                 }
@@ -316,15 +362,20 @@ fn learn(answered: &Client, slot: Slot, reply: Value) -> RedisResult<Known> {
     Ok(Known::new(answered, slot, owner, &ranges))
 }
 
+/// Whether one of `clients` has the address of `client`.  A host name and the
+/// IP address that it resolves to are different addresses here.
+fn includes(clients: &[Client], client: &Client) -> bool {
+    let address = client.get_connection_info().addr();
+    clients
+        .iter()
+        .any(|known| known.get_connection_info().addr() == address)
+}
+
 /// One client for each address.
 fn distinct(clients: impl Iterator<Item = Client>) -> Vec<Client> {
     let mut distinct: Vec<Client> = Vec::new();
     for client in clients {
-        let address = client.get_connection_info().addr();
-        if !distinct
-            .iter()
-            .any(|known| known.get_connection_info().addr() == address)
-        {
+        if !includes(&distinct, &client) {
             distinct.push(client);
         }
     }

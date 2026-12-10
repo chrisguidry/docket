@@ -205,9 +205,12 @@ impl Subscription {
         }
     }
 
-    /// Whether [`Subscription::moved`] has an owner to compare with.
-    pub fn knows_owner(&self) -> bool {
-        self.owner.is_some()
+    /// Whether [`Subscription::moved`] has an owner to compare with, and no
+    /// other subscription has just confirmed that owner.
+    pub fn has_unconfirmed_owner(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| !owner.topology.confirmed(&owner.key, &owner.id))
     }
 
     /// Whether the slot has another owner than when the subscription opened,

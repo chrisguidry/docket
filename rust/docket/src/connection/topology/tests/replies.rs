@@ -16,8 +16,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
 
-use super::super::{Known, SHARES, SLOTS, Topology};
+use super::super::{COMPLETE_REPLY_WAIT, Known, SHARES, SLOTS, Topology};
 use super::address;
+use crate::telemetry::tests::Logs;
 
 /// A key in slot 0.
 const KEY: &str = "06S";
@@ -131,6 +132,57 @@ async fn a_topology_read_prefers_the_reply_that_is(
     assert!(remembered.contains(&address(&used.client)));
 }
 
+/// The URL can name a primary that was cut off from the cluster and still
+/// covers every slot, or a discovery endpoint that no topology lists.
+#[rstest]
+#[case::complete_one_from_a_listed_node((0, 16383, LATER), true)]
+#[case::partial_one((0, 5460, LATER), false)]
+#[case::silent_one((0, 16383, NEVER), false)]
+#[tokio::test]
+async fn a_complete_reply_from_an_unlisted_node_loses_only_to_a(
+    #[case] listed: Answer,
+    #[case] uses_listed: bool,
+) {
+    let (listed, unlisted) = (node(listed).await, node((0, 16383, SOON)).await);
+    let topology = remembering(&unlisted, &[&listed], NEVER);
+
+    let route = timeout(Duration::from_secs(5), topology.route(KEY, None)).await;
+
+    let used = if uses_listed { &listed } else { &unlisted };
+    let owner = route.unwrap().owner.unwrap();
+    assert_eq!(address(&owner), address(&used.client));
+}
+
+/// Nothing is listed yet, and no other node could give a better reply.
+#[tokio::test]
+async fn the_first_read_does_not_wait_after_the_urls_reply() {
+    let url = node((0, 16383, SOON)).await;
+    let topology = Topology::new(url.client.clone(), NEVER);
+
+    let route = timeout(COMPLETE_REPLY_WAIT, topology.route(KEY, None)).await;
+
+    assert!(route.unwrap().owner.is_some());
+}
+
+/// The last topology lists the URL's node by its IP address, so the read asks
+/// it under both names.
+#[tokio::test]
+async fn a_url_with_a_host_name_does_not_hold_up_a_read() {
+    let url = node((0, 16383, SOON)).await;
+    let silent = node((0, 16383, NEVER)).await;
+    let name = address(&url.client).replace("127.0.0.1", "localhost");
+    let named = Node {
+        client: Client::open(format!("redis://{name}")).unwrap(),
+        opened: Arc::clone(&url.opened),
+        open: Arc::clone(&url.open),
+    };
+    let topology = remembering(&named, &[&url, &silent], NEVER);
+
+    let route = timeout(COMPLETE_REPLY_WAIT, topology.route(KEY, None)).await;
+
+    assert!(route.unwrap().owner.is_some());
+}
+
 /// The remembered nodes are the way back to the rest of the cluster after a
 /// moment in which only a node that was cut off from it answers.
 #[tokio::test]
@@ -174,6 +226,23 @@ async fn a_topology_read_fails_when_no_reply_names_a_primary_for_the_slot() {
     let route = timeout(Duration::from_secs(5), topology.route(KEY, None)).await;
 
     assert!(route.unwrap().owner.is_none());
+}
+
+/// tracing decides whether a log statement is on when a thread first reaches it,
+/// and that can be the thread of another test, which captures nothing.  Starting
+/// a capture decides again for every statement reached so far.  So the first
+/// capture has a read reach the statement, and the second turns it on.
+#[tokio::test]
+async fn a_topology_read_logs_why_a_node_gave_no_topology() {
+    let other = node((1, 16383, SOON)).await;
+    let topology = Topology::new(other.client.clone(), NEVER);
+    let (_, _reaching) = Logs::capture();
+    topology.route(KEY, None).await;
+    let (logs, _guard) = Logs::capture();
+
+    topology.route(KEY, None).await;
+
+    assert!(logs.contains("a cluster node gave no topology"));
 }
 
 /// Waits until `nodes` have no open connections, after each had one.

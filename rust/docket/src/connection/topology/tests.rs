@@ -281,6 +281,11 @@ fn owned_by(id: &str, port: i64, last: i64) -> Value {
 #[case::another_owner(owned_by("new", 7001, 16383), true, Some("10.0.0.1:7001"))]
 #[case::another_owner_in_a_partial_reply(owned_by("new", 7001, 99), true, Some("10.0.0.1:7001"))]
 #[case::the_same_owner(owned_by("old", 7001, 16383), false, None)]
+#[case::an_owner_with_no_id(one_range(
+    Value::Int(0),
+    Value::Int(16383),
+    Value::Array(vec![text("10.0.0.1"), Value::Int(7001)]),
+), false, None)]
 #[case::no_owner(Value::Array(vec![]), false, None)]
 #[case::an_error(Value::Nil, false, None)]
 #[tokio::test]
@@ -297,4 +302,37 @@ async fn the_next_subscription_opens_on_the_owner_that_the_reply_names(
 
     let owner = topology.route("06S", None).await.owner;
     assert_eq!(owner.as_ref().map(address).as_deref(), expected);
+}
+
+/// A topology whose "06S", in slot 0, was just confirmed to belong to "old".
+fn confirmed() -> super::Topology {
+    let client = Client::open("redis://discovery:6379").unwrap();
+    let topology = super::Topology::new(client, Duration::from_secs(30));
+    assert!(!topology.moved("06S", "old", owned_by("old", 7001, 16383)));
+    topology
+}
+
+#[rstest]
+#[case::soon_after("06S", "old", Duration::ZERO, true)]
+#[case::later("06S", "old", Duration::from_millis(1100), false)]
+#[case::of_another_owner("06S", "new", Duration::ZERO, false)]
+#[case::of_another_slot("channel", "old", Duration::ZERO, false)]
+#[tokio::test]
+async fn a_check_of_the_owner_counts_for_a_subscription(
+    #[case] key: &str,
+    #[case] owner_id: &str,
+    #[case] age: Duration,
+    #[case] expected: bool,
+) {
+    let topology = confirmed();
+    tokio::time::sleep(age).await;
+    assert_eq!(topology.confirmed(key, owner_id), expected);
+}
+
+/// The read follows a lost connection, and its reply can name an old owner.
+#[test]
+fn a_check_of_the_owner_does_not_outlast_the_next_read() {
+    let topology = confirmed();
+    topology.state().finish(None);
+    assert!(!topology.confirmed("06S", "old"));
 }

@@ -134,7 +134,7 @@ pub(super) async fn subscribe(docket: &Docket, key: &str) -> Result<Events> {
         let pubsub = docket.backend().subscribe(topics.clone()).await?;
         // Reading after the subscription is confirmed means no change can fall
         // between the read and the first message.
-        let mut saved = read(docket, key, check && pubsub.knows_owner()).await?;
+        let mut saved = read(docket, key, check && pubsub.has_unconfirmed_owner()).await?;
         let slots = saved.slots.take();
         if !slots.is_some_and(|slots| pubsub.moved(slots)) {
             break (pubsub, saved);

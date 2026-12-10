@@ -21,10 +21,10 @@ from redis.utils import str_if_bytes
 # The hosts in a CLUSTER SLOTS reply that mean the host that sent it
 ANSWERING_HOST = {None, "", "0.0.0.0", "::"}
 
-# How long, in seconds, a read waits for a complete reply once a partial reply
-# names the slot's primary.  A cluster that leaves slots unassigned has no
-# complete reply to give, so without this limit one node that never answers
-# would make every read of that cluster last until its own time limit.
+# How long, in seconds, a read waits for a complete reply from a listed node once
+# another reply names the slot's primary.  A cluster that leaves slots unassigned
+# has no complete reply to give, so without this limit one node that never
+# answers would make every read of that cluster last until its own time limit.
 COMPLETE_REPLY_WAIT = 1.0
 
 # The nodes that serve each hash slot, with the primary first

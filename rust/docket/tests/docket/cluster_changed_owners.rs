@@ -48,13 +48,21 @@ async fn subscribed(docket: &Docket) -> (Execution<String>, Events) {
     (execution, events)
 }
 
+/// The same, once the earlier subscription's check of the slot's owner no
+/// longer counts for the next one.
+async fn subscribed_a_while_ago(docket: &Docket) -> (Execution<String>, Events) {
+    let subscribed = subscribed(docket).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    subscribed
+}
+
 #[tokio::test]
 async fn a_subscription_follows_a_failover_that_a_command_found() {
     let Some(mut cluster) = Cluster::start().await else {
         return;
     };
     let docket = cluster.docket().await;
-    let (execution, _earlier) = subscribed(&docket).await;
+    let (execution, _earlier) = subscribed_a_while_ago(&docket).await;
     let _old = cluster.replace_owner(&docket).await;
     execution.status().await.unwrap();
 
@@ -71,7 +79,7 @@ async fn a_subscription_follows_a_failover_that_it_finds_itself() {
         return;
     };
     let docket = cluster.docket().await;
-    let (execution, _earlier) = subscribed(&docket).await;
+    let (execution, _earlier) = subscribed_a_while_ago(&docket).await;
     let _old = cluster.replace_owner(&docket).await;
 
     let events = execution.subscribe().await.unwrap();
@@ -87,7 +95,7 @@ async fn subscriptions_that_open_on_the_old_primary_together_all_follow_the_fail
         return;
     };
     let docket = cluster.docket().await;
-    let (execution, _earlier) = subscribed(&docket).await;
+    let (execution, _earlier) = subscribed_a_while_ago(&docket).await;
     let old = cluster.replace_owner(&docket).await;
     let new = cluster.owner(&docket);
     new.hold("HGETALL");
@@ -110,7 +118,7 @@ async fn a_run_that_ends_while_its_subscription_moves_is_reported() {
         return;
     };
     let docket = cluster.docket().await;
-    let (execution, _earlier) = subscribed(&docket).await;
+    let (execution, _earlier) = subscribed_a_while_ago(&docket).await;
     let _old = cluster.replace_owner(&docket).await;
     let new = cluster.owner(&docket);
     new.hold("SUBSCRIBE");
@@ -206,6 +214,22 @@ async fn a_result_arrives_when_the_user_may_no_longer_ask_for_the_slots() {
 
     hear_the_run(&others, vec![events]).await;
     assert_eq!(within(10, execution.result()).await.unwrap(), "hello");
+}
+
+#[tokio::test]
+async fn a_subscription_soon_after_a_confirmed_one_does_not_ask_for_the_slots() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let (execution, _earlier) = subscribed_a_while_ago(&docket).await;
+    let owner = cluster.owner(&docket);
+    let before = owner.count("CLUSTER");
+
+    let _confirmed = execution.subscribe().await.unwrap();
+    let _soon_after = execution.subscribe().await.unwrap();
+
+    assert_eq!(owner.count("CLUSTER") - before, 1);
 }
 
 #[tokio::test]
