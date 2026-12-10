@@ -80,6 +80,21 @@ impl Cluster {
         old
     }
 
+    /// Leaves one slot of the cluster unassigned.  `old`, the docket's primary
+    /// before `replace_owner`, comes back with its old configuration, in which
+    /// it still owns its slots and every slot has an owner.
+    pub fn unassign_a_slot(&mut self, docket: &Docket, old: &Proxy) {
+        let owner = self.owner_address(docket).clone();
+        let before = self.ranges.iter().map(|range| match &range.2 {
+            node if *node == owner => (range, old),
+            node => (range, &self.nodes[node]),
+        });
+        old.answer_slots(&slots_reply(before));
+        let mut others = self.ranges.iter_mut().filter(|range| range.2 != owner);
+        others.next().unwrap().1 -= 1;
+        self.announce();
+    }
+
     /// Answers every `CLUSTER SLOTS` with the nodes' proxies.
     pub fn announce(&self) {
         self.announce_after(Duration::ZERO);

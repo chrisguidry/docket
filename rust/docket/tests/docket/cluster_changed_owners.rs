@@ -144,6 +144,25 @@ async fn a_subscription_opens_in_the_cluster_after_its_primary_is_cut_off() {
     assert_eq!(cluster.owner(&docket).count("SUBSCRIBE"), 1);
 }
 
+/// The cluster has no complete reply to give, and the old primary's reply is
+/// out of date but complete.
+#[tokio::test]
+async fn a_subscription_follows_the_cluster_when_only_the_old_primary_covers_every_slot() {
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let (execution, mut earlier) = subscribed(&docket).await;
+    let old = cluster.replace_owner(&docket).await;
+    cluster.unassign_a_slot(&docket, &old);
+    old.drop_subscribers();
+    within(10, async { while earlier.next().await.is_some() {} }).await;
+
+    let events = execution.subscribe().await.unwrap();
+
+    hear_the_run(&docket, vec![events]).await;
+}
+
 #[tokio::test]
 async fn an_add_waits_out_clusterdown_after_the_urls_node_left() {
     let Some(cluster) = Cluster::start().await else {

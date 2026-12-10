@@ -154,6 +154,18 @@ async fn a_silent_node_does_not_hold_up_a_complete_reply() {
     assert!(route.unwrap().owner.is_some());
 }
 
+/// A cluster that leaves slots unassigned has no complete reply to give.
+#[tokio::test]
+async fn a_silent_node_does_not_hold_up_a_partial_reply_for_long() {
+    let (silent, partial) = (node((0, 16383, NEVER)).await, node((0, 99, SOON)).await);
+    let topology = remembering(&silent, &[&partial], NEVER);
+
+    let route = timeout(Duration::from_secs(5), topology.route(KEY, None)).await;
+
+    let owner = route.unwrap().owner.unwrap();
+    assert_eq!(address(&owner), address(&partial.client));
+}
+
 #[tokio::test]
 async fn a_topology_read_fails_when_no_reply_names_a_primary_for_the_slot() {
     let (other, silent) = (node((1, 16383, SOON)).await, node((0, 16383, NEVER)).await);

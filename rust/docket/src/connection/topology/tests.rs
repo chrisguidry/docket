@@ -279,12 +279,12 @@ fn owned_by(id: &str, port: i64, last: i64) -> Value {
 /// that came back with a command can name an owner.
 #[rstest]
 #[case::another_owner(owned_by("new", 7001, 16383), true, Some("10.0.0.1:7001"))]
-#[case::another_owner_in_a_partial_reply(owned_by("new", 7001, 99), true, None)]
+#[case::another_owner_in_a_partial_reply(owned_by("new", 7001, 99), true, Some("10.0.0.1:7001"))]
 #[case::the_same_owner(owned_by("old", 7001, 16383), false, None)]
 #[case::no_owner(Value::Array(vec![]), false, None)]
 #[case::an_error(Value::Nil, false, None)]
 #[tokio::test]
-async fn the_next_subscription_opens_on_the_owner_that_a_complete_reply_names(
+async fn the_next_subscription_opens_on_the_owner_that_the_reply_names(
     #[case] reply: Value,
     #[case] moved: bool,
     #[case] expected: Option<&str>,

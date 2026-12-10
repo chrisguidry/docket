@@ -14,7 +14,8 @@
 //!
 //! A node that was cut off from the cluster can know only its own slots, and
 //! still names itself their primary after another node takes them over.  So a
-//! read uses a partial reply only when no node gives a complete one in time.
+//! read uses a partial reply only when no node gives a complete one within
+//! [`COMPLETE_REPLY_WAIT`] of the first partial one.
 //!
 //! redis-rs follows the redirects that commands get, and doesn't report them.
 //! So [`Topology::moved`] takes a reply that came back with a command on the
@@ -45,6 +46,12 @@ const SHARES: u32 = 3;
 
 /// How many hash slots a cluster has.
 const SLOTS: usize = 16384;
+
+/// How long a read waits for a complete reply once a partial reply names the
+/// slot's primary.  A cluster that leaves slots unassigned has no complete
+/// reply to give, so without this limit one node that never answers would make
+/// every read of that cluster last until its deadline.
+const COMPLETE_REPLY_WAIT: Duration = Duration::from_secs(1);
 
 /// How long a finished read counts for other subscriptions that the same
 /// event broke.
@@ -160,8 +167,9 @@ impl Topology {
     /// Whether `key`'s slot belongs to another node than `owner_id`, by
     /// `reply`, the `CLUSTER SLOTS` reply of the node that serves `key`.
     ///
-    /// If so, the next subscription uses `reply`.  A read could end with the
-    /// old owner's reply again, so it only happens when `reply` is partial.
+    /// If so, the next subscription uses `reply`, even a partial one.  A read
+    /// could end with the old owner's reply again, because a node that left the
+    /// cluster can give a complete reply that is out of date.
     pub fn moved(&self, key: &str, owner_id: &str, reply: Value) -> bool {
         let slot = Slot::for_key(key);
         let ranges = ranges(reply).unwrap_or_default();
@@ -173,12 +181,7 @@ impl Topology {
         // redis-rs doesn't say which node answered.  A reply that leaves out
         // the hosts comes from nodes that share one, which is the URL's.
         let known = Known::new(&self.url, slot, owner, &ranges);
-        let mut state = self.state();
-        if known.is_complete() {
-            state.finish(Some(known));
-        } else {
-            state.current = false;
-        }
+        self.state().finish(Some(known));
         true
     }
 
@@ -261,19 +264,23 @@ impl State {
     }
 }
 
-/// The first answer that covers every slot.  If none has come by `deadline`,
-/// or every node has answered or failed, the one that covers the most, and the
-/// earliest of equals.  Returning drops the other requests, which closes their
+/// The first answer that covers every slot.  If none has come by `deadline`, or
+/// [`COMPLETE_REPLY_WAIT`] after the first partial one, or every node has
+/// answered or failed, the one that covers the most, and the earliest of
+/// equals.  Returning drops the other requests, which closes their
 /// connections.
 async fn most_complete(
     mut asking: FuturesUnordered<impl Future<Output = RedisResult<Known>>>,
-    deadline: tokio::time::Instant,
+    mut deadline: tokio::time::Instant,
 ) -> Option<Known> {
     let mut best: Option<Known> = None;
     while let Ok(Some(answer)) = timeout_at(deadline, asking.next()).await {
         match answer {
             Ok(known) if known.is_complete() => return Some(known),
             Ok(known) => {
+                if best.is_none() {
+                    deadline = deadline.min(tokio::time::Instant::now() + COMPLETE_REPLY_WAIT);
+                }
                 let most = best.as_ref().map_or(0, |best| best.covered);
                 best = Some(known).filter(|known| known.covered > most).or(best);
             }
