@@ -1019,7 +1019,7 @@ class RedisConnection:
             try:
                 return await nodes.client_for(channel).publish(channel, message)
             except (ConnectionError, RedisTimeoutError):
-                await nodes.refresh(since)
+                await nodes.refresh(channel, since)
                 raise
         elif self._memory_client is not None:
             return await self._memory_client.publish(channel, message)
@@ -1035,11 +1035,11 @@ class RedisConnection:
         pipelines.
         """
         nodes: PubSubNodes | None = None
+        first = messages[0][0] if messages else None
         since = 0
         if self._cluster_client is not None:  # pragma: no cover
             nodes = require_open(self._pubsub_nodes)
             since = nodes.refreshes
-            first = messages[0][0] if messages else None
             client = cast(RedisClient, nodes.client_for(first))
         elif self._memory_client is not None:
             client = self._memory_client
@@ -1052,5 +1052,5 @@ class RedisConnection:
                 await pipeline.execute()
         except (ConnectionError, RedisTimeoutError):  # pragma: no cover
             if nodes is not None:
-                await nodes.refresh(since)
+                await nodes.refresh(first, since)
             raise

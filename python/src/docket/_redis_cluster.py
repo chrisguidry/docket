@@ -5,7 +5,8 @@ and these classes keep the cluster connection working through that:
 
 - ``DocketRedisCluster`` is redis-py's ``RedisCluster`` with its own list of
   nodes to ask for the topology, its own routing of stream reads, and outages
-  reported as a ``RedisError``.
+  reported as a ``RedisError``.  It also has the topology that pub/sub uses,
+  which is read apart from its own (see ``_redis_cluster_topology``).
 
 - ``PubSubNodes`` has the pub/sub clients, one per node, because redis-py's
   cluster client has no pub/sub of its own that docket can use.
@@ -34,10 +35,9 @@ from redis.exceptions import (
     SlotNotCoveredError,
     TimeoutError,
 )
-from redis.utils import str_if_bytes
 
 from ._redis import CONNECT_TIMEOUT, PubSubClient, close_resource
-from ._redis_cluster_nodes import REPLACES_NODES, keeping_nodes
+from ._redis_cluster_topology import Slots, TopologyNode, nodes_in, read_slots
 from ._redis_credentials import Rotation, WithoutPubSubReauth
 from ._subscription import Subscription, ping
 
@@ -45,6 +45,11 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 # The least time, in seconds, that a topology read allows one node
 MINIMUM_NODE_TIMEOUT = 1.0
+
+# The first connection may take this many times CONNECT_TIMEOUT.  It waits for
+# several replies in turn, and a slow cluster that gives them all has to
+# connect.  docket-rs allows the same time to open a cluster connection.
+FIRST_CONNECTION_TIMEOUTS = 5
 
 # A subscription gives the slot's owner one of this many shares of
 # CONNECT_TIMEOUT, so that an owner that never answers leaves time to read the
@@ -54,9 +59,6 @@ SHARES = 3
 # How long, in seconds, a finished topology read counts for other subscriptions
 # that the same event broke
 RECENT_READ = 1.0
-
-# The hosts in a CLUSTER SLOTS reply that mean the host that sent it
-ANSWERING_HOST = {None, "", "0.0.0.0", "::"}
 
 # The host of a node whose address the node that replied doesn't know
 UNKNOWN_HOST = "?"
@@ -123,37 +125,14 @@ class DocketClusterPipeline(ClusterPipeline):  # pragma: no cover - needs a clus
             raise as_outage(error)
 
 
-class TopologyNode(ClusterNode):  # pragma: no cover - needs a cluster
-    """A node to ask for the topology.
-
-    It puts its own host in place of each host that means "the one you asked".
-    No redis-py version does that for a wildcard address, and older ones don't
-    for every null or empty host.
-
-    It closes its connection after each read.  Nothing else would: redis-py
-    can read the topology again later from the same nodes, and a credential
-    rotation doesn't reach them.
-    """
-
-    async def execute_command(self, *args: Any, **kwargs: Any) -> Any:
-        try:
-            reply = await super().execute_command(*args, **kwargs)
-        finally:
-            await self.disconnect()
-        for _first, _last, *nodes in reply:
-            for node in nodes:
-                if str_if_bytes(node[0]) in ANSWERING_HOST:
-                    node[0] = self.host
-        return reply
-
-
 class DocketRedisCluster(RedisCluster):
     """A ``RedisCluster`` that follows the cluster through node replacements.
 
-    - Each topology read can ask every node the client knows and the address it
-      was created with.  redis-py asks only the nodes that ``CLUSTER SLOTS``
-      listed, which never include a managed service's discovery endpoint, and
-      redis-py 7 and earlier drop a node from those after any error on it.
+    - Each topology read can ask every node that the client or its pub/sub
+      knows, and the address it was created with.  redis-py asks only the nodes
+      that ``CLUSTER SLOTS`` listed, which never include a managed service's
+      discovery endpoint, and redis-py 7 and earlier drop a node from those
+      after any error on it.
 
     - It finds the slot of ``XREAD`` and ``XREADGROUP`` from their stream keys.
       redis-py asks one node, with ``COMMAND GETKEYS``, and when that node
@@ -168,11 +147,10 @@ class DocketRedisCluster(RedisCluster):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # Otherwise redis-py replaces startup_nodes after each topology read.
         super().__init__(*args, **{**kwargs, "dynamic_startup_nodes": False})
-        if REPLACES_NODES:  # pragma: no cover - needs redis-py 7.1
-            self.nodes_manager = keeping_nodes(self.nodes_manager)
         [self.url_node] = self.nodes_manager.startup_nodes.values()
         self._has_connected = False
         self._reading = asyncio.Lock()
+        self._own_slots = self._pubsub_slots = self.nodes_manager.slots_cache
 
     async def initialize(self, *args: Any, **kwargs: Any) -> RedisCluster:
         async with self._reading, self._asking_every_known_node():
@@ -190,48 +168,77 @@ class DocketRedisCluster(RedisCluster):
                 raise
             raise ClusterUnavailableError(str(error)) from error
 
-    async def refresh_topology(self) -> None:
-        """Read the cluster's topology again now, or wait for a read that is
-        already running.  ``initialize()`` reads it only after redis-py itself
-        saw an error, and pub/sub connections are not redis-py's."""
-        # Each successful read replaces slots_cache.
-        topology = self.nodes_manager.slots_cache
-        async with self._reading:
-            if self.nodes_manager.slots_cache is topology:  # pragma: no branch
-                async with self._asking_every_known_node():
-                    await self.nodes_manager.initialize()
+    @property
+    def pubsub_slots(self) -> Slots:
+        """The topology that pub/sub uses: the newer of the client's own and
+        the last one that ``read_pubsub_topology`` found."""
+        # Each time the client reads its own topology, it replaces slots_cache.
+        if self._own_slots is not self.nodes_manager.slots_cache:
+            self._own_slots = self._pubsub_slots = self.nodes_manager.slots_cache
+        return self._pubsub_slots
 
-    @asynccontextmanager
-    async def _asking_every_known_node(self) -> AsyncGenerator[None, None]:
-        """Set the nodes that redis-py asks for the topology, in turn.
+    async def read_pubsub_topology(self, channel: str) -> None:
+        """Read the topology again for pub/sub, until a node names the primary
+        that owns ``channel``'s hash slot.  The client's own topology and
+        connections stay as they are."""
+        limit = max(CONNECT_TIMEOUT / SHARES, MINIMUM_NODE_TIMEOUT)
+        nodes = self._to_ask(self._known_nodes(), limit).values()
+        async with asyncio.timeout(CONNECT_TIMEOUT):
+            self._pubsub_slots = await read_slots(nodes, self.keyslot(channel))
 
-        The nodes share ``CONNECT_TIMEOUT``, so one that never answers leaves
-        time for the rest.  Their connections are used only for this: the
-        client's other connections wait without a limit, because they block on
-        streams.
-        """
-        manager = self.nodes_manager
-        known = {**manager.nodes_cache, self.url_node.name: self.url_node}
-        limit = max(CONNECT_TIMEOUT / len(known), MINIMUM_NODE_TIMEOUT)
+    def _known_nodes(self) -> dict[str, ClusterNode]:
+        """The nodes in the newest topology, then the URL's address, then the
+        nodes that only the client itself knows."""
+        return {
+            **nodes_in(self.pubsub_slots),
+            self.url_node.name: self.url_node,
+            **self.nodes_manager.nodes_cache,
+        }
+
+    def _to_ask(
+        self, known: dict[str, ClusterNode], limit: float
+    ) -> dict[str, TopologyNode]:
+        """The ``known`` nodes, with connections that are used only to read the
+        topology and that wait ``limit`` seconds.  The client's other
+        connections wait without a limit, because they block on streams."""
         options: dict[str, Any] = {
-            **manager.connection_kwargs,
+            **self.nodes_manager.connection_kwargs,
             "socket_timeout": limit,
             "socket_connect_timeout": limit,
         }
-        manager.startup_nodes = {
+        return {
             name: TopologyNode(node.host, node.port, **options)
             for name, node in known.items()
         }
+
+    @asynccontextmanager
+    async def _asking_every_known_node(self) -> AsyncGenerator[None, None]:
+        """Set the nodes that redis-py asks for the topology, in turn.  They
+        share ``CONNECT_TIMEOUT``, so one that never answers leaves time for
+        the rest."""
+        known = self._known_nodes()
+        limit = max(CONNECT_TIMEOUT / len(known), MINIMUM_NODE_TIMEOUT)
+        self.nodes_manager.startup_nodes = {**self._to_ask(known, limit)}
+        # redis-py also sends COMMAND to the default node after it reads the
+        # topology, with no limit of its own.
+        within = (
+            len(known) * 2 * limit + CONNECT_TIMEOUT
+            if self._has_connected
+            else FIRST_CONNECTION_TIMEOUTS * CONNECT_TIMEOUT
+        )
         try:
-            # redis-py also sends COMMAND to the default node after it reads the
-            # topology, with no limit of its own.
-            async with asyncio.timeout(
-                len(known) * 2 * limit + CONNECT_TIMEOUT
-                if self._has_connected
-                else None
-            ):
+            async with asyncio.timeout(within):
                 yield
-        except (RedisClusterException, builtins.TimeoutError) as error:
+        except builtins.TimeoutError as error:
+            unavailable = (
+                ClusterUnavailableError
+                if self._has_connected
+                else RedisClusterException
+            )
+            raise unavailable(
+                f"The Redis Cluster did not answer within {within:.1f} seconds"
+            ) from error
+        except RedisClusterException as error:
             if not self._has_connected:
                 raise
             raise ClusterUnavailableError(  # pragma: no cover - needs a cluster
@@ -275,7 +282,7 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
     """Pub/sub clients for a cluster's nodes, one per node.
 
     ``client_for`` returns the client for the primary that owns a channel's
-    hash slot in the cluster client's current topology.  A Redis Cluster
+    hash slot in the cluster client's ``pubsub_slots``.  A Redis Cluster
     relays every ``PUBLISH`` to every node, so any node would deliver the
     messages.  The owner of the slot is used because docket hash-tags a
     docket's channels and keys alike, so its pub/sub then depends on the same
@@ -300,24 +307,21 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
         self.refreshes = 0
         self._refreshed_at = 0.0
         # The topology that the last refresh failed to replace, if it failed
-        self._outdated: dict[int, list[ClusterNode]] | None = None
+        self._outdated: Slots | None = None
 
     @property
     def outdated(self) -> bool:
         """Whether the last refresh failed, so that the owners in the topology
         may be gone."""
-        return self._cluster.nodes_manager.slots_cache is self._outdated
+        return self._cluster.pubsub_slots is self._outdated
 
     def owner(self, channel: str | None) -> ClusterNode | None:
         """The primary that owns ``channel``'s hash slot, or None when its
         address isn't known or the topology is outdated."""
         if channel is None or self.outdated:
             return None
-        try:
-            node = self._cluster.get_node_from_key(channel)
-        except SlotNotCoveredError:
-            return None
-        return None if node is None or node.host == UNKNOWN_HOST else node
+        nodes = self._cluster.pubsub_slots.get(self._cluster.keyslot(channel))
+        return nodes[0] if nodes and nodes[0].host != UNKNOWN_HOST else None
 
     def client_for(self, channel: str | None) -> Redis:
         """The client for the primary that owns ``channel``'s hash slot, or for
@@ -347,7 +351,7 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
         finally:
             await close_resource(pubsub, "cluster pubsub")
 
-    async def refresh(self, since: int) -> None:
+    async def refresh(self, channel: str | None, since: int) -> None:
         """Read the cluster's topology again and close the clients of nodes
         that left it, as ``start_refresh`` does, and wait up to
         ``CONNECT_TIMEOUT`` for that to finish.
@@ -355,20 +359,20 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
         A failure is logged and not raised, because the caller has an error of
         its own to report.
         """
-        self.start_refresh(since)
+        self.start_refresh(channel, since)
         if self._refreshing is not None:
             await asyncio.wait([self._refreshing], timeout=CONNECT_TIMEOUT)
 
-    def start_refresh(self, since: int) -> None:
+    def start_refresh(self, channel: str | None, since: int) -> None:
         """Start a refresh in a task of its own, so that a caller that gives up
         doesn't end a read that others wait for.
 
-        ``since`` is the count of ``refreshes`` when the caller chose the node
-        that failed.  Callers that fail together share one read, whether it
-        succeeds or fails: a read that is running, or that finished after
-        ``since`` and just now, was for another caller that the same event
-        broke.  An older one is not shared, because a subscription can outlive
-        many reads.
+        ``channel`` is the one that the caller chose a node for, and ``since``
+        is the count of ``refreshes`` when it chose the node that failed.
+        Callers that fail together share one read, whether it succeeds or
+        fails: a read that is running, or that finished after ``since`` and
+        just now, was for another caller that the same event broke.  An older
+        one is not shared, because a subscription can outlive many reads.
         """
         if self._closed or (self._refreshing and not self._refreshing.done()):
             return
@@ -376,13 +380,13 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
         if self.refreshes != since and elapsed < RECENT_READ:
             return
         self._refreshing = asyncio.create_task(
-            self._refresh(), name="docket cluster topology refresh"
+            self._refresh(channel or ""), name="docket cluster topology refresh"
         )
 
-    async def _refresh(self) -> None:
-        topology = self._cluster.nodes_manager.slots_cache
+    async def _refresh(self, channel: str) -> None:
+        topology = self._cluster.pubsub_slots
         try:
-            await self._cluster.refresh_topology()
+            await self._cluster.read_pubsub_topology(channel)
         except Exception:
             logger.debug("Could not refresh the cluster topology", exc_info=True)
             self._outdated = topology
@@ -392,8 +396,7 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
             self._refreshed_at = asyncio.get_running_loop().time()
         # A subscription can be open at the URL's address, which the topology
         # may not list.
-        current = {node.name for node in self._cluster.get_nodes()}
-        current.add(self._cluster.url_node.name)
+        current = {self._cluster.url_node.name, *nodes_in(self._cluster.pubsub_slots)}
         self._departed += [
             self._clients.pop(name) for name in self._clients.keys() - current
         ]
@@ -455,7 +458,7 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
         self._since = self._nodes.refreshes
         if not self._nodes.outdated and await self._opens_in_its_share():
             return self
-        await self._nodes.refresh(self._since)
+        await self._nodes.refresh(self._channel, self._since)
         new_owner = self._nodes.owner(self._channel)
         self._since = self._nodes.refreshes
         if new_owner not in (None, owner) and await self._opens_in_its_share():
@@ -471,7 +474,7 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
         except asyncio.CancelledError:
             # A caller with a time limit shorter than this share would
             # otherwise find the same node on each try.
-            self._nodes.start_refresh(self._since)
+            self._nodes.start_refresh(self._channel, self._since)
             raise
         return True
 
@@ -494,4 +497,4 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
     ) -> None:
         await super().__aexit__(exc_type, exc_value, traceback)
         if isinstance(exc_value, (ConnectionError, TimeoutError)):
-            await self._nodes.refresh(self._since)
+            await self._nodes.refresh(self._channel, self._since)

@@ -89,9 +89,8 @@ async def test_other_commands_route_through_redis_py(cluster: DocketRedisCluster
     )
 
 
-@pytest.mark.parametrize("read", ["initialize", "refresh_topology"])
 async def test_a_topology_read_asks_every_known_node_and_the_urls_address(
-    cluster: DocketRedisCluster, read: str
+    cluster: DocketRedisCluster,
 ):
     """The URL's address may be a discovery endpoint that CLUSTER SLOTS never
     lists, and redis-py 7 and earlier take a node off the startup nodes after
@@ -101,13 +100,32 @@ async def test_a_topology_read_asks_every_known_node_and_the_urls_address(
     replica = ClusterNode("127.0.0.1", 2, REPLICA, **manager.connection_kwargs)
     manager.nodes_cache[replica.name] = replica
     with pytest.raises(RedisClusterException, match="cannot be connected"):
-        await getattr(cluster, read)()
+        await cluster.initialize()
     manager.startup_nodes.clear()
 
     with pytest.raises(RedisClusterException, match="cannot be connected"):
-        await getattr(cluster, read)()
+        await cluster.initialize()
 
     assert set(manager.startup_nodes) == {"127.0.0.1:1", "127.0.0.1:2"}
+
+
+async def test_a_pubsub_topology_read_that_no_node_answers_changes_nothing(
+    cluster: DocketRedisCluster,
+):
+    before = cluster.pubsub_slots
+    with pytest.raises(ConnectionError, match="named a primary for slot"):
+        await cluster.read_pubsub_topology("{docket}:c")
+    assert cluster.pubsub_slots is before
+
+
+async def test_pubsub_uses_a_topology_that_the_client_reads_later(
+    cluster: DocketRedisCluster,
+):
+    """After a failover that a command finds, a publish goes to the new owner."""
+    assert cluster.pubsub_slots == {}
+    # redis-py replaces the dictionary each time it reads the topology.
+    cluster.nodes_manager.slots_cache = {0: [ClusterNode("127.0.0.1", 2)]}
+    assert cluster.pubsub_slots == {0: [ClusterNode("127.0.0.1", 2)]}
 
 
 async def test_an_unreachable_cluster_raises_redis_pys_own_error_at_first(

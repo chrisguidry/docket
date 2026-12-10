@@ -1,22 +1,22 @@
-"""The cluster client's connections to a node stay open while docket reads the
-topology again, for as long as the node is in the cluster.
+"""A cluster client's commands and connections while subscriptions break and
+other nodes leave.
 
-These tests start clusters of their own and run only on the cluster legs.  They
-matter most with redis-py 7.1 and earlier, where docket keeps the nodes itself.
+A subscription that breaks makes docket read the cluster's topology again, and
+that must not disturb the connections that commands use.  These tests start
+clusters of their own and run only on the cluster legs.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from redis.crc import key_slot
 from redis.exceptions import ConnectionError
 
 from docket import Docket
 from docket._redis import RedisConnection
-from docket._redis_cluster import DocketRedisCluster
 from tests._own_cluster import (
     Node,
     docket_name_on,
@@ -26,64 +26,98 @@ from tests._own_cluster import (
     own_cluster,
     wait_for,
 )
+from tests._rotating_provider import RotatingProvider
+from tests.test_credential_rotation import Admin, User
 
 pytestmark = [needs_own_cluster, pytest.mark.timeout(180)]
+
+LATER = datetime.now(timezone.utc) + timedelta(hours=1)
 
 
 async def task(label: str) -> None: ...
 
 
-async def hold_writes(
-    node: Node, *commands: Awaitable[Any]
-) -> asyncio.Future[list[Any]]:
-    """Start ``commands``, and return once the node is holding a write of each.
-    The node still answers reads of its topology, and runs the writes within 2
-    seconds."""
-
-    async def holding() -> bool:
-        clients = await node.client.client_list()
-        return sum("b" in client["flags"] for client in clients) >= len(commands)
-
-    await node.client.execute_command("CLIENT", "PAUSE", 2000, "WRITE")
-    running = asyncio.gather(*commands)
-    await wait_for(holding, timeout=2, description="the node to hold the writes")
-    return running
+async def senders(node: Node, command: str) -> set[str]:
+    """The IDs of the node's clients whose last command is ``command``."""
+    clients = await node.client.client_list()
+    return {client["id"] for client in clients if client["cmd"] == command}
 
 
-async def break_a_subscription(docket: Docket, node: Node) -> None:
-    """End a subscription as a lost connection does, which makes docket read
-    the topology again."""
+async def wait_for_a_sender(node: Node, command: str) -> set[str]:
+    async def sent() -> bool:
+        return bool(await senders(node, command))
+
+    await wait_for(sent, timeout=10, description=f"a client to send {command}")
+    return await senders(node, command)
+
+
+@asynccontextmanager
+async def holding_writes(node: Node) -> AsyncGenerator[None, None]:
+    """The node holds each write that it receives, and runs them at the end.
+    It still answers reads of its topology."""
+    await node.client.execute_command("CLIENT", "PAUSE", 60_000, "WRITE")
+    yield
+    await node.client.execute_command("CLIENT", "UNPAUSE")
+
+
+async def break_a_subscription(
+    connection: RedisConnection, node: Node, channel: str = "{a}:c"
+) -> None:
+    """End a subscription on ``node`` as a lost connection does, and wait for
+    the topology read that follows."""
     with pytest.raises(ConnectionError):
-        async with docket._redis.subscription(channels=["{a}:c"]) as broken:
+        async with connection.subscription(channels=[channel]) as broken:
             await node.client.client_kill_filter(_type="pubsub")
             await broken.get_message(timeout=5)
 
 
-LATER = datetime.now(timezone.utc) + timedelta(hours=1)
+async def add_many(docket: Docket) -> None:
+    call = docket.call(task, when=LATER, key="new")("after")
+    [execution] = await docket.add_many([call])
+    assert execution.schedule_exception is None
 
 
-def add_new(docket: Docket) -> Awaitable[Any]:
-    return docket.add_many([docket.call(task, when=LATER, key="new")("after")])
+async def replace_many(docket: Docket) -> None:
+    call = docket.call(task, when=LATER, key="existing")("after")
+    [execution] = await docket.replace_many([call])
+    assert execution.schedule_exception is None
 
 
-def replace_existing(docket: Docket) -> Awaitable[Any]:
-    return docket.replace_many([docket.call(task, when=LATER, key="existing")("after")])
+async def cancel_many(docket: Docket) -> None:
+    await docket.cancel_many(["existing"])
 
 
-def cancel_existing(docket: Docket) -> Awaitable[Any]:
-    return docket.cancel_many(["existing"])
+async def wait_for_a_held_batch(node: Node) -> None:
+    """Wait until the node holds a batch.  The docket's own read of its strikes
+    is always waiting there too."""
+
+    async def held() -> bool:
+        return any(
+            "b" in client["flags"] and client["cmd"] != "xread"
+            for client in await node.client.client_list()
+        )
+
+    await wait_for(held, timeout=10, description="the node to hold the batch")
+
+
+async def scheduled(docket: Docket) -> dict[str, tuple[Any, ...]]:
+    future = (await docket.snapshot()).future
+    return {execution.key: execution.args for execution in future}
 
 
 @pytest.mark.parametrize(
-    ("batch", "scheduled"),
+    ("batch", "expected"),
     [
-        (add_new, {"existing": ("before",), "new": ("after",)}),
-        (replace_existing, {"existing": ("after",)}),
-        (cancel_existing, {}),
+        pytest.param(
+            add_many, {"existing": ("before",), "new": ("after",)}, id="add_many"
+        ),
+        pytest.param(replace_many, {"existing": ("after",)}, id="replace_many"),
+        pytest.param(cancel_many, {}, id="cancel_many"),
     ],
 )
-async def test_a_batch_takes_effect_while_a_subscription_breaks(
-    batch: Callable[[Docket], Awaitable[Any]], scheduled: dict[str, tuple[str, ...]]
+async def test_a_batch_completes_while_a_subscription_breaks(
+    batch: Callable[[Docket], Coroutine[Any, Any, None]],
+    expected: dict[str, tuple[str, ...]],
 ):
     async with own_cluster(nodes=1, replicas=0) as cluster:
         [node] = cluster.nodes
@@ -91,116 +125,153 @@ async def test_a_batch_takes_effect_while_a_subscription_breaks(
         async with Docket(name="in-flight", url=url) as docket:
             await docket.add(task, when=LATER, key="existing")("before")
 
-            sending = await hold_writes(node, batch(docket))
-            await break_a_subscription(docket, node)
+            async with holding_writes(node):
+                sending = asyncio.create_task(batch(docket))
+                await wait_for_a_held_batch(node)
+                await break_a_subscription(docket._redis, node)
             await sending
 
-            future = (await docket.snapshot()).future
-            assert {execution.key: execution.args for execution in future} == scheduled
+            assert await scheduled(docket) == expected
 
 
-async def refresh_topology(connection: RedisConnection) -> None:
-    assert isinstance(connection.cluster_client, DocketRedisCluster)
-    await connection.cluster_client.refresh_topology()
-
-
-async def writers(node: Node) -> set[str]:
-    """The IDs of the connections to the node that last sent it a SET."""
-    clients = await node.client.client_list()
-    return {client["id"] for client in clients if client["cmd"] == "set"}
-
-
-async def wait_until_writers_close(node: Node) -> None:
-    async def closed() -> bool:
-        return not await writers(node)
-
-    await wait_for(closed, timeout=5, description="the connections to close")
-
-
-async def test_closes_every_connection_it_used_across_a_topology_read():
+async def test_a_command_completes_while_a_subscription_breaks():
+    """It completes on the connection that it was sent on.  A command that is
+    sent again on another can run twice."""
     async with own_cluster(nodes=1, replicas=0) as cluster:
         [node] = cluster.nodes
         url = f"redis+cluster://localhost:{node.port}"
-        async with RedisConnection(url) as connection:
-            async with connection.client() as redis:
-                before = await hold_writes(
-                    node, *(redis.set("{a}:k", "v") for _ in range(5))
-                )
-                await refresh_topology(connection)
-                # More commands than there are idle connections
-                after = asyncio.gather(*(redis.set("{a}:k", "v") for _ in range(10)))
-                await asyncio.gather(before, after)
-                await refresh_topology(connection)
-                assert len(await writers(node)) == 15
+        async with RedisConnection(url) as connection, connection.client() as redis:
+            async with holding_writes(node):
+                setting = asyncio.ensure_future(redis.set("{a}:k", "v"))
+                sender = await wait_for_a_sender(node, "set")
+                await break_a_subscription(connection, node)
 
-        await wait_until_writers_close(node)
+            assert await setting
+            assert await senders(node, "set") == sender
 
 
-async def test_closes_only_its_connections_to_a_node_that_left_the_cluster():
-    """The node that left is still running, so its connections would stay open.
-    A command is in flight to a node that stays."""
+async def test_a_blocking_read_completes_while_a_subscription_breaks():
+    """It completes on the connection that it was sent on.  One that is sent
+    again misses what arrived in between."""
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        [node] = cluster.nodes
+        url = f"redis+cluster://localhost:{node.port}"
+        async with RedisConnection(url) as connection, connection.client() as redis:
+            reading = asyncio.ensure_future(redis.xread({"{a}:s": "$"}, block=10_000))
+            sender = await wait_for_a_sender(node, "xread")
+            await break_a_subscription(connection, node)
+
+            await node.client.xadd("{a}:s", {"k": "v"})
+            assert await reading
+            assert await senders(node, "xread") == sender
+
+
+async def test_a_batch_completes_while_another_shards_primary_leaves():
+    """The docket's own primary is healthy.  Another shard's fails over, stops
+    answering, and is forgotten by the other nodes."""
     async with own_cluster(nodes=6, replicas=1) as cluster:
-        leaves, stays = cluster.nodes[:2]
-        leaving_key = docket_name_on(await leaves.slot_ranges())
-        staying_key = docket_name_on(await stays.slot_ranges())
+        stays, leaves = cluster.nodes[:2]
+        name = docket_name_on(await stays.slot_ranges())
+        url = f"redis+cluster://localhost:{stays.port}"
+        async with Docket(name=name, url=url) as docket:
+            await docket.add(task, when=LATER, key="existing")("before")
 
-        async with RedisConnection(f"redis+cluster://localhost:{stays.port}") as c:
-            async with c.client() as redis:
-                await redis.set(f"{{{leaving_key}}}", "v")
-                await redis.set(f"{{{staying_key}}}", "v")
-                assert len(await writers(leaves)) == 1
-                [kept] = await writers(stays)
+            async with holding_writes(stays):
+                sending = asyncio.create_task(add_many(docket))
+                await wait_for_a_held_batch(stays)
 
                 await fail_over(cluster.nodes, leaves)
                 left_id = await leaves.node_id()
-                await leaves.client.execute_command("CLUSTER", "RESET", "HARD")
+                await leaves.client.execute_command("CLIENT", "PAUSE", 60_000, "ALL")
+                # A batch loads its script on every primary that docket knows,
+                # so this one waits on the node that leaves.
+                stuck = asyncio.create_task(replace_many(docket))
                 for node in cluster.nodes:
                     if node is not leaves:
                         await node.client.execute_command("CLUSTER", "FORGET", left_id)
 
-                writing = await hold_writes(
-                    stays, redis.set(f"{{{staying_key}}}", "in flight")
-                )
-                await refresh_topology(c)
-                await wait_until_writers_close(leaves)
+                await break_a_subscription(docket._redis, stays, docket.key("c"))
+            await sending
 
-                await writing
-                assert await redis.set(f"{{{staying_key}}}", "afterward")
-                assert await writers(stays) == {kept}
+            stuck.cancel()
+            await asyncio.gather(stuck, return_exceptions=True)
+            assert "new" in await scheduled(docket)
 
 
-async def test_failed_connections_do_not_use_up_max_connections():
-    """A node that is in the topology refuses more connections than
-    ``max_connections`` allows, and then accepts them again."""
-    async with own_cluster(nodes=3, replicas=0) as cluster:
-        owner_port = await cluster.nodes[0].primary_port_for_slot(key_slot(b"a"))
-        owner = next(node for node in cluster.nodes if node.port == owner_port)
-        other = next(node for node in cluster.nodes if node is not owner)
-        async with forwarder(owner.port) as address:
-            await owner.client.config_set("cluster-announce-port", address.port)
+async def test_a_rotation_reaches_every_connection_after_a_subscription_breaks():
+    old, new = User("old", "old-secret"), User("new", "new-secret")
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        [node] = cluster.nodes
+        await Admin([node.client]).add_user(old)
+        await Admin([node.client]).add_user(new)
+        provider = RotatingProvider(*old)
+        url = f"redis+cluster://localhost:{node.port}"
+        async with (
+            RedisConnection(url, provider) as connection,
+            connection.client() as redis,
+        ):
+            await redis.set("{a}:k", "before")
+            await break_a_subscription(connection, node)
+            await redis.set("{a}:k", "after")
 
-            # Docket can read the topology from any of the nodes.
-            async def announced() -> bool:
-                topologies = [
-                    await node.client.execute_command("CLUSTER", "SLOTS")
-                    for node in cluster.nodes
-                ]
-                return all(
-                    address.port in [primary[1] for _, _, primary, *_ in topology]
-                    for topology in topologies
-                )
+            await provider.rotate(*new)
 
-            await wait_for(announced, timeout=30, description="the new address")
+            clients = await node.client.client_list()
+            assert {client["user"] for client in clients} == {"default", new.name}
 
-            url = f"redis+cluster://localhost:{other.port}?max_connections=3"
-            async with RedisConnection(url) as connection:
-                async with connection.client() as redis:
-                    await redis.set("a", "before")
-                    address.target_port = 1
-                    await owner.client.client_kill_filter(skipme=True, _type="normal")
-                    for _ in range(5):
-                        with pytest.raises(ConnectionError):
-                            await redis.get("a")
 
-                    address.target_port = owner.port
-                    assert await redis.get("a") == b"before"
+async def test_closing_closes_every_connection_after_a_subscription_breaks():
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        [node] = cluster.nodes
+
+        async def no_writers() -> bool:
+            return not await senders(node, "set")
+
+        url = f"redis+cluster://localhost:{node.port}"
+        async with RedisConnection(url) as connection, connection.client() as redis:
+            await redis.set("{a}:k", "before")
+            await break_a_subscription(connection, node)
+            await redis.set("{a}:k", "after")
+            assert await senders(node, "set")
+
+        await wait_for(no_writers, timeout=5, description="the connections to close")
+
+
+async def subscribe(connection: RedisConnection) -> None:
+    async with connection.subscription(channels=["{a}:c"]):
+        pass
+
+
+async def send_a_command(connection: RedisConnection) -> None:
+    async with connection.client() as redis:
+        await redis.set("{a}:k", "v")
+
+
+@pytest.mark.parametrize(
+    ("finds", "follows"),
+    [
+        pytest.param(subscribe, send_a_command, id="command-follows-subscription"),
+        pytest.param(send_a_command, subscribe, id="subscription-follows-command"),
+    ],
+)
+async def test_commands_and_subscriptions_share_the_nodes_they_find(
+    finds: Callable[[RedisConnection], Awaitable[None]],
+    follows: Callable[[RedisConnection], Awaitable[None]],
+):
+    """The URL's address leads to the new node only while one of them looks for
+    it, and the old node is gone, so the other has nowhere else to ask."""
+    async with (
+        own_cluster(nodes=1, replicas=0) as first,
+        own_cluster(nodes=1, replicas=0) as second,
+        forwarder(first.nodes[0].port) as address,
+        RedisConnection(f"redis+cluster://localhost:{address.port}") as connection,
+    ):
+        await subscribe(connection)
+        await send_a_command(connection)
+        address.target_port = second.nodes[0].port
+        await first.nodes[0].shut_down()
+        await finds(connection)
+
+        # Nothing listens on this port
+        address.target_port = 1
+        await follows(connection)
