@@ -58,6 +58,20 @@ def test_cron_follows_the_shared_table_when_the_clocks_change(
     assert matches == [_instant(match) for match in expected]
 
 
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize("expression", ["*/15 3 * * *", "* 3 * * *", "0 */15 3 * * *"])
+def test_the_search_for_a_match_ends_when_cronsim_repeats_itself(expression: str):
+    """Pacific/Chatham's clocks go back to 02:45, in the middle of an hour, and
+    cronsim then gives the same matches again and again.  A search that waited
+    for a later one would hold up every task on the worker."""
+    zone = ZoneInfo("Pacific/Chatham")
+    with patch("docket.dependencies._cron.datetime") as clock:
+        clock.now.return_value = _instant("2027-04-03T13:45:00Z").astimezone(zone)
+        cron = Cron(expression, automatic=False, tz=zone)
+
+    assert cron.next_time().tzinfo is zone
+
+
 def _zone_whose_clocks_go_back(change: datetime) -> ZoneInfo:
     """A zone that is an hour ahead of UTC until ``change``, and then level with it."""
     counts = (0, 0, 0, 1, 2, 4)  # one change, two offsets, four bytes of names

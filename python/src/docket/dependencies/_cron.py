@@ -126,8 +126,15 @@ class Cron(Perpetual):
         # over, and a run scheduled for it would start at once, again and again.
         # Timestamps tell the passes apart; comparing two datetimes in one zone
         # does not.
+        #
+        # cronsim sets fixup_tz for these schedules only, and moves them along a
+        # clock without a zone, so a later match always comes.  For the others
+        # it can go around a repeated hour forever, as in Pacific/Chatham.
         match = next(self._iterator)
-        while match.timestamp() <= self._counts_from.timestamp():
+        while (
+            self._iterator.fixup_tz
+            and match.timestamp() <= self._counts_from.timestamp()
+        ):
             match = next(self._iterator)
         return match
 
