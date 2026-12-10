@@ -51,12 +51,15 @@ cluster)
     ;;
 sentinel)
     # Host networking makes the master address that the sentinel reports
-    # reachable from the tests.
+    # reachable from the tests.  The exec replaces the shell with
+    # redis-sentinel, which handles the SIGTERM from `docker stop`.  On the
+    # Redis images the shell would be the container's first process and ignore
+    # it, and the stop would wait out its whole timeout.
     sentinel_port=$((port + 10000))
     docker run -d --rm --name "docket-rs-test-$port" --network host "$image" \
         redis-server --port "$port" >/dev/null
     docker run -d --rm --name "docket-rs-test-$sentinel_port" --network host "$image" sh -c \
-        "printf 'port $sentinel_port\nsentinel monitor mymaster 127.0.0.1 $port 1\n' > /tmp/sentinel.conf && redis-sentinel /tmp/sentinel.conf" >/dev/null
+        "printf 'port $sentinel_port\nsentinel monitor mymaster 127.0.0.1 $port 1\n' > /tmp/sentinel.conf && exec redis-sentinel /tmp/sentinel.conf" >/dev/null
     wait_for "docket-rs-test-$port" "$port"
     until docker exec "docket-rs-test-$sentinel_port" "$cli" -p "$sentinel_port" sentinel get-master-addr-by-name mymaster 2>/dev/null | grep -q "$port"; do sleep 0.2; done
     echo "redis+sentinel://localhost:$sentinel_port/mymaster"
