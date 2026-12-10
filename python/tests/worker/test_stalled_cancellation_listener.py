@@ -81,8 +81,10 @@ def pubsubs() -> Iterator[list[ListenerPubSub]]:
     original_pubsub = RedisConnection.pubsub
 
     @asynccontextmanager
-    async def listener_pubsub(self: RedisConnection) -> AsyncGenerator[Any, None]:
-        async with original_pubsub(self) as pubsub:
+    async def listener_pubsub(
+        self: RedisConnection, channel: str | None = None
+    ) -> AsyncGenerator[Any, None]:
+        async with original_pubsub(self, channel) as pubsub:
             listener = ListenerPubSub(pubsub)
             opened.append(listener)
             yield listener

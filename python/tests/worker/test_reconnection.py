@@ -262,11 +262,13 @@ async def test_heartbeat_resumes_after_reconnect(docket: Docket):
             yield FailNextRead(redis)  # ty: ignore[invalid-yield]
 
     @asynccontextmanager
-    async def flaky_pubsub(self: RedisConnection) -> AsyncGenerator[Any, None]:
+    async def flaky_pubsub(
+        self: RedisConnection, channel: str | None = None
+    ) -> AsyncGenerator[Any, None]:
         if fail_pubsub.is_set() and not pubsub_failed.is_set():
             pubsub_failed.set()
             raise ConnectionError("Simulated server loss on PSUBSCRIBE")
-        async with original_pubsub(self) as pubsub:
+        async with original_pubsub(self, channel) as pubsub:
             yield pubsub
 
     async def worker_is_visible(name: str) -> bool:

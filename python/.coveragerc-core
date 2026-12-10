@@ -19,6 +19,10 @@ omit =
     tests/test_pubsub_resp_version.py
     tests/test_credential_rotation.py
     tests/test_redis_backends_end_to_end.py
+    # need a Redis Cluster of their own, so they run only on the cluster legs
+    tests/_own_cluster.py
+    tests/test_cluster_failover.py
+    tests/test_cluster_subscriptions.py
 
 [report]
 exclude_also =

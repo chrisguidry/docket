@@ -161,10 +161,12 @@ async def wait_for_watch_subscribed(
 
     while time.monotonic() - start_time < timeout:
         async with docket.redis() as redis:
-            # RedisCluster doesn't have pubsub_numsub, so we need to use a node client
+            # RedisCluster doesn't have pubsub_numsub, so we need to use a node
+            # client: the one for the primary that owns the channel's hash
+            # slot, where docket opens the subscription
             if isinstance(redis, RedisCluster):  # pragma: no cover
-                # Get any node and check pubsub_numsub on it
-                node = redis.get_default_node()
+                node = redis.get_node_from_key(state_channel)
+                assert node is not None
                 pool = ConnectionPool(host=node.host, port=int(node.port))
                 node_client = Redis(connection_pool=pool)
                 try:

@@ -156,7 +156,12 @@ When using cluster mode, Docket automatically:
 
 - Uses hash-tagged keys (`{docket_name}:*`) to ensure all keys hash to the same slot
 - Manages cluster client lifecycle and connection distribution
-- Handles pub/sub through a dedicated node connection (cluster pub/sub limitation)
+- Opens each subscription on the primary that owns the docket's slot, or on the address in the URL when that primary is unknown or does not answer
+- Reads the cluster's topology again when a subscription fails to open or loses its connection, from the nodes it already knows and from the address in the URL
+
+A worker recovers from a failover or a node replacement without a restart, as long as the address in the URL or one of the nodes it knows still leads to the cluster. While no node has a complete topology, such as when a replacement node does not own its slots yet, the worker waits and retries as it does when Redis is unreachable. The first connection is different: if the URL or its credentials are wrong, entering the `Docket` raises.
+
+A worker learns about new nodes only when a connection fails or a node redirects it. If the address in the URL and every node the worker knows are gone by then, it cannot find the cluster and needs a restart. That can happen when the URL names a single node and the nodes are replaced one by one, with the docket's own primary last. If that primary is failed over before it is removed, it redirects the worker to the new one. To avoid the limit, use an address that outlives the nodes, such as a managed service's configuration endpoint or a DNS name that resolves to the current nodes.
 
 **Note:** All Docket data for a single docket name will be stored on the same cluster shard. This ensures atomicity for Lua scripts and simplifies data management, but means individual dockets don't benefit from cluster data distribution.
 

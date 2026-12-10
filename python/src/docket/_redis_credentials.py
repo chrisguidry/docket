@@ -25,6 +25,7 @@ from the socket before the AUTH reply arrives (redis/redis-py#4433).  docket's
 pools are ReauthenticatingPools, which send it before giving the connection back.
 """
 
+import asyncio
 import logging
 from contextlib import AbstractContextManager, contextmanager
 from typing import Generator, TypedDict, TypeVar
@@ -38,10 +39,15 @@ from redis.asyncio.connection import AbstractConnection
 from redis.auth.token import TokenInterface
 from redis.credentials import CredentialProvider, StreamingCredentialProvider
 from redis.event import AfterPubSubConnectionInstantiationEvent, EventDispatcher
+from redis.exceptions import AuthenticationError
 
 logger: logging.Logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+# How long, in seconds, one pool or cluster node has to answer a rotation's
+# AUTH.  docket's connections have no read timeout to end the wait otherwise.
+REAUTHENTICATION_TIMEOUT: float = 10.0
 
 
 class ProtocolOptions(TypedDict, total=False):
@@ -156,11 +162,9 @@ class Rotation:
         # in use when that connection comes back to the pool.  A pool's AUTH
         # reads its reply, so when a pool has an idle connection, a token the
         # server rejects raises here, before any subscriber is sent it.
-        for pool in list(self._pools):
-            await pool.re_auth_callback(token)
-        for cluster in list(self._clusters):
-            for node in cluster_nodes(cluster):
-                await node.re_auth_callback(token)
+        nodes = [node for cluster in self._clusters for node in cluster.get_nodes()]
+        for connections in [*self._pools, *nodes]:
+            await reauthenticate_connections(connections, token)
         for pubsub in list(self._subscribers):
             await reauthenticate_subscriber(pubsub, token)
 
@@ -170,20 +174,26 @@ class Rotation:
         logger.warning("The credential provider failed to refresh", exc_info=error)
 
 
-def cluster_nodes(
-    cluster: RedisCluster,
-) -> list[ClusterNode]:  # pragma: no cover - needs a cluster
-    """Every node object of ``cluster`` that holds connections.
+async def reauthenticate_connections(
+    connections: ConnectionPool | ClusterNode, token: TokenInterface
+) -> None:  # pragma: no cover - needs a real Redis
+    """Send AUTH on the idle connections of one pool or one cluster node.
 
-    redis-py reads the cluster's slots through its startup nodes, and when it
-    copies the discovered nodes into ``startup_nodes`` it keeps the startup
-    node it already has, so that connection belongs to an object that
-    ``get_nodes()`` doesn't return.  Without it, the slots connection keeps
-    the old token, and the server closes it when that token expires.
+    Raises AuthenticationError if the server rejects the token.  Any other
+    failure is logged: a server that is gone or doesn't answer must not keep
+    the new credentials from the connections to every other server, and its
+    own connections authenticate again when they reconnect.
     """
-    manager = cluster.nodes_manager
-    nodes = [*manager.nodes_cache.values(), *manager.startup_nodes.values()]
-    return list({id(node): node for node in nodes}.values())
+    try:
+        async with asyncio.timeout(REAUTHENTICATION_TIMEOUT):
+            await connections.re_auth_callback(token)
+    except AuthenticationError:
+        raise
+    except Exception:
+        logger.warning(
+            "Could not re-authenticate the idle connections to a Redis server",
+            exc_info=True,
+        )
 
 
 async def reauthenticate_subscriber(

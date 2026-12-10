@@ -239,22 +239,25 @@ async def test_worker_graceful_shutdown_with_concurrency_management(docket: Dock
 async def test_the_cancel_subscriber_subscribes_again_after_a_redis_error(
     docket: Docket, worker: Worker
 ):
-    """The concurrency cancel subscriber's first subscribe fails, and a cancel
-    of a parked task still removes its waiter entry while the holder has the
-    slot, which only the subscriber does."""
+    """The concurrency cancel subscriber fails to subscribe, and a cancel of a
+    parked task still removes its waiter entry while the holder has the slot,
+    which only the subscriber does.  Two failures reach the subscriber on every
+    backend, because a subscription on a cluster tries twice itself."""
     subscribed_again = asyncio.Event()
     original_pubsub = docket._redis.pubsub
     attempts = 0
 
     @asynccontextmanager
-    async def first_subscribe_fails() -> AsyncGenerator[Any, None]:
+    async def first_two_subscribes_fail(
+        channel: str | None = None,
+    ) -> AsyncGenerator[Any, None]:
         nonlocal attempts
-        async with original_pubsub() as pubsub:
+        async with original_pubsub(channel) as pubsub:
             task = asyncio.current_task()
             assert task is not None
             if task.get_name().endswith("concurrency cancel subscriber"):
                 attempts += 1
-                if attempts == 1:
+                if attempts <= 2:
                     raise ConnectionError("Redis went away")
                 subscribed_again.set()
             yield pubsub
@@ -272,7 +275,7 @@ async def test_the_cancel_subscriber_subscribes_again_after_a_redis_error(
         await asyncio.wait_for(release_holder.wait(), timeout=10)
 
     with (
-        patch.object(docket._redis, "pubsub", first_subscribe_fails),
+        patch.object(docket._redis, "pubsub", first_two_subscribes_fail),
         patch("docket.dependencies._concurrency.RESUBSCRIBE_DELAY", 0.01),
     ):
         await docket.add(holder)(customer_id=1)
