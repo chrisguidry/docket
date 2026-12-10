@@ -6,6 +6,7 @@ that the rest of the suite shares has to keep its nodes.
 
 import asyncio
 import os
+import ssl
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -239,9 +240,12 @@ class Forwarder:
 
 
 @asynccontextmanager
-async def forwarder(target_port: int) -> AsyncGenerator[Forwarder, None]:
+async def forwarder(
+    target_port: int, tls: ssl.SSLContext | None = None
+) -> AsyncGenerator[Forwarder, None]:
+    """A running Forwarder.  With ``tls``, its clients connect with TLS."""
     forwarding = Forwarder(target_port)
-    server = await asyncio.start_server(forwarding.forward, "127.0.0.1", 0)
+    server = await asyncio.start_server(forwarding.forward, "127.0.0.1", 0, ssl=tls)
     forwarding.port = server.sockets[0].getsockname()[1]
     async with server:
         yield forwarding

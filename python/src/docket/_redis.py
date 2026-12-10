@@ -37,12 +37,12 @@ from urllib.parse import ParseResult, urlparse, urlunparse
 
 from redis.asyncio import ConnectionPool, Redis
 from redis.asyncio.cluster import RedisCluster
-from redis.asyncio.connection import Connection, SSLConnection
 from redis.credentials import CredentialProvider
 from redis.exceptions import ConnectionError, RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ._redis_backends import connection_pool_factory, refuse_streaming_provider
+from ._redis_cluster_options import pubsub_options
 from ._redis_credentials import (
     ProtocolOptions,
     ReauthenticatingPool,
@@ -884,24 +884,17 @@ class RedisConnection:
         self, host: str, port: int
     ) -> ConnectionPool:  # pragma: no cover
         """Create a connection pool to one cluster node, for pub/sub."""
-        return ReauthenticatingPool(
+        options = pubsub_options(self._normalized_url())
+        options.setdefault("socket_connect_timeout", CONNECT_TIMEOUT)
+        options.update(
             host=host,
             port=port,
-            **(  # ty: ignore[invalid-argument-type]
-                self._credential_kwargs
-                or {
-                    "username": self._parsed.username,
-                    "password": self._parsed.password,
-                }
-            ),
-            connection_class=SSLConnection
-            if self._parsed.scheme == "rediss+cluster"
-            else Connection,
             decode_responses=False,
-            **pubsub_protocol(self._credential_provider),
             socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
-            socket_connect_timeout=CONNECT_TIMEOUT,
+            **self._credential_kwargs,
+            **pubsub_protocol(self._credential_provider),
         )
+        return ReauthenticatingPool(**options)
 
     async def _connection_pool_from_url(
         self, decode_responses: bool = False, **protocol: Unpack[ProtocolOptions]

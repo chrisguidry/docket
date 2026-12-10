@@ -37,6 +37,7 @@ from redis.exceptions import (
 from redis.utils import str_if_bytes
 
 from ._redis import CONNECT_TIMEOUT, PubSubClient, close_resource
+from ._redis_cluster_nodes import REPLACES_NODES, keeping_nodes
 from ._redis_credentials import Rotation, WithoutPubSubReauth
 from ._subscription import Subscription, ping
 
@@ -167,6 +168,8 @@ class DocketRedisCluster(RedisCluster):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # Otherwise redis-py replaces startup_nodes after each topology read.
         super().__init__(*args, **{**kwargs, "dynamic_startup_nodes": False})
+        if REPLACES_NODES:  # pragma: no cover - needs redis-py 7.1
+            self.nodes_manager = keeping_nodes(self.nodes_manager)
         [self.url_node] = self.nodes_manager.startup_nodes.values()
         self._has_connected = False
         self._reading = asyncio.Lock()

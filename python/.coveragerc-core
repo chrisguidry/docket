@@ -22,7 +22,9 @@ omit =
     # need a Redis Cluster of their own, so they run only on the cluster legs
     tests/_own_cluster.py
     tests/test_cluster_failover.py
+    tests/test_cluster_nodes.py
     tests/test_cluster_subscriptions.py
+    tests/test_cluster_url_options.py
 
 [report]
 exclude_also =
