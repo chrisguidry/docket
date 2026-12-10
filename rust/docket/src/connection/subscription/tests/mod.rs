@@ -113,18 +113,11 @@ fn channel() -> String {
 /// published on another node reaches that one later, through the cluster
 /// bus, so it could arrive behind a later message.
 async fn admin(backend: &Backend) -> Connection {
-    let Kind::Cluster {
-        client,
-        pubsub,
-        topology,
-        ..
-    } = &backend.kind
-    else {
+    let Kind::Cluster { topology, .. } = &backend.kind else {
         return backend.connect().await.unwrap();
     };
-    let pubsub = &super::super::topology::slot_owner(client, topology, pubsub, TAG)
-        .await
-        .unwrap();
+    let route = topology.route(TAG, backend.credentials.as_ref()).await;
+    let pubsub = &route.owner.unwrap();
     let client = match &backend.credentials {
         Some(provider) => {
             let auth = credentials::next(&mut provider.subscribe()).await.unwrap();

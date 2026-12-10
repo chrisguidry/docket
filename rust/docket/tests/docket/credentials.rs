@@ -8,6 +8,9 @@ use docket::{
 use futures::{Stream, StreamExt, stream};
 use tokio::sync::watch;
 
+use crate::logs::Logs;
+use crate::support::cluster::Cluster;
+use crate::support::proxy::Proxy;
 use crate::support::{Echo, proxy, url, within, worker};
 
 /// Gives one set of credentials and keeps the stream open, the way a
@@ -303,4 +306,68 @@ async fn a_worker_runs_tasks_before_and_after_a_rotation() {
     let second = docket.add(Echo::new("after")).await.unwrap();
     assert_eq!(within(10, second.result()).await.unwrap(), "after");
     running.abort();
+}
+
+/// A run's events on a cluster, from a docket whose provider the returned
+/// sender rotates.
+async fn events_on_a_cluster(cluster: &Cluster) -> (Docket, Events, watch::Sender<BasicAuth>) {
+    let user = BasicAuth::new("default".into(), "anything".into());
+    let (rotations, _) = watch::channel(user);
+    let provider = Rotating(rotations.clone());
+    let docket = cluster
+        .docket_with(|builder| builder.credentials_provider(provider))
+        .await;
+    let execution = docket.add(Echo::new("rotated")).await.unwrap();
+    let events = execution.subscribe().await.unwrap();
+    (docket, events, rotations)
+}
+
+#[tokio::test]
+async fn a_rotation_reaches_a_subscription_while_the_urls_node_is_gone() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let (docket, _events, rotations) = events_on_a_cluster(&cluster).await;
+
+    cluster.url.cut();
+    refresh(&rotations);
+
+    until(|| cluster.owner(&docket).count_on_subscribers("AUTH") == 1).await;
+}
+
+/// The URL's address decides while it answers, so a primary that has left
+/// the cluster but still runs cannot refuse a set.  The proxy fails every
+/// AUTH on the owner, which the subscription sends once the set passes.
+#[tokio::test]
+async fn a_set_that_the_urls_node_accepts_reaches_a_subscription() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let (docket, _events, rotations) = events_on_a_cluster(&cluster).await;
+
+    cluster.owner(&docket).fail("AUTH", usize::MAX);
+    refresh(&rotations);
+
+    until(|| cluster.owner(&docket).count_on_subscribers("AUTH") == 1).await;
+}
+
+#[rstest::rstest]
+#[case::refuses_connections(Proxy::cut)]
+#[case::never_answers(Proxy::freeze)]
+#[tokio::test]
+async fn a_refused_set_reaches_no_subscription_while_the_urls_node_is_gone(
+    #[case] lose: fn(&Proxy),
+) {
+    let (logs, _guard) = Logs::capture();
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let (docket, _events, rotations) = events_on_a_cluster(&cluster).await;
+
+    lose(&cluster.url);
+    rotations.send_replace(BasicAuth::new("docket-test-nobody".into(), "pw".into()));
+    logs.wait_for("the server refused the credential provider's new credentials")
+        .await;
+
+    assert_eq!(cluster.owner(&docket).count_on_subscribers("AUTH"), 0);
 }

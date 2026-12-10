@@ -15,6 +15,7 @@ mod cancellation;
 mod claim_replies;
 #[cfg(feature = "cli")]
 mod cli;
+mod cluster;
 mod concurrency;
 mod connection_settings;
 mod context;

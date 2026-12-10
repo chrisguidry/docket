@@ -1,3 +1,4 @@
+pub mod cluster;
 pub mod proxy;
 pub mod telemetry;
 
@@ -98,28 +99,10 @@ pub async fn proxy() -> Option<proxy::Proxy> {
     Some(proxy::Proxy::start(upstream.to_owned(), userinfo).await)
 }
 
-/// A fault proxy in front of the node that the test cluster's URL names, or
-/// `None` when the tests run against anything else.  Docket finds the
-/// cluster's other nodes from it, and connects to them directly.
-pub async fn cluster_proxy() -> Option<proxy::Proxy> {
-    let url = std::env::var("DOCKET_TEST_URL").ok()?;
-    let upstream = url.strip_prefix("redis+cluster://")?.split('/').next()?;
-    Some(proxy::Proxy::start(upstream.to_owned(), None).await)
-}
-
 /// A docket of the test's own, through `proxy`.
 pub async fn docket_through(proxy: &proxy::Proxy) -> Docket {
-    docket_at(proxy.url()).await
-}
-
-/// A docket of the test's own, on the cluster behind `proxy`.
-pub async fn docket_through_cluster(proxy: &proxy::Proxy) -> Docket {
-    docket_at(proxy.cluster_url()).await
-}
-
-async fn docket_at(url: String) -> Docket {
     telemetry::install();
-    Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), url)
+    Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), proxy.url())
         .connect()
         .await
         .expect("the test docket connects")

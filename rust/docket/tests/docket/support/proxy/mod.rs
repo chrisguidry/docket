@@ -110,9 +110,8 @@ impl Proxy {
         }
     }
 
-    /// The URL of a cluster that the proxied node belongs to.
-    pub fn cluster_url(&self) -> String {
-        format!("redis+cluster://{}", self.address)
+    pub fn address(&self) -> SocketAddr {
+        self.address
     }
 
     /// Drops every connection and refuses new ones, as if Redis went away.

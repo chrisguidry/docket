@@ -14,8 +14,9 @@ use redis::{BasicAuth, RedisResult, StreamingCredentialsProvider};
 use rstest::rstest;
 use tokio::sync::watch;
 
+use super::super::subscription::Subscription;
 use super::super::tests::silent;
-use super::super::{Backend, Connection, Settings, Shared, Subscription, Topics};
+use super::super::{Backend, Connection, Settings, Shared, Topics};
 use super::Provider;
 use crate::telemetry::tests::Logs;
 
@@ -178,17 +179,8 @@ async fn hold(backend: Arc<Backend>) -> (Arc<Shared>, Connection, Connection, Su
     (shared, blocking, application, subscription)
 }
 
-/// The command connections that `hold` leaves a backend with on each node.
-/// A backend's three kinds of command connection each open one.  On a
-/// cluster, the connection that finds where a subscription opens adds one.
-fn held_per_node(url: &str) -> usize {
-    if url.starts_with("redis+cluster://") {
-        4
-    } else {
-        3
-    }
-}
-
+/// Each backend holds three command connections to each node: on a cluster,
+/// each of its three cluster connections opens one to every node.
 #[rstest]
 #[case::one_backend("one-backend", 1)]
 #[case::backends_sharing_a_provider("shared-provider", 2)]
@@ -203,7 +195,7 @@ async fn a_rotation_reauthenticates_every_command_connection(
     let [before, after] = &users;
     let (provider, rotations) = rotating(before);
     let _held = futures::future::join_all((0..backends).map(|_| hold(open(&url, &provider)))).await;
-    let opened = held_per_node(&url) * nodes.len() * backends;
+    let opened = 3 * nodes.len() * backends;
     assert_eq!(
         command_connections(&mut nodes, &users).await,
         vec![before.username().to_owned(); opened]
@@ -233,7 +225,7 @@ async fn a_connection_opened_after_a_rotation_authenticates_as_the_new_user() {
 
     assert_eq!(
         command_connections(&mut nodes, &users).await,
-        vec![after.username().to_owned(); held_per_node(&url) * nodes.len()]
+        vec![after.username().to_owned(); 3 * nodes.len()]
     );
 }
 
@@ -257,7 +249,7 @@ async fn a_refused_set_leaves_the_next_rotation_to_reach_every_command_connectio
     let [before, after] = &users;
     let (provider, rotations) = rotating(before);
     let _held = hold(open(&url, &provider)).await;
-    let opened = held_per_node(&url) * nodes.len();
+    let opened = 3 * nodes.len();
 
     rotations.send_replace(wrong(after));
     logs.wait_for(REFUSED).await;
@@ -289,7 +281,7 @@ async fn a_refused_set_leaves_the_connections_working_as_the_old_user() {
     touch(&mut application).await;
     assert_eq!(
         command_connections(&mut nodes, &users).await,
-        vec![before.username().to_owned(); held_per_node(&url) * nodes.len()]
+        vec![before.username().to_owned(); 3 * nodes.len()]
     );
 }
 

@@ -10,15 +10,15 @@ use redis::{Client, ConnectionAddr, IntoConnectionInfo, RedisResult, TlsMode};
 use super::url::SentinelUrl;
 use super::{Checked, Settings};
 
-/// A client for the cluster that `node` belongs to.
+/// A client for the cluster that `nodes` belong to.
 pub(super) fn cluster_client(
-    node: &str,
+    nodes: impl IntoIterator<Item = impl IntoConnectionInfo>,
     settings: &Settings,
     response_timeout: Option<Duration>,
     credentials: Option<&Checked>,
 ) -> RedisResult<ClusterClient> {
     let (min_wait, max_wait) = settings.retry_millis();
-    let builder = ClusterClient::builder([node])
+    let builder = ClusterClient::builder(nodes)
         .connection_timeout(settings.connection_timeout)
         .retries(settings.retries)
         .min_retry_wait(min_wait)

@@ -35,6 +35,7 @@ use tokio::task::JoinHandle;
 
 use super::{Checked, Settings, credentials};
 
+mod open;
 #[cfg(test)]
 mod tests;
 
@@ -76,12 +77,7 @@ impl Topics {
 pub(crate) struct Subscription {
     messages: Pin<Box<dyn Stream<Item = Msg> + Send>>,
     /// `None` without a credentials provider.  The subscription holds it so
-    /// that dropping the subscription closes the connection; only tests
-    /// read it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "held until the subscription drops")
-    )]
+    /// that dropping the subscription closes the connection.
     renewal: Option<Renewal>,
 }
 
@@ -180,6 +176,16 @@ impl Subscription {
             messages: Box::pin(messages),
             renewal: Some(Renewal { connection, task }),
         })
+    }
+
+    /// Calls `ended` once when Redis drops the connection.  Dropping the
+    /// subscription doesn't call it.
+    pub(super) fn on_end(self, ended: impl FnOnce() + Send + 'static) -> Self {
+        let ending = stream::once(async move { ended() }).filter_map(|()| ready(None));
+        Self {
+            messages: Box::pin(self.messages.chain(ending)),
+            renewal: self.renewal,
+        }
     }
 
     /// The subscribed connection, when the subscription follows a provider.

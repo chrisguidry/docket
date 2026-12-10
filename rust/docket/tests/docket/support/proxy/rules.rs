@@ -198,6 +198,18 @@ impl Proxy {
         self.add(script_rule(source, times, reply));
     }
 
+    /// Answers every `CLUSTER SLOTS` from now on with `reply`, a RESP reply,
+    /// without sending it to Redis.  The latest reply wins.
+    pub fn answer_slots(&self, reply: &[u8]) {
+        let rule = Rule::new(usize::MAX, Some(reply.to_vec()), |args| {
+            args[0].eq_ignore_ascii_case(b"CLUSTER")
+                && args
+                    .get(1)
+                    .is_some_and(|arg| arg.eq_ignore_ascii_case(b"SLOTS"))
+        });
+        self.state.lock().unwrap().rules.insert(0, rule);
+    }
+
     fn add(&self, rule: Rule) {
         self.state.lock().unwrap().rules.push(rule);
     }
