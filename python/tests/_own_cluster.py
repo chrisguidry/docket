@@ -70,6 +70,16 @@ class Node:
         """Answer clients as a new node does before it joins its cluster."""
         await self.client.execute_command("CLUSTER", "FLUSHSLOTS")
 
+    async def restart_empty(self) -> None:
+        """Lose the data, the slots, and the clients, as a node does when it
+        restarts with no disk."""
+        async with self.client.pipeline(transaction=True) as pipeline:
+            pipeline.execute_command("FLUSHALL")
+            pipeline.execute_command("CLUSTER", "RESET", "HARD")
+            await pipeline.execute()
+        await self.client.client_kill_filter(skipme=True, _type="normal")
+        await self.client.client_kill_filter(_type="pubsub")
+
     async def take_every_slot(self) -> None:
         await self.client.execute_command("CLUSTER", "ADDSLOTSRANGE", 0, 16383)
 

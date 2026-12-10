@@ -123,12 +123,22 @@ class DocketClusterPipeline(ClusterPipeline):  # pragma: no cover - needs a clus
 
 
 class TopologyNode(ClusterNode):  # pragma: no cover - needs a cluster
-    """A node to ask for the topology.  It puts its own host in place of each
-    host that means "the one you asked".  No redis-py version does that for a
-    wildcard address, and older ones don't for every null or empty host."""
+    """A node to ask for the topology.
+
+    It puts its own host in place of each host that means "the one you asked".
+    No redis-py version does that for a wildcard address, and older ones don't
+    for every null or empty host.
+
+    It closes its connection after each read.  Nothing else would: redis-py
+    can read the topology again later from the same nodes, and a credential
+    rotation doesn't reach them.
+    """
 
     async def execute_command(self, *args: Any, **kwargs: Any) -> Any:
-        reply = await super().execute_command(*args, **kwargs)
+        try:
+            reply = await super().execute_command(*args, **kwargs)
+        finally:
+            await self.disconnect()
         for _first, _last, *nodes in reply:
             for node in nodes:
                 if str_if_bytes(node[0]) in ANSWERING_HOST:
@@ -165,6 +175,18 @@ class DocketRedisCluster(RedisCluster):
         async with self._reading, self._asking_every_known_node():
             return await super().initialize(*args, **kwargs)
 
+    async def _refresh_topology(
+        self, *args: Any, **kwargs: Any
+    ) -> None:  # pragma: no cover - needs a cluster and redis-py 8.2
+        # When a node answers CLUSTERDOWN, redis-py 8.2 calls this from the
+        # command itself and not through initialize().
+        try:
+            await super()._refresh_topology(*args, **kwargs)
+        except RedisClusterException as error:
+            if not self._has_connected:
+                raise
+            raise ClusterUnavailableError(str(error)) from error
+
     async def refresh_topology(self) -> None:
         """Read the cluster's topology again now, or wait for a read that is
         already running.  ``initialize()`` reads it only after redis-py itself
@@ -181,9 +203,9 @@ class DocketRedisCluster(RedisCluster):
         """Set the nodes that redis-py asks for the topology, in turn.
 
         The nodes share ``CONNECT_TIMEOUT``, so one that never answers leaves
-        time for the rest.  Their connections are used only for this read: the
+        time for the rest.  Their connections are used only for this: the
         client's other connections wait without a limit, because they block on
-        streams, and one that failed here is never used again.
+        streams.
         """
         manager = self.nodes_manager
         known = {**manager.nodes_cache, self.url_node.name: self.url_node}
@@ -193,16 +215,15 @@ class DocketRedisCluster(RedisCluster):
             "socket_timeout": limit,
             "socket_connect_timeout": limit,
         }
-        asked: dict[str, ClusterNode] = {
+        manager.startup_nodes = {
             name: TopologyNode(node.host, node.port, **options)
             for name, node in known.items()
         }
-        manager.startup_nodes = asked
         try:
             # redis-py also sends COMMAND to the default node after it reads the
             # topology, with no limit of its own.
             async with asyncio.timeout(
-                len(asked) * 2 * limit + CONNECT_TIMEOUT
+                len(known) * 2 * limit + CONNECT_TIMEOUT
                 if self._has_connected
                 else None
             ):
@@ -215,11 +236,6 @@ class DocketRedisCluster(RedisCluster):
             ) from error
         else:  # pragma: no cover - needs a cluster
             self._has_connected = True
-        finally:
-            await asyncio.gather(
-                *(node.disconnect() for node in asked.values()),
-                return_exceptions=True,
-            )
 
     async def execute_command(self, *args: Any, **kwargs: Any) -> Any:
         try:
@@ -273,7 +289,10 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
         self._create_pool = create_pool
         self._rotation = rotation
         self._clients: dict[str, _NodeClient] = {}
-        self._refresh_lock = asyncio.Lock()
+        # Clients of nodes that left the topology, until they are closed
+        self._departed: list[_NodeClient] = []
+        self._closed = False
+        self._refreshing: asyncio.Task[None] | None = None
         # How many refreshes have finished, whether they succeeded or failed
         self.refreshes = 0
         self._refreshed_at = 0.0
@@ -323,43 +342,71 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
 
     async def refresh(self, since: int) -> None:
         """Read the cluster's topology again and close the clients of nodes
-        that left it.
-
-        ``since`` is the count of ``refreshes`` when the caller chose the node
-        that failed.  Callers that fail together share one read, whether it
-        succeeds or fails: a read that finished after ``since`` and just now was
-        for another caller that the same event broke.  An older one is not
-        shared, because a subscription can outlive many reads.
+        that left it, as ``start_refresh`` does, and wait up to
+        ``CONNECT_TIMEOUT`` for that to finish.
 
         A failure is logged and not raised, because the caller has an error of
         its own to report.
         """
-        clock = asyncio.get_running_loop().time
-        async with self._refresh_lock:
-            recent = clock() - self._refreshed_at < RECENT_READ
-            if self.refreshes != since and recent:
-                return
-            topology = self._cluster.nodes_manager.slots_cache
-            try:
-                await self._cluster.refresh_topology()
-            except RedisError:
-                logger.debug("Could not refresh the cluster topology", exc_info=True)
-                self._outdated = topology
-                return
-            finally:
-                self.refreshes += 1
-                self._refreshed_at = clock()
-            # A subscription can be open at the URL's address, which the
-            # topology may not list.
-            current = {node.name for node in self._cluster.get_nodes()}
-            current.add(self._cluster.url_node.name)
-            for name in [name for name in self._clients if name not in current]:
-                await self._close(self._clients.pop(name))
+        self.start_refresh(since)
+        if self._refreshing is not None:
+            await asyncio.wait([self._refreshing], timeout=CONNECT_TIMEOUT)
+
+    def start_refresh(self, since: int) -> None:
+        """Start a refresh in a task of its own, so that a caller that gives up
+        doesn't end a read that others wait for.
+
+        ``since`` is the count of ``refreshes`` when the caller chose the node
+        that failed.  Callers that fail together share one read, whether it
+        succeeds or fails: a read that is running, or that finished after
+        ``since`` and just now, was for another caller that the same event
+        broke.  An older one is not shared, because a subscription can outlive
+        many reads.
+        """
+        if self._closed or (self._refreshing and not self._refreshing.done()):
+            return
+        elapsed = asyncio.get_running_loop().time() - self._refreshed_at
+        if self.refreshes != since and elapsed < RECENT_READ:
+            return
+        self._refreshing = asyncio.create_task(
+            self._refresh(), name="docket cluster topology refresh"
+        )
+
+    async def _refresh(self) -> None:
+        topology = self._cluster.nodes_manager.slots_cache
+        try:
+            await self._cluster.refresh_topology()
+        except Exception:
+            logger.debug("Could not refresh the cluster topology", exc_info=True)
+            self._outdated = topology
+            return
+        finally:
+            self.refreshes += 1
+            self._refreshed_at = asyncio.get_running_loop().time()
+        # A subscription can be open at the URL's address, which the topology
+        # may not list.
+        current = {node.name for node in self._cluster.get_nodes()}
+        current.add(self._cluster.url_node.name)
+        self._departed += [
+            self._clients.pop(name) for name in self._clients.keys() - current
+        ]
+        await self._close_departed()
 
     async def aclose(self) -> None:
-        while self._clients:
-            _, entry = self._clients.popitem()
-            await self._close(entry)
+        self._closed = True
+        if self._refreshing is not None:
+            self._refreshing.cancel()
+            await asyncio.wait([self._refreshing])
+        self._departed += self._clients.values()
+        self._clients.clear()
+        await self._close_departed()
+
+    async def _close_departed(self) -> None:
+        # Each one stays in the list until it is closed, so that aclose()
+        # finishes what a cancelled refresh started.
+        while self._departed:
+            await self._close(self._departed[-1])
+            self._departed.pop()
 
     async def _close(self, entry: _NodeClient) -> None:
         await close_resource(entry.client, "node client")
@@ -414,6 +461,11 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
         except (ConnectionError, TimeoutError):
             logger.debug("Could not subscribe on a cluster node", exc_info=True)
             return False
+        except asyncio.CancelledError:
+            # A caller with a time limit shorter than this share would
+            # otherwise find the same node on each try.
+            self._nodes.start_refresh(self._since)
+            raise
         return True
 
     async def _open(self, channel: str | None, within: float) -> Subscription:

@@ -24,6 +24,7 @@ from tests._own_cluster import (
     needs_own_cluster,
     own_cluster,
     replace_primary,
+    wait_for,
 )
 from tests._rotating_provider import RotatingProvider
 from tests.conftest import wait_until
@@ -87,6 +88,110 @@ async def test_subscribes_while_one_node_accepts_connections_and_never_answers(
             async with asyncio.timeout(3 * node_limit):
                 async with connection.subscription(channels=[channel]) as subscription:
                     await assert_hears(subscription, stays, channel)
+
+
+async def test_a_caller_with_a_short_limit_finds_the_new_owner():
+    """The caller gives up on the silent owner before docket does.  Its later
+    tries still reach the new owner."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old_port = await cluster.nodes[0].primary_port_for_slot(0)
+        old = next(node for node in cluster.nodes if node.port == old_port)
+        stays = next(node for node in cluster.nodes[:3] if node is not old)
+        channel = f"{{{docket_name_on(await old.slot_ranges())}}}:c"
+        url = f"redis+cluster://localhost:{stays.port}"
+        async with RedisConnection(url) as connection:
+            await fail_over(cluster.nodes, old)
+            await old.client.execute_command("CLIENT", "PAUSE", 60_000, "ALL")
+
+            async def subscribes() -> bool:
+                async with asyncio.timeout(0.4):
+                    async with connection.subscription(channels=[channel]):
+                        return True
+
+            await wait_for(subscribes, timeout=15, description="a subscription")
+
+
+async def test_a_cancelled_caller_does_not_end_a_read_that_others_share():
+    async with (
+        own_cluster(nodes=1, replicas=0) as first,
+        own_cluster(nodes=1, replicas=0) as second,
+        forwarder(first.nodes[0].port) as address,
+        RedisConnection(f"redis+cluster://localhost:{address.port}") as connection,
+    ):
+        [replacement] = second.nodes
+        address.target_port = replacement.port
+        # Hold back the read until one of its two callers is cancelled
+        address.delay = 0.5
+        await first.nodes[0].shut_down()
+        before = await replacement.topology_reads()
+
+        async def subscribe() -> None:
+            async with connection.subscription(channels=["{a}:c"]) as subscription:
+                await assert_hears(subscription, replacement, "{a}:c")
+
+        starts_the_read = asyncio.create_task(subscribe())
+        shares_it = asyncio.create_task(subscribe())
+        await asyncio.sleep(0.25)
+        starts_the_read.cancel()
+        await shares_it
+
+        assert starts_the_read.cancelled()
+        assert await replacement.topology_reads() - before == 1
+
+
+async def test_publishes_after_the_slots_owner_is_replaced():
+    """The first PUBLISH after the change can fail, and it makes the next one
+    go to the new owner."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        channel = f"{{{docket_name_on(await old.slot_ranges())}}}:c"
+        async with RedisConnection(f"redis+cluster://localhost:{stays.port}") as c:
+            await c.publish(channel, "before")
+            await replace_primary(cluster.nodes, old)
+            with pytest.raises(ConnectionError):
+                await c.publish(channel, "lost")
+            await c.publish(channel, "after")
+
+
+async def test_publishes_a_batch_after_the_slots_owner_is_replaced():
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        channel = f"{{{docket_name_on(await old.slot_ranges())}}}:c"
+        async with RedisConnection(f"redis+cluster://localhost:{stays.port}") as c:
+            await c.publish_many([(channel, "before")])
+            await replace_primary(cluster.nodes, old)
+            with pytest.raises(ConnectionError):
+                await c.publish_many([(channel, "lost")])
+            await c.publish_many([(channel, "after")])
+
+
+async def test_closes_its_connections_to_a_node_that_left_the_cluster():
+    """The node is still running, so the connections would stay open."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        others = [node for node in cluster.nodes if node is not old]
+        channel = f"{{{docket_name_on(await old.slot_ranges())}}}:c"
+
+        async def publishers() -> int:
+            clients = await old.client.client_list()
+            return sum(client["cmd"] == "publish" for client in clients)
+
+        async with RedisConnection(f"redis+cluster://localhost:{stays.port}") as c:
+            with pytest.raises(ConnectionError):
+                async with c.subscription(channels=[channel]) as subscription:
+                    # The subscription has its connection, so this opens another
+                    await c.publish(channel, "before")
+                    assert await publishers() == 1
+                    await fail_over(cluster.nodes, old)
+                    old_id = await old.node_id()
+                    await old.client.execute_command("CLUSTER", "RESET", "HARD")
+                    for node in others:
+                        await node.client.execute_command("CLUSTER", "FORGET", old_id)
+                    await old.client.client_kill_filter(_type="pubsub")
+                    while await subscription.get_message(timeout=5):
+                        pass
+
+            assert await publishers() == 0
 
 
 async def test_subscribes_at_the_urls_address_while_the_slots_owner_never_answers(
@@ -194,6 +299,17 @@ async def test_a_null_host_in_the_topology_means_the_host_that_answered():
             assert {node.name for node in redis.get_nodes()} == {
                 f"127.0.0.1:{node.port}" for node in cluster.nodes
             }
+
+
+async def test_a_wildcard_host_in_the_topology_means_the_host_that_answered():
+    """A node that binds every address can announce the wildcard address."""
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        [node] = cluster.nodes
+        await node.client.config_set("cluster-announce-ip", "0.0.0.0")
+        url = f"redis+cluster://localhost:{node.port}"
+        async with RedisConnection(url) as connection, connection.client() as redis:
+            assert isinstance(redis, RedisCluster)
+            assert [n.name for n in redis.get_nodes()] == [f"127.0.0.1:{node.port}"]
 
 
 async def test_subscribes_at_the_urls_address_when_the_owner_has_no_address():

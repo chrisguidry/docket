@@ -198,6 +198,22 @@ async def test_worker_recovers_after_its_only_node_is_replaced_behind_its_url(
                     await recovers(second.nodes)
 
 
+async def test_worker_recovers_after_its_node_restarts_empty_at_the_same_address(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The node keeps its address and loses its data and its slots.  It answers
+    commands with CLUSTERDOWN until it owns the slots again."""
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        [node] = cluster.nodes
+        url = f"redis+cluster://localhost:{node.port}"
+        async with running_worker(f"failover-{uuid4()}", url, caplog) as recovers:
+            await node.restart_empty()
+            # Long enough for the worker to fail and reconnect several times
+            await asyncio.sleep(5)
+            await node.take_every_slot()
+            await recovers(cluster.nodes)
+
+
 async def test_worker_recovers_when_the_replacement_node_answers_before_it_owns_slots(
     caplog: pytest.LogCaptureFixture,
 ):
