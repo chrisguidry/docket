@@ -202,6 +202,9 @@ async def test_closes_its_connections_to_a_node_that_left_the_cluster():
             clients = await old.client.client_list()
             return sum(client["cmd"] == "publish" for client in clients)
 
+        async def no_publishers() -> bool:
+            return await publishers() == 0
+
         async with RedisConnection(f"redis+cluster://localhost:{stays.port}") as c:
             with pytest.raises(ConnectionError):
                 async with c.subscription(channels=[channel]) as subscription:
@@ -217,7 +220,12 @@ async def test_closes_its_connections_to_a_node_that_left_the_cluster():
                     while await subscription.get_message(timeout=5):
                         pass
 
-            assert await publishers() == 0
+            # The subscription waits only CONNECT_TIMEOUT for the topology read
+            # that closes the connection, and the node drops it from its client
+            # list only after it sees the close.
+            await wait_for(
+                no_publishers, timeout=15, description="the publisher to close"
+            )
 
 
 async def test_subscribes_at_the_urls_address_while_the_slots_owner_never_answers(
