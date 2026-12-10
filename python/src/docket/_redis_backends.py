@@ -57,15 +57,18 @@ def refuse_streaming_provider(
     ``AUTH`` reply as the reply to its own command.  docket's pools send the
     ``AUTH`` first (``ReauthenticatingPool``), and docket can't count on that
     from a pool another package builds.
+
+    A URL with no scheme passes, so that connecting reports the URL itself.
     """
-    if scheme in BUILT_IN_SCHEMES:
+    if not scheme or scheme in BUILT_IN_SCHEMES:
         return
     if isinstance(credential_provider, StreamingCredentialProvider):
         raise ValueError(
-            "A streaming credential provider works only with docket's own URL "
-            "schemes, because docket re-authenticates rotated connections only "
-            "in the connection pools it builds itself.  Give the backend "
-            "credentials it accepts, or a credential provider that doesn't stream."
+            f"A streaming credential provider can't be used with {scheme}:// URLs, "
+            "only with docket's own schemes, such as redis://.  docket "
+            "re-authenticates rotated connections only in the connection pools it "
+            "builds itself.  Give the backend credentials it accepts, or a "
+            "credential provider that doesn't stream."
         )
 
 

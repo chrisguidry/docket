@@ -224,7 +224,8 @@ myscheme = "mypackage.docket:connection_pool"
 ```
 
 The name is a lowercase letter followed by lowercase letters, digits, `+`, `-`,
-or `.`. Docket's own schemes (`redis`, `rediss`, `unix`, the `+sentinel` and
+or `.`. TOML needs quotes around a name with a `+` or a `.`, as in
+`"my+scheme"`. Docket's own schemes (`redis`, `rediss`, `unix`, the `+sentinel` and
 `+cluster` variants, and `memory`) can't be replaced.
 
 The entry point is a synchronous callable with the signature of redis-py's

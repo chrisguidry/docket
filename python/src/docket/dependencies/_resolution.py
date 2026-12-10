@@ -193,17 +193,29 @@ def prepare_task_arguments(
     execution: Execution, task_dependencies: dict[str, Any]
 ) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """Combine the caller's arguments with the resolved dependencies for the call."""
-    parameters = get_signature(execution.function).parameters
-    if not any(
-        parameters[name].kind is inspect.Parameter.POSITIONAL_ONLY
-        for name in task_dependencies
-    ):
+    defaults = {
+        name: parameter.default
+        for name, parameter in get_signature(execution.function).parameters.items()
+        if parameter.kind is inspect.Parameter.POSITIONAL_ONLY
+    }
+    if defaults.keys().isdisjoint(task_dependencies):
         return execution.args, {**execution.kwargs, **task_dependencies}
 
-    bound = execution.bind_arguments()
-    bound.arguments.update(task_dependencies)
-    bound.apply_defaults()
-    return bound.args, bound.kwargs
+    # Only the positional-only arguments move.  A decorator around the task can
+    # read the caller's keywords and add its own, so those stay as they came.
+    values = {
+        **defaults,
+        **execution.bind_arguments().arguments,
+        **task_dependencies,
+    }
+    args = tuple(values[name] for name in defaults)
+    by_keyword = {
+        name: value for name, value in task_dependencies.items() if name not in defaults
+    }
+    return (
+        args + tuple(execution.args[len(args) :]),
+        {**execution.kwargs, **by_keyword},
+    )
 
 
 @asynccontextmanager

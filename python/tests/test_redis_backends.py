@@ -122,14 +122,32 @@ async def test_a_credential_provider_reaches_the_backend():
     assert all(kwargs["credential_provider"] is provider for _, kwargs in calls)
 
 
-def test_a_streaming_credential_provider_is_refused_before_it_is_registered():
+@pytest.mark.parametrize(
+    "url, message",
+    [
+        ("fake://", "streaming credential provider can't be used with fake://"),
+        ("redis://user:password@localhost", "not both"),
+    ],
+)
+def test_a_streaming_credential_provider_is_refused_before_it_is_registered(
+    url: str, message: str
+):
     """Only docket's own pools re-authenticate a rotated connection before the
     next task can take it.  A provider keeps one refresh callback, so a refused
     Docket must leave the provider's callback alone."""
     provider = RotatingProvider("user", "password")
-    with pytest.raises(ValueError, match="streaming credential provider"):
-        Docket(name="refused", url="fake://", credential_provider=provider)
+    with pytest.raises(ValueError, match=message):
+        Docket(name="refused", url=url, credential_provider=provider)
     assert provider.registrations == 0
+
+
+async def test_a_url_without_a_scheme_is_reported_before_a_streaming_provider():
+    """The URL is the mistake here, so the error is about the URL."""
+    connection = RedisConnection(
+        "", credential_provider=RotatingProvider("user", "password")
+    )
+    with pytest.raises(ValueError, match="no usable scheme"):
+        await connection.__aenter__()
 
 
 async def test_a_factory_whose_truth_value_is_false_is_still_used():

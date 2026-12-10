@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Annotated, Any
+from functools import wraps
+from typing import Annotated, Any, Awaitable, Callable
 
 import pytest
 
@@ -181,3 +182,57 @@ async def test_positional_only_keyword_without_variadic_keywords_is_invalid(
     with pytest.raises(TypeError):
         await execution.get_result()
     assert await valid.get_result() == "explicit"
+
+
+async def test_a_positional_only_keyword_after_an_omitted_default_is_invalid(
+    docket: Docket, worker: Worker
+):
+    """bind_partial accepts this call on some Python versions, and the
+    dependency would then run the task in place of the caller's value."""
+
+    async def task(prefix: str = "prefix", db: DB = Provided, /) -> str:
+        return db  # pragma: no cover
+
+    docket.register(task)
+    execution = await docket.add("task")(db="payload")
+    await worker.run_until_finished()
+    with pytest.raises(TypeError, match="positional-only"):
+        await execution.get_result()
+
+
+def supplying_a_session(
+    function: Callable[..., Awaitable[Any]],
+) -> Callable[..., Awaitable[Any]]:
+    """A decorator that reads one of the caller's keywords and adds its own."""
+
+    @wraps(function)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return await function(*args, session=f"for {kwargs['customer']}", **kwargs)
+
+    return wrapper
+
+
+async def test_a_decorator_sees_the_callers_keywords_and_supplies_its_own(
+    docket: Docket, worker: Worker
+):
+    """Only positional-only arguments move, so a decorator gets the keywords the
+    caller passed and no defaults that the caller left out."""
+
+    @supplying_a_session
+    async def injected(
+        db: DB = Provided, /, customer: int = 0, *, session: str = "none"
+    ) -> tuple[str, int, str]:
+        return db, customer, session
+
+    @supplying_a_session
+    async def ordinary(
+        customer: int = 0, *, db: DB = Provided, session: str = "none"
+    ) -> tuple[str, int, str]:
+        return db, customer, session
+
+    with_injection = await docket.add(injected)(customer=5)
+    without_injection = await docket.add(ordinary)(customer=6)
+    await worker.run_until_finished()
+
+    assert await with_injection.get_result() == ("db", 5, "for 5")
+    assert await without_injection.get_result() == ("db", 6, "for 6")
