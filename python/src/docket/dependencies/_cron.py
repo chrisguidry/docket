@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone, tzinfo
 from typing import TYPE_CHECKING, Self
 
@@ -22,6 +23,22 @@ VIXIE_KEYWORDS: dict[str, str] = {
     "@midnight": "0 0 * * *",
     "@hourly": "0 * * * *",
 }
+
+# The end of a range to Sunday in the last field, which is the weekday.  SUN-SUN
+# is left alone, because SUN-7 would match every day.
+_TO_SUNDAY = re.compile(r"(?<!SUN)-SUN(?=\S*\s*$)", re.IGNORECASE)
+
+
+def _with_ranges_to_sunday_as_7(expression: str) -> str:
+    """Return the expression with a weekday range such as SAT-SUN as SAT-7.
+
+    cronsim reads SUN as 0 and refuses a range that ends before it starts, but
+    it also takes 7 as Sunday.  docket-rs's parser accepts these ranges.
+    """
+    # cronsim reads 0-SUN as Sundays, and 0-7 would make it every day.
+    if "0-SUN" in expression.upper():
+        return expression
+    return _TO_SUNDAY.sub("-7", expression)
 
 
 class Cron(Perpetual):
@@ -85,15 +102,20 @@ class Cron(Perpetual):
         super().__init__(automatic=automatic)
         self.expression = VIXIE_KEYWORDS.get(expression, expression)
         self.tz = tz
-        self._iterator = CronSim(self.expression, datetime.now(self.tz))
+        self._iterator = self._matches_after_now()
 
     async def __aenter__(self) -> Self:
         cron = await super().__aenter__()
         # The copy shares the declared instance's iterator, which counts from
         # when the task was declared and advances on every read.  Each run
         # needs the next match after its own start.
-        cron._iterator = CronSim(self.expression, datetime.now(self.tz))
+        cron._iterator = self._matches_after_now()
         return cron
+
+    def _matches_after_now(self) -> CronSim:
+        return CronSim(
+            _with_ranges_to_sunday_as_7(self.expression), datetime.now(self.tz)
+        )
 
     def next_time(self) -> datetime:
         """Return the next matching cron time from the underlying iterator."""

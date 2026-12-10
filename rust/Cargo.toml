@@ -15,7 +15,7 @@ repository = "https://github.com/chrisguidry/docket"
 chrono = { version = "0.4.45", default-features = false }
 chrono-tz = { version = "0.10.4", default-features = false }
 clap = "4.6.7"
-croner = { version = "5.0.0", default-features = false, features = ["std", "jiff"] }
+croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
 docket-rs = { path = "docket" }
 docket-rs-macros = { version = "=0.7.1", path = "docket-macros" }
 futures = "0.3.34"

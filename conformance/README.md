@@ -32,7 +32,7 @@ is the exception, because it runs each implementation on its own docket.
 
 ## Cron expressions
 
-`cron-expressions.json` lists cron expressions, each with its first match after one instant, or `null` for one that the implementations must refuse.  Each language's tests read it, so every `Cron` accepts the same expressions and finds the same matches.
+`cron-expressions.json` lists cron expressions, each with its first match after one instant, or `null` for one that the implementations must refuse.  Each language's tests read it, so every `Cron` accepts the same expressions and finds the same matches.  Its `clock_changes` list expressions in a time zone, each with its matches around an hour that a clock change skips or repeats.
 
 ## Scenarios
 

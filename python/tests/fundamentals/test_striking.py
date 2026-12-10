@@ -2,6 +2,8 @@
 
 from unittest.mock import AsyncMock, call
 
+import pytest
+
 from docket import Disposition, Docket, Worker
 from tests._key_leak_checker import KeyCountChecker
 
@@ -235,3 +237,42 @@ async def test_disposition_reports_struck_on_blocked_add(
     execution = await docket.add(the_task)("anything")
 
     assert execution.disposition is Disposition.STRUCK
+
+
+@pytest.fixture
+async def docket_after_refused_entry(docket: Docket, the_task: AsyncMock) -> Docket:
+    """An open Docket that struck the_task and then refused to be entered again."""
+    await docket.strike(the_task)
+    with pytest.raises(AssertionError, match="not reentrant"):
+        await docket.__aenter__()
+    return docket
+
+
+async def test_a_refused_second_entry_keeps_existing_strikes(
+    docket_after_refused_entry: Docket, the_task: AsyncMock
+):
+    execution = await docket_after_refused_entry.add(the_task)("anything")
+
+    assert execution.disposition is Disposition.STRUCK
+
+
+async def test_a_docket_accepts_strikes_after_a_refused_second_entry(
+    docket_after_refused_entry: Docket, another_task: AsyncMock
+):
+    await docket_after_refused_entry.strike(another_task)
+
+    execution = await docket_after_refused_entry.add(another_task)("anything")
+
+    assert execution.disposition is Disposition.STRUCK
+
+
+async def test_a_docket_runs_tasks_after_a_refused_second_entry(
+    docket_after_refused_entry: Docket, worker: Worker
+):
+    async def double(number: int) -> int:
+        return number * 2
+
+    execution = await docket_after_refused_entry.add(double)(21)
+    await worker.run_until_finished()
+
+    assert await execution.get_result() == 42

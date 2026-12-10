@@ -2,6 +2,8 @@
 
 use std::marker::PhantomData;
 
+use croner::parser::{CronParser, FixedTimeRule};
+
 use super::perpetual::{Automatic, Manual, PerpetualControl};
 use super::{AfterCompletion, Behavior, Completion, Hooks, Outcome};
 use crate::context::Context;
@@ -38,8 +40,9 @@ impl Cron {
         } else {
             expression
         };
-        let schedule = croner::parser::CronParser::builder()
+        let schedule = CronParser::builder()
             .dom_and_dow(joins_days_with_and(expression))
+            .fixed_time_rule(clock_change_rule(expression))
             .build()
             .parse(expression)
             .map_err(|error| {
@@ -75,6 +78,19 @@ fn joins_days_with_and(expression: &str) -> bool {
     let fields: Vec<&str> = expression.split_whitespace().collect();
     matches!(fields.len(), 5 | 6)
         && (fields[fields.len() - 3].starts_with('*') || fields[fields.len() - 1].starts_with('*'))
+}
+
+/// Which schedules run once in an hour that a clock change repeats, and run
+/// after an hour that it skips.  pydocket's parser does both for five fields
+/// without a `*` in the minute or the hour, so lists and ranges count, as in
+/// `0 1,13 * * *`.  It does neither for six fields, so they keep the rule that
+/// leaves lists and ranges out.  A keyword stands for five fields.
+fn clock_change_rule(expression: &str) -> FixedTimeRule {
+    if expression.split_whitespace().count() == 6 {
+        FixedTimeRule::SingleValue
+    } else {
+        FixedTimeRule::NoWildcard
+    }
 }
 
 /// Why pydocket's parser refuses an expression that croner accepts, if it

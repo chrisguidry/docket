@@ -38,7 +38,7 @@ from uncalled_for.introspection import (
 )
 
 from . import _unpickling as unpickling
-from ._execution_arguments import bind_task_arguments
+from ._execution_arguments import bind_task_arguments, shown_arguments
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
 from ._execution_state import ExecutionState
 from ._execution_scripts import _claim, _schedule, _terminal
@@ -47,7 +47,6 @@ from ._redis import (
     is_cluster_client,
     non_transactional_pipeline,
 )
-from .annotations import Logged
 from .instrumentation import CACHE_SIZE, message_getter, message_setter
 
 if TYPE_CHECKING:
@@ -500,27 +499,9 @@ class Execution:
         return bound
 
     def call_repr(self) -> str:
-        arguments: list[str] = []
-        function_name = self.function_name
-
         signature = get_signature(self.function)
-        logged_parameters = Logged.annotated_parameters(signature)
-        parameter_names = list(signature.parameters.keys())
-
-        for i, argument in enumerate(self.args[: len(parameter_names)]):
-            parameter_name = parameter_names[i]
-            if logged := logged_parameters.get(parameter_name):
-                arguments.append(logged.format(argument))
-            else:
-                arguments.append("...")
-
-        for parameter_name, argument in self.kwargs.items():
-            if logged := logged_parameters.get(parameter_name):
-                arguments.append(f"{parameter_name}={logged.format(argument)}")
-            else:
-                arguments.append(f"{parameter_name}=...")
-
-        return f"{function_name}({', '.join(arguments)}){{{self.key}}}"
+        arguments = ", ".join(shown_arguments(signature, self.args, self.kwargs))
+        return f"{self.function_name}({arguments}){{{self.key}}}"
 
     def incoming_span_links(self) -> list[trace.Link]:
         initiating_span = trace.get_current_span(self.trace_context)

@@ -2,7 +2,7 @@
 
 import logging
 from logging import LoggerAdapter
-from typing import Annotated
+from typing import Annotated, Any
 
 import pytest
 
@@ -35,6 +35,25 @@ async def test_tasks_can_opt_into_argument_logging(
         assert "the_task('value-a', b=..., c='value-c', d=...)" in docket_logs
         assert "value-b" not in docket_logs
         assert "value-d" not in docket_logs
+
+
+async def test_a_keyword_named_like_a_logged_positional_only_parameter_is_not_logged(
+    docket: Docket, worker: Worker, caplog: pytest.LogCaptureFixture
+):
+    """The keyword goes to **kwargs, which the task did not mark as Logged"""
+
+    async def the_task(a: Annotated[str, Logged()], /, **kwargs: Any):
+        assert (a, kwargs) == ("value-a", {"a": "unmarked"})
+
+    await docket.add(the_task)("value-a", a="unmarked")
+
+    with caplog.at_level(logging.INFO):
+        await worker.run_until_finished()
+
+    docket_logs = "\n".join(
+        r.message for r in caplog.records if r.name.startswith("docket")
+    )
+    assert "the_task('value-a', a=...)" in docket_logs
 
 
 async def test_tasks_can_opt_into_logging_collection_lengths(

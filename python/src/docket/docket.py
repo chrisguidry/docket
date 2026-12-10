@@ -197,6 +197,10 @@ class Docket(DocketSnapshotMixin):
         return f"{self.prefix}:{suffix}"
 
     async def __aenter__(self) -> Self:
+        # Checked before anything changes, so that a Docket that is already open
+        # keeps the strike list that is following its strikes.
+        assert not self._redis.is_connected, "Docket is not reentrant"
+
         self.strike_list = StrikeList(
             url=self.url,
             name=self.name,
