@@ -115,17 +115,17 @@ async def test_explicit_aenter_aexit(redis_url: str, strike_name: str):
     assert strikes._monitor_task is None
 
 
-async def test_aenter_is_not_reentrant(redis_url: str, strike_name: str):
-    """Test that calling __aenter__ twice raises an assertion error."""
+async def test_closes_after_a_refused_second_entry(redis_url: str, strike_name: str):
+    """Entering an open StrikeList fails, and leaving it still closes it."""
     strikes = StrikeList(url=redis_url, name=strike_name)
 
-    await strikes.__aenter__()
+    async with strikes:
+        with pytest.raises(AssertionError, match="not reentrant"):
+            await strikes.__aenter__()
 
-    # Second __aenter__ should raise
-    with pytest.raises(AssertionError, match="not reentrant"):
-        await strikes.__aenter__()
-
-    await strikes.__aexit__(None, None, None)
+    # Only a closed StrikeList can be entered
+    async with strikes:
+        await strikes.wait_for_strikes_loaded()
 
 
 async def test_context_manager_reuse(redis_url: str, strike_name: str):

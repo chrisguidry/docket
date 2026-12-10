@@ -232,13 +232,18 @@ class StrikeList:
 
     async def __aenter__(self) -> Self:
         """Async context manager entry - connects to Redis if URL provided."""
+        # Checked before anything changes, so that a StrikeList that is already
+        # open keeps the stack that closes it.
+        assert self._redis is None or not self._redis.is_connected, (
+            "StrikeList is not reentrant"
+        )
+
         self._stack = AsyncExitStack()
         await self._stack.__aenter__()
 
         if self._redis is None:
             return self  # No Redis connection needed (local-only mode)
 
-        assert not self._redis.is_connected, "StrikeList is not reentrant"
         await self._stack.enter_async_context(self._redis)
 
         self._strikes_loaded = asyncio.Event()
