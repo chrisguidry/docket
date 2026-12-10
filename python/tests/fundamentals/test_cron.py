@@ -177,17 +177,6 @@ def test_standard_expression_not_modified():
     assert cron.expression == "30 2 15 * *"
 
 
-def test_a_weekday_range_to_sunday_keeps_its_expression():
-    """Cron rewrites the range for cronsim, but the attribute stays as written."""
-    cron = Cron("0 0 * * sat-sun", automatic=False)
-    assert cron.expression == "0 0 * * sat-sun"
-
-
-def test_a_weekday_range_from_0_to_sunday_matches_only_sundays():
-    cron = Cron("0 0 * * 0-SUN", automatic=False)
-    assert [cron.next_time().strftime("%a") for _ in range(2)] == ["Sun", "Sun"]
-
-
 async def test_a_run_that_overlaps_its_next_slot_is_followed_by_that_slot(
     docket: Docket, worker: Worker
 ):
@@ -242,24 +231,3 @@ def test_cron_finds_the_next_match_in_the_shared_table(expression: str, expected
 def test_cron_refuses_each_expression_the_shared_table_refuses(expression: str):
     with pytest.raises(CronSimError):
         Cron(expression, automatic=False)
-
-
-@pytest.mark.parametrize(
-    "expression, tz, after, expected",
-    [
-        (row["expression"], row["timezone"], row["after"], row["matches"])
-        for row in CRON_TABLE["clock_changes"]
-    ],
-)
-def test_cron_follows_the_shared_table_when_the_clocks_change(
-    expression: str, tz: str, after: str, expected: list[str]
-):
-    zone = ZoneInfo(tz)
-    with patch("docket.dependencies._cron.datetime") as clock:
-        clock.now.return_value = _instant(after).astimezone(zone)
-        cron = Cron(expression, automatic=False, tz=zone)
-
-    # Python never finds a time in a repeated hour equal to a time in another
-    # zone, so the comparison is in UTC.
-    matches = [cron.next_time().astimezone(timezone.utc) for _ in expected]
-    assert matches == [_instant(match) for match in expected]

@@ -45,29 +45,42 @@ def shown_arguments(
     signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> list[str]:
     """Return each argument as a log line shows it: ``...`` unless its parameter
-    is ``Logged``."""
-    arguments: list[str] = []
+    is ``Logged``.  It leaves out the positional arguments past the number of
+    parameters, which only ``*items`` can take."""
+    parameters = signature.parameters.values()
     logged_parameters = Logged.annotated_parameters(signature)
-    parameter_names = list(signature.parameters.keys())
 
-    for i, argument in enumerate(args[: len(parameter_names)]):
-        parameter_name = parameter_names[i]
-        if logged := logged_parameters.get(parameter_name):
-            arguments.append(logged.format(argument))
-        else:
-            arguments.append("...")
+    # A positional argument never reaches a keyword-only parameter or **kwargs,
+    # so the positions from *items onward all take the Logged of *items.
+    logged_items = next(
+        (
+            logged_parameters.get(parameter.name)
+            for parameter in parameters
+            if parameter.kind is parameter.VAR_POSITIONAL
+        ),
+        None,
+    )
+    logged_positions = [
+        logged_parameters.get(parameter.name)
+        if parameter.kind
+        in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+        else logged_items
+        for parameter in parameters
+    ]
+    arguments = [
+        logged.format(argument) if logged else "..."
+        for logged, argument in zip(logged_positions, args)
+    ]
 
-    for parameter_name, argument in kwargs.items():
-        logged = logged_parameters.get(parameter_name)
-        # A keyword named like a positional-only parameter goes to **kwargs, so
-        # that parameter's Logged does not cover it.
-        if (
-            logged
-            and signature.parameters[parameter_name].kind
-            is not inspect.Parameter.POSITIONAL_ONLY
-        ):
-            arguments.append(f"{parameter_name}={logged.format(argument)}")
-        else:
-            arguments.append(f"{parameter_name}=...")
+    # A keyword named like any other kind of parameter goes into **kwargs, so that
+    # parameter's Logged does not cover it.
+    logged_keywords = {
+        parameter.name: logged_parameters.get(parameter.name)
+        for parameter in parameters
+        if parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
+    }
+    for name, argument in kwargs.items():
+        logged = logged_keywords.get(name)
+        arguments.append(f"{name}={logged.format(argument) if logged else '...'}")
 
     return arguments

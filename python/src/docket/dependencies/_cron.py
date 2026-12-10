@@ -77,6 +77,7 @@ class Cron(Perpetual):
     tz: tzinfo
 
     _iterator: CronSim
+    _counts_from: datetime
 
     def __init__(
         self,
@@ -102,24 +103,33 @@ class Cron(Perpetual):
         super().__init__(automatic=automatic)
         self.expression = VIXIE_KEYWORDS.get(expression, expression)
         self.tz = tz
-        self._iterator = self._matches_after_now()
+        self._count_from_now()
 
     async def __aenter__(self) -> Self:
         cron = await super().__aenter__()
         # The copy shares the declared instance's iterator, which counts from
         # when the task was declared and advances on every read.  Each run
         # needs the next match after its own start.
-        cron._iterator = self._matches_after_now()
+        cron._count_from_now()
         return cron
 
-    def _matches_after_now(self) -> CronSim:
-        return CronSim(
-            _with_ranges_to_sunday_as_7(self.expression), datetime.now(self.tz)
+    def _count_from_now(self) -> None:
+        self._counts_from = datetime.now(self.tz)
+        self._iterator = CronSim(
+            _with_ranges_to_sunday_as_7(self.expression), self._counts_from
         )
 
     def next_time(self) -> datetime:
         """Return the next matching cron time from the underlying iterator."""
-        return next(self._iterator)
+        # When clocks go back, cronsim gives a fixed time in the repeated hour as
+        # its first pass, even when it counts from the second.  That match is
+        # over, and a run scheduled for it would start at once, again and again.
+        # Timestamps tell the passes apart; comparing two datetimes in one zone
+        # does not.
+        match = next(self._iterator)
+        while match.timestamp() <= self._counts_from.timestamp():
+            match = next(self._iterator)
+        return match
 
     @property
     def initial_when(self) -> datetime:
