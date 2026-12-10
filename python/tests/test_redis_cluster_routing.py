@@ -129,7 +129,7 @@ async def test_pubsub_uses_a_topology_that_the_client_reads_later(
     assert cluster.pubsub_slots == {0: [ClusterNode("127.0.0.1", 2)]}
 
 
-async def answer(nodes: object, slot: int, within: float) -> Slots:
+async def answer(nodes: object, slot: int, within: float, listed: object) -> Slots:
     return {slot: [ClusterNode("127.0.0.1", 2)]}
 
 
