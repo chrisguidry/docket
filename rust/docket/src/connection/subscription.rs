@@ -81,18 +81,21 @@ pub(crate) struct Subscription {
     /// `None` without a credentials provider.  The subscription holds it so
     /// that dropping the subscription closes the connection.
     renewal: Option<Renewal>,
-    /// `None` on anything but a cluster, and when docket doesn't know which
-    /// node owns the slot.
+    /// `None` on anything but a cluster.
     owner: Option<Owner>,
 }
 
 /// The node that owned the topics' hash slot when a subscription opened.
 struct Owner {
     topology: Arc<Topology>,
-    /// The node's ID.
-    id: String,
+    /// The node's ID, or `None` when docket didn't know which node owned the
+    /// slot.
+    id: Option<String>,
     /// What picks the slot.
     key: String,
+    /// Whether the subscription is open on the node, and not on the URL's
+    /// address.
+    reached: bool,
 }
 
 /// The connection of a subscription that follows a credentials provider,
@@ -208,9 +211,11 @@ impl Subscription {
     /// Whether [`Subscription::moved`] has an owner to compare with, and no
     /// other subscription has just confirmed that owner.
     pub fn has_unconfirmed_owner(&self) -> bool {
-        self.owner
-            .as_ref()
-            .is_some_and(|owner| !owner.topology.confirmed(&owner.key, &owner.id))
+        let owner = self.owner.as_ref();
+        owner.is_some_and(|owner| {
+            let id = owner.id.as_deref();
+            id.is_some_and(|id| !owner.topology.confirmed(&owner.key, id))
+        })
     }
 
     /// Whether the slot has another owner than when the subscription opened,
@@ -218,9 +223,21 @@ impl Subscription {
     /// The old owner can have left the cluster and still run, and then this
     /// subscription gets no messages.  The next one opens on the new owner.
     pub fn moved(&self, reply: Value) -> bool {
-        self.owner
-            .as_ref()
-            .is_some_and(|owner| owner.topology.moved(&owner.key, &owner.id, reply))
+        let owner = self.owner.as_ref();
+        owner.is_some_and(|owner| {
+            let id = owner.id.as_deref();
+            id.is_some_and(|id| owner.topology.moved(&owner.key, Some(id), reply).is_some())
+        })
+    }
+
+    /// The ID of the slot's owner, by `reply` as for [`Subscription::moved`],
+    /// when the subscription is not open on that node: the owner changed, or
+    /// the subscription opened on the URL's address.
+    pub fn left_owner(&self, reply: Value) -> Option<String> {
+        self.owner.as_ref().and_then(|owner| {
+            let id = owner.id.as_deref().filter(|_| owner.reached);
+            owner.topology.moved(&owner.key, id, reply)
+        })
     }
 
     /// The subscribed connection, when the subscription follows a provider.

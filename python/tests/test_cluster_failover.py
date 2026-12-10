@@ -6,24 +6,28 @@ run only on the cluster legs.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+from docket import ConcurrencyLimit, Docket, Worker
 
-from docket import Docket, Worker
 from tests._own_cluster import (
     Node,
     docket_name_on,
     done,
+    fail_over,
+    forget,
     forwarder,
     needs_own_cluster,
     own_cluster,
     replace_primary,
     wait_for,
 )
+from tests.concurrency_limits.waiters import wait_for_xlen
 
 pytestmark = [needs_own_cluster, pytest.mark.timeout(180)]
 
@@ -180,6 +184,57 @@ async def test_worker_recovers_after_a_shard_primary_is_replaced(
             await recovers(survivors, url)
 
 
+async def test_worker_hears_cancels_after_its_old_primary_is_removed(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The docket's primary fails over and the cluster forgets it, but it keeps
+    running, as ``redis-cli --cluster del-node`` leaves it.  The cancellation
+    listener's connection to it stays open, and nothing arrives there."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        name = docket_name_on(await old.slot_ranges())
+        url = f"redis+cluster://localhost:{stays.port}"
+
+        async with running_worker(name, url, caplog) as recovers:
+            await fail_over(cluster.nodes, old)
+            await forget(cluster.nodes, old)
+            await recovers([node for node in cluster.nodes if node is not old])
+
+
+async def pattern_subscribers(nodes: list[Node]) -> int:
+    """How many connections to these nodes have a pattern subscription."""
+    clients = [await node.client.client_list() for node in nodes]
+    return sum(int(client["psub"]) > 0 for listed in clients for client in listed)
+
+
+async def test_the_cancellation_listener_moves_once_after_a_failover(
+    caplog: pytest.LogCaptureFixture,
+):
+    """A session that restarts during the failover subscribes again without a
+    move, so this counts moves, and the subscriptions that are open."""
+    caplog.set_level(logging.INFO, logger="docket._redis_cluster")
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        others = cluster.nodes[1:]
+        name = docket_name_on(await old.slot_ranges())
+        url = f"redis+cluster://localhost:{stays.port}"
+
+        async with running_worker(name, url, caplog):
+            await fail_over(cluster.nodes, old)
+
+            async def moved() -> bool:
+                return await pattern_subscribers(others) == 1
+
+            await wait_for(moved, timeout=30, description="the listener to move")
+            # Long enough for the listener to look at the owner many times
+            await asyncio.sleep(2)
+
+            assert await pattern_subscribers(cluster.nodes) == 1
+            moves = [log for log in caplog.records if "moved to" in log.getMessage()]
+            assert len(moves) <= 1
+            assert "cancellation listener" not in warnings(caplog)
+
+
 async def test_worker_recovers_after_its_only_node_is_replaced_behind_its_url(
     caplog: pytest.LogCaptureFixture,
 ):
@@ -235,3 +290,64 @@ async def test_worker_recovers_when_the_replacement_node_answers_before_it_owns_
                     await asyncio.sleep(3)
                     await replacement.take_every_slot()
                     await recovers(second.nodes)
+
+
+async def test_the_concurrency_cancel_subscriber_moves_after_a_failover(
+    caplog: pytest.LogCaptureFixture,
+):
+    """Only the subscriber removes a parked task's waiter entry while the
+    holder has the slot.  The worker's one slot is busy during the failover,
+    so it isn't blocked on a stream read that the failover would end, and its
+    session goes on: no subscriber opens again."""
+    holder_entered = asyncio.Event()
+    release_holder = asyncio.Event()
+
+    async def holder(
+        customer_id: int,
+        concurrency: ConcurrencyLimit = ConcurrencyLimit(
+            "customer_id", max_concurrent=1
+        ),
+    ) -> None:
+        holder_entered.set()
+        await asyncio.wait_for(release_holder.wait(), timeout=60)
+
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        others = cluster.nodes[1:]
+        name = docket_name_on(await old.slot_ranges())
+        url = f"redis+cluster://localhost:{stays.port}"
+        async with Docket(name=name, url=url) as docket:
+            docket.register(holder)
+            async with Worker(docket, concurrency=1) as worker:
+                running = asyncio.create_task(worker.run_forever())
+                await docket.add(holder)(customer_id=1)
+                await asyncio.wait_for(holder_entered.wait(), timeout=10)
+
+                parked = await docket.add(holder)(customer_id=1)
+                waiters = f"{docket.prefix}:concurrency:customer_id:1:waiters"
+                async with Worker(docket, concurrency=1) as parker:
+                    parking = asyncio.create_task(parker.run_forever())
+                    await wait_for_xlen(docket, waiters, 1)
+                    parking.cancel()
+                    await asyncio.gather(parking, return_exceptions=True)
+
+                async def both_on(nodes: list[Node]) -> bool:
+                    # The cancellation listener and the cancel subscriber
+                    return await pattern_subscribers(nodes) == 2
+
+                await wait_for(
+                    lambda: both_on([old]), timeout=30, description="both on old"
+                )
+                await fail_over(cluster.nodes, old)
+                await forget(cluster.nodes, old)
+                await wait_for(
+                    lambda: both_on(others), timeout=30, description="both to move"
+                )
+                assert "Redis is unavailable, retrying" not in caplog.text
+
+                await docket.cancel(parked.key)
+                await wait_for_xlen(docket, waiters, 0)
+
+                release_holder.set()
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)

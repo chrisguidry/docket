@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use resp::{has_message, parse_command, reply_end};
 use rules::{Injection, Rule, Sends};
 
+mod faults;
 mod resp;
 mod rules;
 
@@ -31,6 +32,9 @@ struct State {
     frozen: Arc<AtomicBool>,
     /// Passes no published messages to RESP2 subscribers.
     isolated: Arc<AtomicBool>,
+    /// How many milliseconds a published message waits before it reaches a
+    /// RESP2 subscriber.
+    delayed: Arc<std::sync::atomic::AtomicU64>,
     /// Goes silent at the command with this upper-case name once this many
     /// of them have passed.
     silence_after: Option<(Vec<u8>, usize)>,
@@ -120,62 +124,6 @@ impl Proxy {
         self.address
     }
 
-    /// Drops every connection and refuses new ones, as if Redis went away.
-    pub fn cut(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.cut = true;
-        state.connections.abort_all();
-    }
-
-    /// Drops every command from now on without an answer, on the open
-    /// connections and on new ones.
-    pub fn silence(&self) {
-        self.state.lock().unwrap().silent = true;
-    }
-
-    /// Answers the next `times` commands named `command`, then goes silent
-    /// as `silence` does, from the one after them on.
-    pub fn silence_after(&self, command: &str, times: usize) {
-        let command = command.to_ascii_uppercase().into_bytes();
-        self.state.lock().unwrap().silence_after = Some((command, times));
-    }
-
-    /// Passes nothing either way from now on, and holds every connection
-    /// open, old and new, as an address does when the node behind it is
-    /// replaced without closing the connections to it.
-    pub fn freeze(&self) {
-        self.state
-            .lock()
-            .unwrap()
-            .frozen
-            .store(true, Ordering::SeqCst);
-    }
-
-    /// Accepts connections and answers commands again.
-    pub fn heal(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.cut = false;
-        state.silent = false;
-    }
-
-    /// Holds every command named `command` back from Redis, and what its
-    /// connection sends after it, until `release`.  Other connections work.
-    pub fn hold(&self, command: &str) {
-        let command = command.to_ascii_uppercase();
-        self.state.lock().unwrap().held.send_replace(Some(command));
-    }
-
-    /// Sends Redis what `hold` held back.
-    pub fn release(&self) {
-        self.state.lock().unwrap().held.send_replace(None);
-    }
-
-    /// Drops every connection that has subscribed to a channel, as if Redis
-    /// dropped only the subscriptions.
-    pub fn drop_subscribers(&self) {
-        self.state.lock().unwrap().drop_subscribers.notify_waiters();
-    }
-
     /// How many reads from a client carried a command named `command`, which
     /// is how many pipelines carried it, when the pipelines are small.
     pub fn batches(&self, command: &str) -> usize {
@@ -258,6 +206,7 @@ struct Connection {
     frozen: Arc<AtomicBool>,
     /// The proxy's `isolated`.
     isolated: Arc<AtomicBool>,
+    delayed: Arc<std::sync::atomic::AtomicU64>,
     to_client: UnboundedSender<Vec<u8>>,
 }
 
@@ -279,9 +228,13 @@ async fn relay(client: TcpStream, server: TcpStream, state: Arc<Mutex<State>>) {
     let (client_read, mut client_write) = client.into_split();
     let (server_read, server_write) = server.into_split();
     let (to_client, mut outgoing) = unbounded_channel::<Vec<u8>>();
-    let (frozen, isolated) = {
+    let (frozen, isolated, delayed) = {
         let state = state.lock().unwrap();
-        (Arc::clone(&state.frozen), Arc::clone(&state.isolated))
+        (
+            Arc::clone(&state.frozen),
+            Arc::clone(&state.isolated),
+            Arc::clone(&state.delayed),
+        )
     };
     let connection = Arc::new(Connection {
         pending: Mutex::new(VecDeque::new()),
@@ -289,6 +242,7 @@ async fn relay(client: TcpStream, server: TcpStream, state: Arc<Mutex<State>>) {
         subscribed: AtomicBool::new(false),
         frozen,
         isolated,
+        delayed,
         to_client,
     });
 
@@ -330,6 +284,10 @@ async fn replies(mut server: OwnedReadHalf, connection: Arc<Connection>) {
         buffer.extend_from_slice(&chunk[..read]);
         if connection.transparent() {
             let bytes = std::mem::take(&mut buffer);
+            let delay = connection.delayed.load(Ordering::SeqCst);
+            if delay > 0 && has_message(&bytes) {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
             if !(connection.isolated.load(Ordering::SeqCst) && has_message(&bytes)) {
                 let _ = connection.to_client.send(bytes);
             }

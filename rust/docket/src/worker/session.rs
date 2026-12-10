@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use redis::streams::{StreamReadOptions, StreamReadReply};
-use redis::{AsyncCommands, RedisResult};
+use redis::{AsyncCommands, RedisResult, Value};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -26,6 +27,9 @@ pub(crate) struct Shared {
     /// The `run_at_most` limits this worker counts its runs against.
     pub limited: Limited,
     active: Mutex<HashMap<String, Active>>,
+    /// The last reply to the `CLUSTER SLOTS` in this worker's heartbeats, for
+    /// the cancellation listener.  Only a cluster gets any.
+    pub slots: watch::Sender<Value>,
 }
 
 /// A task this worker is running.
@@ -45,6 +49,7 @@ impl Shared {
             settings,
             limited,
             active: Mutex::new(HashMap::new()),
+            slots: watch::Sender::new(Value::Nil),
         }
     }
 

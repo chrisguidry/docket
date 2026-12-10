@@ -1473,7 +1473,10 @@ class Worker:
     async def _handle_cancellation(self, message: PubSubMessage) -> None:
         """Handle a cancellation message by cancelling the matching task."""
         data = message["data"]
-        key: TaskKey = data.decode() if isinstance(data, bytes) else data
+        try:
+            key: TaskKey = data.decode() if isinstance(data, bytes) else data
+        except UnicodeDecodeError:  # Docket publishes task keys, which are text
+            return
 
         task = self._tasks_by_key.get(key)
         # A cancel can arrive twice: once from Docket.cancel() and once from a

@@ -247,6 +247,14 @@ async def fail_over(nodes: list[Node], old: Node) -> None:
     )
 
 
+async def forget(nodes: list[Node], left: Node) -> None:
+    """Make the other nodes forget ``left``, which goes on running."""
+    left_id = await left.node_id()
+    for node in nodes:
+        if node is not left:
+            await node.client.execute_command("CLUSTER", "FORGET", left_id)
+
+
 async def replace_primary(nodes: list[Node], old: Node) -> None:
     """Fail ``old`` over to its replica, then shut ``old`` down and make the
     other nodes forget it, as a managed service does when it replaces a node."""

@@ -15,10 +15,11 @@ from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, cast
 
 import pytest
 from redis.asyncio import Redis
+from redis.asyncio.connection import AbstractConnection
 from redis.exceptions import ConnectionError
 
 from docket import Docket
-from docket._redis import PubSubClient
+from docket._redis import PubSubClient, RedisConnection
 from docket._subscription import Message, Probe, Subscription, no_probe, ping
 from tests._container import PROVIDER_ENABLED
 from tests.conftest import skip_cluster, skip_memory
@@ -463,3 +464,28 @@ async def test_pongs_that_never_drain_do_not_raise(  # pragma: no cover
         message = await next_message(subscription, 0.1)
 
     assert message["data"] == b"after"
+
+
+@skip_memory
+@pytest.mark.skipif(PROVIDER_ENABLED, reason="the URL carries no credentials")
+async def test_idle_reads_send_nothing(  # pragma: no cover
+    redis_url: str, make_docket_name: Callable[[], str], monkeypatch: pytest.MonkeyPatch
+):
+    sent: list[Any] = []
+    send = AbstractConnection.send_packed_command
+
+    async def record(self: AbstractConnection, *args: Any, **kwargs: Any) -> None:
+        sent.append(args)
+        await send(self, *args, **kwargs)
+
+    monkeypatch.setattr(AbstractConnection, "send_packed_command", record)
+    channel = f"{make_docket_name()}:state:a"
+    async with (
+        RedisConnection(redis_url) as connection,
+        connection.subscription(channels=[channel]) as subscription,
+    ):
+        assert sent
+        sent.clear()
+        await read_idle(subscription, 5)
+
+        assert sent == []

@@ -538,6 +538,9 @@ class RedisClient(Protocol):
         count: int | None = None,
         _type: str | None = None,
     ) -> AsyncIterator[bytes]: ...
+    async def eval(
+        self, script: str, numkeys: int, *keys_and_args: KeyT | EncodableT
+    ) -> Any: ...
     async def evalsha(
         self, sha: str, numkeys: int, *keys_and_args: KeyT | EncodableT
     ) -> Any: ...

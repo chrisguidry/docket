@@ -18,6 +18,7 @@ mod claim_replies;
 mod cli;
 mod cluster;
 mod cluster_broken_subscriptions;
+mod cluster_cancel_listener;
 mod cluster_changed_owners;
 mod cluster_url_options;
 mod concurrency;

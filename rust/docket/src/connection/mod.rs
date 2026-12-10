@@ -28,8 +28,9 @@ use clients::{client, cluster_client};
 pub(crate) use credentials::Provider;
 use credentials::{Checked, Server};
 pub(crate) use settings::{Keepalive, Settings};
-pub(crate) use subscription::Topics;
+pub(crate) use subscription::{Subscription, Topics};
 use topology::Topology;
+pub(crate) use topology::with_slots;
 use url::Target;
 pub(crate) use url::redact;
 

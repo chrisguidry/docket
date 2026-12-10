@@ -20,9 +20,9 @@ use crate::support::{Echo, Noop, within, worker};
 const NO_SLOTS: &[u8] = b"*0\r\n";
 
 /// How an address that cannot give the topology answers `CLUSTER SLOTS`.
-const NO_TOPOLOGY: &[u8] = b"-ERR no topology\r\n";
+pub const NO_TOPOLOGY: &[u8] = b"-ERR no topology\r\n";
 
-async fn until(condition: impl Fn() -> bool) {
+pub async fn until(condition: impl Fn() -> bool) {
     within(20, async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -32,7 +32,7 @@ async fn until(condition: impl Fn() -> bool) {
 }
 
 /// A worker that runs a task which ends only when someone cancels it.
-async fn running(docket: &Docket) -> (Execution<()>, JoinHandle<docket::Result<()>>) {
+pub async fn running(docket: &Docket) -> (Execution<()>, JoinHandle<docket::Result<()>>) {
     let started = Arc::new(Notify::new());
     let signal = Arc::clone(&started);
     docket.register(move |_ctx, _: Noop| {

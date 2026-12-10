@@ -298,7 +298,7 @@ async fn the_next_subscription_opens_on_the_owner_that_the_reply_names(
     let client = Client::open(format!("redis://{silent}")).unwrap();
     let topology = super::Topology::new(client, Duration::from_millis(300));
 
-    assert_eq!(topology.moved("06S", "old", reply), moved);
+    assert_eq!(topology.moved("06S", Some("old"), reply).is_some(), moved);
 
     let owner = topology.route("06S", None).await.owner;
     assert_eq!(owner.as_ref().map(address).as_deref(), expected);
@@ -308,7 +308,11 @@ async fn the_next_subscription_opens_on_the_owner_that_the_reply_names(
 fn confirmed() -> super::Topology {
     let client = Client::open("redis://discovery:6379").unwrap();
     let topology = super::Topology::new(client, Duration::from_secs(30));
-    assert!(!topology.moved("06S", "old", owned_by("old", 7001, 16383)));
+    assert!(
+        topology
+            .moved("06S", Some("old"), owned_by("old", 7001, 16383))
+            .is_none()
+    );
     topology
 }
 

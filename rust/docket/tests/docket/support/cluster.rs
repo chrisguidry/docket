@@ -64,19 +64,28 @@ impl Cluster {
         proxy
     }
 
-    /// Fails the docket's slot over to a node at a new address, and takes the
-    /// old primary out of the cluster.  The old primary runs on, redirects
-    /// commands, and knows only the slots it had, as its own.  Returns its
-    /// proxy.
-    pub async fn replace_owner(&mut self, docket: &Docket) -> Proxy {
+    /// Fails the docket's slot over to a node at a new address.  The old
+    /// primary stays in the cluster without slots, redirects commands, and
+    /// relays published messages.  Returns its proxy.
+    pub async fn fail_over(&mut self, docket: &Docket) -> Proxy {
         let owner = self.owner_address(docket).clone();
         let new = Proxy::start(owner.clone(), None).await;
         let address = new.address();
-        let old = self.nodes.insert(owner.clone(), new).unwrap();
-        let had = self.ranges.iter().filter(|(_, _, node)| *node == owner);
-        old.answer_slots(&slots_reply(had.map(|range| (range, &old))));
-        old.leave_cluster(self.slot(docket), address);
+        let old = self.nodes.insert(owner, new).unwrap();
+        old.hand_over(self.slot(docket), address);
         self.announce();
+        old
+    }
+
+    /// Fails the docket's slot over as `fail_over` does, and takes the old
+    /// primary out of the cluster.  The old primary runs on, and knows only
+    /// the slots it had, as its own.  Returns its proxy.
+    pub async fn replace_owner(&mut self, docket: &Docket) -> Proxy {
+        let old = self.fail_over(docket).await;
+        let owner = self.owner_address(docket);
+        let had = self.ranges.iter().filter(|(_, _, node)| node == owner);
+        old.answer_slots(&slots_reply(had.map(|range| (range, &old))));
+        old.leave_cluster();
         old
     }
 

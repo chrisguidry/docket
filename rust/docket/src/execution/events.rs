@@ -5,12 +5,11 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures::{Stream, StreamExt, stream};
-use redis::{RedisError, RedisResult, Value, from_redis_value};
 use serde::Deserialize;
 
 use super::{State, Status, progress, runs_text};
 use crate::Timestamp;
-use crate::connection::Topics;
+use crate::connection::{Topics, with_slots};
 use crate::docket::Docket;
 use crate::error::{Error, Result};
 
@@ -93,36 +92,8 @@ impl Stream for Events {
     }
 }
 
-/// What Redis holds about a run.
-struct Saved {
-    runs: HashMap<Vec<u8>, Vec<u8>>,
-    progress: HashMap<String, String>,
-    /// What the node that holds the run said to `CLUSTER SLOTS`, which can be
-    /// an error.
-    slots: Option<Value>,
-}
-
-/// Reads what Redis holds about a run, and `CLUSTER SLOTS` in the same round
-/// trip when `with_slots`.  A node that refuses `CLUSTER SLOTS` fails nothing.
-async fn read(docket: &Docket, key: &str, with_slots: bool) -> Result<Saved> {
-    let keys = docket.keys();
-    let mut pipeline = redis::pipe();
-    pipeline.hgetall(keys.runs(key)).hgetall(keys.progress(key));
-    if with_slots {
-        pipeline.cmd("CLUSTER").arg("SLOTS");
-    }
-    let replies = pipeline.ignore_errors();
-    let mut replies: Vec<Value> = replies.query_async(&mut docket.handle()).await?;
-    let slots = if with_slots { replies.pop() } else { None };
-    let replies: RedisResult<Vec<Value>> = replies.into_iter().map(Value::extract_error).collect();
-    let (runs, progress) = replies
-        .and_then(|replies| from_redis_value(Value::Array(replies)).map_err(RedisError::from))?;
-    Ok(Saved {
-        runs,
-        progress,
-        slots,
-    })
-}
+/// What Redis holds about a run: its state, and its progress.
+type Saved = (HashMap<Vec<u8>, Vec<u8>>, HashMap<String, String>);
 
 pub(super) async fn subscribe(docket: &Docket, key: &str) -> Result<Events> {
     let keys = docket.keys();
@@ -130,18 +101,19 @@ pub(super) async fn subscribe(docket: &Docket, key: &str) -> Result<Events> {
     // At most two rounds: the second follows a slot that moved, and doesn't
     // check again.
     let mut check = true;
-    let (pubsub, saved) = loop {
+    let (pubsub, (runs, progress)) = loop {
         let pubsub = docket.backend().subscribe(topics.clone()).await?;
         // Reading after the subscription is confirmed means no change can fall
         // between the read and the first message.
-        let mut saved = read(docket, key, check && pubsub.has_unconfirmed_owner()).await?;
-        let slots = saved.slots.take();
+        let mut read = redis::pipe();
+        read.hgetall(keys.runs(key)).hgetall(keys.progress(key));
+        let ask = check && pubsub.has_unconfirmed_owner();
+        let (saved, slots): (Saved, _) = with_slots(read, &mut docket.handle(), ask).await?;
         if !slots.is_some_and(|slots| pubsub.moved(slots)) {
             break (pubsub, saved);
         }
         check = false;
     };
-    let Saved { runs, progress, .. } = saved;
     let mut initial = Vec::new();
     if let Some(status) = Status::from_hash(&runs_text(runs)?) {
         initial.push(Ok(Event::State(StateEvent {

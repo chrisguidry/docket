@@ -235,10 +235,9 @@ impl Proxy {
         }));
     }
 
-    /// Goes on as a primary that lost `slot` to the node at `owner` and left
-    /// the cluster, but still runs: it redirects commands to `owner`, and no
-    /// published message reaches its subscribers.
-    pub fn leave_cluster(&self, slot: u16, owner: SocketAddr) {
+    /// Goes on as a primary that lost `slot` to the node at `owner`: it
+    /// redirects commands there, and still relays published messages.
+    pub fn hand_over(&self, slot: u16, owner: SocketAddr) {
         const UNKEYED: [&[u8]; 8] = [
             b"AUTH",
             b"CLIENT",
@@ -253,6 +252,11 @@ impl Proxy {
         self.add(Rule::new(usize::MAX, Some(reply), |args| {
             !UNKEYED.contains(&args[0].to_ascii_uppercase().as_slice())
         }));
+    }
+
+    /// Goes on as a node that left the cluster, but still runs: no published
+    /// message reaches its subscribers.
+    pub fn leave_cluster(&self) {
         let state = self.state.lock().unwrap();
         state.isolated.store(true, Ordering::SeqCst);
     }
