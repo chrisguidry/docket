@@ -26,6 +26,8 @@ struct State {
     /// Drops every command without an answer, as if Redis stopped
     /// answering without closing its connections.
     silent: bool,
+    /// Passes nothing either way, and holds connections open, old and new.
+    frozen: Arc<AtomicBool>,
     /// Goes silent at the command with this upper-case name once this many
     /// of them have passed.
     silence_after: Option<(Vec<u8>, usize)>,
@@ -57,7 +59,7 @@ impl State {
                 *left -= 1;
             }
         }
-        self.silent
+        self.silent || self.frozen.load(Ordering::SeqCst)
     }
 
     /// What the proxy does in place of this command's reply, when a rule
@@ -108,6 +110,10 @@ impl Proxy {
         }
     }
 
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
     /// Drops every connection and refuses new ones, as if Redis went away.
     pub fn cut(&self) {
         let mut state = self.state.lock().unwrap();
@@ -126,6 +132,17 @@ impl Proxy {
     pub fn silence_after(&self, command: &str, times: usize) {
         let command = command.to_ascii_uppercase().into_bytes();
         self.state.lock().unwrap().silence_after = Some((command, times));
+    }
+
+    /// Passes nothing either way from now on, and holds every connection
+    /// open, old and new, as an address does when the node behind it is
+    /// replaced without closing the connections to it.
+    pub fn freeze(&self) {
+        self.state
+            .lock()
+            .unwrap()
+            .frozen
+            .store(true, Ordering::SeqCst);
     }
 
     /// Accepts connections and answers commands again.
@@ -180,6 +197,13 @@ async fn accept(listener: TcpListener, upstream: String, state: Arc<Mutex<State>
         if locked.cut {
             continue;
         }
+        if locked.frozen.load(Ordering::SeqCst) {
+            locked.connections.spawn(async move {
+                let _held = client;
+                std::future::pending::<()>().await;
+            });
+            continue;
+        }
         let upstream = upstream.clone();
         let shared = Arc::clone(&state);
         locked.connections.spawn(async move {
@@ -212,6 +236,8 @@ struct Connection {
     resp3: AtomicBool,
     /// Set once the client subscribes.
     subscribed: AtomicBool,
+    /// The proxy's `frozen`: while set, Redis's bytes go nowhere.
+    frozen: Arc<AtomicBool>,
     to_client: UnboundedSender<Vec<u8>>,
 }
 
@@ -237,6 +263,7 @@ async fn relay(client: TcpStream, server: TcpStream, state: Arc<Mutex<State>>) {
         pending: Mutex::new(VecDeque::new()),
         resp3: AtomicBool::new(false),
         subscribed: AtomicBool::new(false),
+        frozen: Arc::clone(&state.lock().unwrap().frozen),
         to_client,
     });
 
@@ -272,6 +299,9 @@ async fn replies(mut server: OwnedReadHalf, connection: Arc<Connection>) {
     let mut buffer = Vec::new();
     let mut chunk = vec![0u8; 16384];
     while let Ok(read @ 1..) = server.read(&mut chunk).await {
+        if connection.frozen.load(Ordering::SeqCst) {
+            continue;
+        }
         buffer.extend_from_slice(&chunk[..read]);
         if connection.transparent() {
             let _ = connection.to_client.send(std::mem::take(&mut buffer));

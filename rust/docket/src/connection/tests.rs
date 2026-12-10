@@ -203,9 +203,12 @@ mod credentials {
         assert_eq!(format!("{:?}", empty()), "Provider(..)");
     }
 
+    #[rstest]
+    #[case::standalone("redis://localhost:1/0")]
+    #[case::cluster("redis+cluster://localhost:1")]
     #[tokio::test]
-    async fn a_provider_that_gives_nothing_fails_a_subscription() {
-        let backend = open("redis://localhost:1/0", Some(empty())).unwrap();
+    async fn a_provider_that_gives_nothing_fails_a_subscription(#[case] url: &str) {
+        let backend = open(url, Some(empty())).unwrap();
         let error = backend.subscribe(channel()).await.err().unwrap();
         assert!(
             error
@@ -283,4 +286,10 @@ mod settings {
         let read: RedisResult<String> = handle.get(&key).await;
         assert_eq!(read.is_ok(), succeeds, "{read:?}");
     }
+}
+
+#[tokio::test]
+async fn a_cluster_subscription_fails_when_no_address_answers() {
+    let backend = open("redis+cluster://127.0.0.1:1", None).unwrap();
+    assert!(backend.subscribe(channel()).await.is_err());
 }

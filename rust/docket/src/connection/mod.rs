@@ -8,14 +8,16 @@ pub(crate) mod slots;
 mod subscription;
 #[cfg(test)]
 mod tests;
+mod topology;
 mod url;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use redis::aio::{ConnectionLike, MultiplexedConnection, PubSub};
+use redis::aio::{ConnectionLike, MultiplexedConnection};
 use redis::cluster::ClusterClient;
 use redis::cluster_async::ClusterConnection;
+use redis::cluster_routing::{RoutingInfo, SingleNodeRoutingInfo};
 use redis::sentinel::SentinelClient;
 use redis::{AsyncConnectionConfig, Client, Cmd, Pipeline, RedisFuture, RedisResult, Value};
 use tokio::sync::Mutex;
@@ -26,8 +28,8 @@ use clients::{client, cluster_client};
 pub(crate) use credentials::Provider;
 use credentials::{Checked, Server};
 pub(crate) use settings::{Keepalive, Settings};
-use subscription::Resp3;
-pub(crate) use subscription::{Subscription, Topics};
+pub(crate) use subscription::Topics;
+use topology::Topology;
 use url::Target;
 pub(crate) use url::redact;
 
@@ -44,15 +46,16 @@ pub(crate) struct Backend {
 }
 
 enum Kind {
-    Standalone(Client),
+    Standalone(Box<Client>),
     Cluster {
         client: Box<ClusterClient>,
         /// The same cluster with no response timeout, for an application's
         /// own commands.
         application: Box<ClusterClient>,
-        /// Pub/sub goes through a plain connection to one node, because every
-        /// node relays every published message.
-        pubsub: Client,
+        /// Finds the node that a subscription opens on.  Shared with the
+        /// checks of new credentials, which authenticate against a node it
+        /// found.
+        topology: Arc<Topology>,
     },
     /// Shared with the checks of new credentials, which authenticate
     /// against the primary the sentinels name.
@@ -78,20 +81,26 @@ impl Backend {
         let (kind, checked) = match url::parse(url)? {
             Target::Standalone(url) => client(&url, &settings).map(|client| {
                 let checked = checking(Server::Direct(Box::new(client.clone())));
-                (Kind::Standalone(client), checked)
+                (Kind::Standalone(Box::new(client)), checked)
             }),
-            Target::Cluster(node) => client(&node, &settings).and_then(|pubsub| {
-                let checked = checking(Server::Direct(Box::new(pubsub.clone())));
+            Target::Cluster(node) => client(&node, &settings).and_then(|url| {
+                let topology = Arc::new(Topology::new(url, settings.connection_timeout));
+                let checked = checking(Server::Cluster(Arc::clone(&topology)));
                 let cluster = |response_timeout| {
-                    cluster_client(&node, &settings, response_timeout, checked.as_ref())
-                        .map(Box::new)
+                    cluster_client(
+                        [node.as_str()],
+                        &settings,
+                        response_timeout,
+                        checked.as_ref(),
+                    )
+                    .map(Box::new)
                 };
                 cluster(settings.response_timeout).and_then(|client| {
                     cluster(None).map(|application| {
                         let kind = Kind::Cluster {
                             client,
                             application,
-                            pubsub,
+                            topology,
                         };
                         (kind, checked.clone())
                     })
@@ -117,9 +126,8 @@ impl Backend {
             }
         }?;
         let url_credentials = match &kind {
-            Kind::Standalone(client) | Kind::Cluster { pubsub: client, .. } => {
-                credentials::has_credentials(client)
-            }
+            Kind::Standalone(client) => credentials::has_credentials(client),
+            Kind::Cluster { topology, .. } => credentials::has_credentials(topology.url()),
             Kind::Sentinel(_) => false,
             #[cfg(feature = "memory")]
             Kind::Memory(_) => false,
@@ -183,13 +191,17 @@ impl Backend {
             Kind::Cluster {
                 client,
                 application,
-                ..
+                topology,
             } => {
                 let client = match purpose {
                     Purpose::Docket => client,
                     Purpose::Application => application,
                 };
-                client.get_async_connection().await.map(Connection::Cluster)
+                // Boxed because it is large, and the future of every command
+                // holds it.
+                Box::pin(self.connect_to_cluster(client, topology, response_timeout))
+                    .await
+                    .map(Connection::Cluster)
             }
             Kind::Sentinel(client) => {
                 // The master can move after a failover, so each new connection
@@ -205,50 +217,42 @@ impl Backend {
         }
     }
 
-    /// Subscribes to `topics`.  With a credentials provider, the
-    /// subscription sends AUTH on its own connection each time the
-    /// credentials rotate.
-    ///
-    /// One connection timeout bounds the whole open: finding the Sentinel
-    /// primary, taking the provider's credentials, and connecting.  The
-    /// subscribe is bounded by the response timeout when the docket has one:
-    /// redis-rs's `PubSub` takes no timeouts, so docket applies it there, and
-    /// the RESP3 connection takes it from its config.
-    /// Once subscribed, a connection waits for messages as long as it takes,
-    /// and TCP keepalive finds a peer that is gone.
-    pub async fn subscribe(&self, topics: Topics) -> RedisResult<Subscription> {
-        let opened = within(
-            Some(self.settings.connection_timeout),
-            self.connect_for_subscription(),
-        )
-        .await?;
-        match opened {
-            Opened::PubSub(mut pubsub) => within(
-                self.settings.response_timeout,
-                topics.subscribe_pubsub(&mut pubsub),
-            )
-            .await
-            .map(|()| Subscription::plain(pubsub)),
-            Opened::Resp3(resp3) => Subscription::renewed(resp3, &topics).await,
+    /// Opens a cluster connection from the URL's address, or from the nodes
+    /// that the topology remembers when the URL's node has left the cluster.
+    async fn connect_to_cluster(
+        &self,
+        client: &ClusterClient,
+        topology: &Topology,
+        response_timeout: Option<Duration>,
+    ) -> RedisResult<ClusterConnection> {
+        let error = match self.connect_to_nodes(client).await {
+            Ok(connection) => return Ok(connection),
+            Err(error) => error,
+        };
+        let nodes = topology.remembered();
+        let nodes = nodes.iter().map(|node| node.get_connection_info().clone());
+        let credentials = self.credentials.as_ref();
+        // redis-rs builds no client from an empty list, which is what the
+        // topology remembers before its first read.
+        match cluster_client(nodes, &self.settings, response_timeout, credentials) {
+            Ok(client) => self.connect_to_nodes(&client).await,
+            Err(_) => Err(error),
         }
     }
 
-    /// Opens a connection for a subscription: RESP3 with a credentials
-    /// provider, and redis-rs's `PubSub` without one or on the memory engine.
-    async fn connect_for_subscription(&self) -> RedisResult<Opened> {
-        let client = match &self.kind {
-            Kind::Standalone(client) | Kind::Cluster { pubsub: client, .. } => client.clone(),
-            Kind::Sentinel(client) => client.lock().await.async_get_client().await?,
-            // The memory engine has no HELLO, so it can't speak RESP3, and it
-            // ignores credentials, so there are none to renew.
-            #[cfg(feature = "memory")]
-            Kind::Memory(server) => return server.pubsub().await.map(Opened::PubSub),
-        };
-        match &self.credentials {
-            Some(provider) => Resp3::open(&client, provider, &self.settings)
-                .await
-                .map(Opened::Resp3),
-            None => client.get_async_pubsub().await.map(Opened::PubSub),
+    /// Opens a cluster connection that has a node to send commands to.  A
+    /// node that was removed from its cluster and still runs names no nodes,
+    /// and redis-rs opens a connection to none of them without an error.
+    async fn connect_to_nodes(&self, client: &ClusterClient) -> RedisResult<ClusterConnection> {
+        let mut connection = client.get_async_connection().await?;
+        let any = RoutingInfo::SingleNode(SingleNodeRoutingInfo::Random);
+        let ping = connection.route_command(redis::cmd("PING"), any);
+        // Any other error means that redis-rs picked a node.  One that is
+        // loading its data, or whose ACL refuses PING, says nothing about the
+        // rest of them.
+        match within(Some(self.settings.connection_timeout), ping).await {
+            Err(error) if error.kind() == redis::ErrorKind::ClusterConnectionNotFound => Err(error),
+            _ => Ok(connection),
         }
     }
 
@@ -272,12 +276,6 @@ impl Backend {
     pub fn is_cluster(&self) -> bool {
         matches!(self.kind, Kind::Cluster { .. })
     }
-}
-
-/// A connection for a subscription, before it subscribes.
-enum Opened {
-    PubSub(PubSub),
-    Resp3(Resp3),
 }
 
 /// Whose commands a connection carries.
@@ -426,6 +424,9 @@ impl Handle {
             error.is_connection_dropped()
                 || error.is_io_error()
                 || error.kind() == redis::ErrorKind::Parse
+                // A cluster connection that lost every node opens again from
+                // where it first opened, and that node can have left.
+                || error.kind() == redis::ErrorKind::ClusterConnectionNotFound
         };
         if let Err(error) = &result
             && gone(error)

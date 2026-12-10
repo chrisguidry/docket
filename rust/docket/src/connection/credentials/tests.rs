@@ -14,8 +14,9 @@ use redis::{BasicAuth, RedisResult, StreamingCredentialsProvider};
 use rstest::rstest;
 use tokio::sync::watch;
 
+use super::super::subscription::Subscription;
 use super::super::tests::silent;
-use super::super::{Backend, Connection, Settings, Shared, Subscription, Topics};
+use super::super::{Backend, Connection, Settings, Shared, Topics};
 use super::Provider;
 use crate::telemetry::tests::Logs;
 
@@ -61,7 +62,7 @@ fn open(url: &str, provider: &Provider) -> Arc<Backend> {
 /// A connection, as the suite's user, to each node of the suite's server:
 /// the one server, the Sentinel primary, or each node of the cluster.  A
 /// cluster keeps its ACL users and its client list per node.
-async fn nodes(url: &str) -> Vec<Connection> {
+pub(in crate::connection) async fn nodes(url: &str) -> Vec<Connection> {
     let backend = Backend::open(url, None, Settings::default()).unwrap();
     let mut seed = backend.connect().await.unwrap();
     if !backend.is_cluster() {

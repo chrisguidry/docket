@@ -7,6 +7,7 @@ use redis::{BasicAuth, RedisError, RedisResult, StreamingCredentialsProvider};
 use rstest::rstest;
 use tokio::sync::broadcast;
 
+use super::super::credentials::tests::nodes;
 use super::super::{Backend, Connection, Kind, Provider, Settings, credentials};
 use super::{Subscription, Topics};
 
@@ -99,18 +100,24 @@ fn on_a_server() -> Option<(Arc<Backend>, broadcast::Sender<Rotation>)> {
         .map(|_| backend())
 }
 
+/// The hash tag of every test channel, so that on a cluster every
+/// subscription opens on the one node that owns its slot.
+const TAG: &str = "{docket-test-subscription}";
+
 fn channel() -> String {
-    format!("subscription-{}", uuid::Uuid::now_v7())
+    format!("{TAG}-{}", uuid::Uuid::now_v7())
 }
 
 /// A connection to the server that the subscriptions connect to: on a
-/// cluster, the one node they use.  A message published on another node
-/// reaches that one later, through the cluster bus, so it could arrive
-/// behind a later message.
+/// cluster, the node that owns the test channels' slot.  A message
+/// published on another node reaches that one later, through the cluster
+/// bus, so it could arrive behind a later message.
 async fn admin(backend: &Backend) -> Connection {
-    let Kind::Cluster { pubsub, .. } = &backend.kind else {
+    let Kind::Cluster { topology, .. } = &backend.kind else {
         return backend.connect().await.unwrap();
     };
+    let route = topology.route(TAG, backend.credentials.as_ref()).await;
+    let pubsub = &route.owner.unwrap();
     let client = match &backend.credentials {
         Some(provider) => {
             let auth = credentials::next(&mut provider.subscribe()).await.unwrap();
@@ -173,52 +180,50 @@ async fn a_subscription_receives_what_is_published(
 
 /// Two users of the suite's server for the credentials to rotate between.
 /// Setting a user again changes nothing, so every test can set them.
-async fn users(backend: &Backend) -> [BasicAuth; 2] {
-    let mut admin = admin(backend).await;
+async fn users() -> [BasicAuth; 2] {
     let users = [
         BasicAuth::new("docket-test-alice".into(), "apw".into()),
         BasicAuth::new("docket-test-bob".into(), "bpw".into()),
     ];
     for user in &users {
+        set_user(user, "&*").await;
+    }
+    users
+}
+
+/// Sets `user` on every node, with access to every key and command, and to
+/// the channels that `channels` grants.  A cluster keeps its ACL users per
+/// node, and a backend authenticates on every node.
+async fn set_user(user: &BasicAuth, channels: &str) {
+    for mut node in nodes(&suite_url()).await {
         redis::cmd("ACL")
             .arg("SETUSER")
             .arg(user.username())
             .arg("on")
             .arg(format!(">{}", user.password()))
             .arg("~*")
-            .arg("&*")
+            .arg(channels)
             .arg("+@all")
-            .query_async::<()>(&mut admin)
+            .query_async::<()>(&mut node)
             .await
             .unwrap();
     }
-    users
 }
 
 /// A user of the suite's server who may run any command on any key, and
 /// subscribe to no channel.
-async fn without_channels(backend: &Backend) -> BasicAuth {
+async fn without_channels() -> BasicAuth {
     let user = BasicAuth::new("docket-test-no-channels".into(), "npw".into());
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg(user.username())
-        .arg("on")
-        .arg(format!(">{}", user.password()))
-        .arg("~*")
-        .arg("resetchannels")
-        .arg("+@all")
-        .query_async::<()>(&mut admin(backend).await)
-        .await
-        .unwrap();
+    set_user(&user, "resetchannels").await;
     user
 }
 
 #[tokio::test]
 async fn a_subscription_the_server_refuses_fails() {
-    let Some((server, _)) = on_a_server() else {
+    if on_a_server().is_none() {
         return;
-    };
-    let user = without_channels(&server).await;
+    }
+    let user = without_channels().await;
     let (url, _) = split(&suite_url());
     let (rotations, _) = broadcast::channel(1);
     let provider = Provider(Arc::new(Rotating {

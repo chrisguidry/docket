@@ -23,8 +23,10 @@ use redis::{
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+use super::topology::Topology;
+
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The credentials a provider gives, the first now and each later one when
 /// they rotate.
@@ -47,19 +49,26 @@ impl StreamingCredentialsProvider for Provider {
 }
 
 /// The server that a backend checks new credentials against: its one
-/// server, the cluster node its subscriptions use, or the primary that the
-/// sentinels name now.
+/// server, a node of its cluster, or the primary that the sentinels name
+/// now.
 #[derive(Clone)]
 pub(crate) enum Server {
     Direct(Box<Client>),
+    Cluster(Arc<Topology>),
     Sentinel(Arc<Mutex<SentinelClient>>),
 }
 
 impl Server {
-    async fn client(&self) -> RedisResult<Client> {
+    /// Where to check, in order.  A later one is for when no earlier one
+    /// can be reached: a cluster's URL can name a node that has left.
+    async fn clients(&self) -> RedisResult<Vec<Client>> {
         match self {
-            Self::Direct(client) => Ok(Client::clone(client)),
-            Self::Sentinel(sentinel) => sentinel.lock().await.async_get_client().await,
+            Self::Direct(client) => Ok(vec![Client::clone(client)]),
+            Self::Cluster(topology) => Ok(topology.checking()),
+            Self::Sentinel(sentinel) => {
+                let primary = sentinel.lock().await.async_get_client().await?;
+                Ok(vec![primary])
+            }
         }
     }
 }
@@ -178,26 +187,42 @@ async fn follow(
 /// within `timeout`, the connections would fail the same way, so the set
 /// goes on to them.
 async fn accepts(server: &Server, auth: &BasicAuth, timeout: Duration) -> bool {
-    let checking = async {
-        let config = AsyncConnectionConfig::new()
-            .set_connection_timeout(None)
-            .set_response_timeout(None);
-        as_user(&server.client().await?, auth)
-            .get_multiplexed_async_connection_with_config(&config)
-            .await
-            .map(drop)
+    let refusal = tokio::time::timeout(timeout, refusal(server, auth, timeout)).await;
+    let Ok(Some(error)) = refusal else {
+        return true;
     };
-    match tokio::time::timeout(timeout, checking).await {
-        Ok(Err(error)) if refused(&error) => {
-            tracing::warn!(
-                %error,
-                "the server refused the credential provider's new credentials, \
-                 so the connections keep the ones they have"
-            );
-            false
+    tracing::warn!(
+        %error,
+        "the server refused the credential provider's new credentials, \
+         so the connections keep the ones they have"
+    );
+    false
+}
+
+/// The error with which the first client of `server` that answers refuses
+/// `auth`, or `None` when it accepts or none answers.  The clients share
+/// `timeout` equally, so one that never answers leaves time for the next.
+async fn refusal(server: &Server, auth: &BasicAuth, timeout: Duration) -> Option<RedisError> {
+    let clients = server.clients().await.unwrap_or_default();
+    let share = timeout / u32::try_from(clients.len().max(1)).unwrap_or(u32::MAX);
+    for client in clients {
+        let client = as_user(&client, auth);
+        let config = untimed();
+        let signing_in = client.get_multiplexed_async_connection_with_config(&config);
+        match tokio::time::timeout(share, signing_in).await {
+            Ok(Ok(_)) => return None,
+            Ok(Err(error)) if refused(&error) => return Some(error),
+            _ => {}
         }
-        _ => true,
     }
+    None
+}
+
+/// The config of a connection whose caller bounds the whole of its use.
+pub(super) fn untimed() -> AsyncConnectionConfig {
+    AsyncConnectionConfig::new()
+        .set_connection_timeout(None)
+        .set_response_timeout(None)
 }
 
 /// Whether the server refused the credentials themselves: redis-rs reports
@@ -216,6 +241,17 @@ pub(crate) async fn next(credentials: &mut Credentials) -> RedisResult<BasicAuth
             "the credential provider gave no credentials",
         )))
     })
+}
+
+/// `client` with the provider's current credentials, or with those in its
+/// URL without a provider.
+pub(super) async fn signed_in(client: &Client, provider: Option<&Checked>) -> RedisResult<Client> {
+    match provider {
+        Some(provider) => next(&mut provider.subscribe())
+            .await
+            .map(|auth| as_user(client, &auth)),
+        None => Ok(client.clone()),
+    }
 }
 
 /// `client` with `auth` in place of the credentials in its URL.

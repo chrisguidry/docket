@@ -1,3 +1,4 @@
+pub mod cluster;
 pub mod proxy;
 pub mod telemetry;
 

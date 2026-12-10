@@ -43,7 +43,7 @@ async fn a_rotation_authenticates_the_subscribed_connection_again() {
     let Some((backend, rotations)) = on_a_server() else {
         return;
     };
-    let [alice, bob] = users(&backend).await;
+    let [alice, bob] = users().await;
     let channel = channel();
     let mut subscription = backend.subscribe(channels(&channel)).await.unwrap();
     let before = client_info(&subscription).await;
@@ -64,7 +64,7 @@ async fn messages_published_through_rotations_arrive_once_and_in_order() {
     let Some((backend, rotations)) = on_a_server() else {
         return;
     };
-    let users = users(&backend).await;
+    let users = users().await;
     let channel = channel();
     let mut subscription = backend.subscribe(channels(&channel)).await.unwrap();
 
@@ -92,7 +92,7 @@ async fn a_refused_auth_keeps_the_subscription_and_the_next_rotation_succeeds() 
     let Some((backend, rotations)) = on_a_server() else {
         return;
     };
-    let [_, bob] = users(&backend).await;
+    let [_, bob] = users().await;
     let channel = channel();
     let mut subscription = backend.subscribe(channels(&channel)).await.unwrap();
     let before = client_info(&subscription).await;
@@ -142,7 +142,7 @@ async fn a_refused_auth_on_the_subscription_keeps_it_delivering() {
         return;
     }
     let (backend, rotations) = unchecked();
-    let [_, bob] = users(&backend).await;
+    let [_, bob] = users().await;
     let channel = channel();
     let mut subscription = backend.subscribe(channels(&channel)).await.unwrap();
     let before = client_info(&subscription).await;
