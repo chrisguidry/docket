@@ -89,6 +89,13 @@ async def test_a_silent_node_does_not_hold_up_a_complete_reply():
             assert await read_slots(nodes, slot=0, within=NEVER)
 
 
+async def test_a_silent_node_does_not_hold_up_a_partial_reply_for_long():
+    """A cluster that leaves slots unassigned has no complete reply to give."""
+    async with running(Node(0, 16383, after=NEVER), Node(0, 99)) as nodes:
+        async with asyncio.timeout(5):
+            assert await read_slots(nodes, slot=0, within=NEVER)
+
+
 async def test_a_topology_read_fails_when_no_reply_names_a_primary_for_the_slot():
     async with running(Node(1, 16383), Node(0, 16383, after=NEVER)) as nodes:
         with pytest.raises(ConnectionError, match="named a primary for slot 0"):

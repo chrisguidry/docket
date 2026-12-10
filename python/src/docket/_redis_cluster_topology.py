@@ -21,6 +21,12 @@ from redis.utils import str_if_bytes
 # The hosts in a CLUSTER SLOTS reply that mean the host that sent it
 ANSWERING_HOST = {None, "", "0.0.0.0", "::"}
 
+# How long, in seconds, a read waits for a complete reply once a partial reply
+# names the slot's primary.  A cluster that leaves slots unassigned has no
+# complete reply to give, so without this limit one node that never answers
+# would make every read of that cluster last until its own time limit.
+COMPLETE_REPLY_WAIT = 1.0
+
 # The nodes that serve each hash slot, with the primary first
 Slots = dict[int, list[ClusterNode]]
 
@@ -80,15 +86,17 @@ async def read_slots(nodes: Iterable[TopologyNode], slot: int, within: float) ->
     node that has just joined answers before it learns who owns the slots.
 
     A node that is gone or never answers doesn't hold up a complete reply.  A
-    partial reply is returned once every node has answered or failed, or after
-    ``within`` seconds.
+    partial reply is returned once every node has answered or failed,
+    ``COMPLETE_REPLY_WAIT`` after the first one, or after ``within`` seconds.
     """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + within
     nodes = list(nodes)
     asking = [asyncio.create_task(node.slots()) for node in nodes]
     best: Slots = {}
     failure: Exception | None = None
     try:
-        async with asyncio.timeout(within):
+        async with asyncio.timeout_at(deadline) as limit:
             for answer in asyncio.as_completed(asking):
                 try:
                     slots = await answer
@@ -97,6 +105,8 @@ async def read_slots(nodes: Iterable[TopologyNode], slot: int, within: float) ->
                     continue
                 if len(slots) == REDIS_CLUSTER_HASH_SLOTS:
                     return slots
+                if slot in slots and not best:
+                    limit.reschedule(min(deadline, loop.time() + COMPLETE_REPLY_WAIT))
                 if slot in slots and len(slots) > len(best):
                     best = slots
     except builtins.TimeoutError as error:
