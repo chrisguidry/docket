@@ -140,6 +140,8 @@ class Docket(DocketSnapshotMixin):
                   (Redis Sentinel master discovery)
                 - "unix:///path/to/redis.sock"
                 - "memory://" (in-memory backend for testing)
+                - a scheme an installed package registers as a backend in the
+                  "docket.backends" entry-point group
             heartbeat_interval: How often workers send heartbeat messages to the docket.
             missed_heartbeats: How many heartbeats a worker can miss before it is
                 considered dead.

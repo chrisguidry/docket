@@ -24,11 +24,11 @@ max_lines = 1180
 
 [[rules]]
 path = "python/src/docket/docket.py"
-max_lines = 1200
+max_lines = 1202
 
 [[rules]]
 path = "python/src/docket/_redis.py"
-max_lines = 1073
+max_lines = 1079
 
 [[rules]]
 path = "python/tests/instrumentation/test_counters.py"

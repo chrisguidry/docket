@@ -208,6 +208,42 @@ dies *silently* — a network partition or frozen host that never closes the
 connection — is noticed within seconds rather than waiting on the OS-default
 keepalive, letting the worker follow the Sentinel failover promptly.
 
+### Backends from Other Packages
+
+A package can add a URL scheme to Docket by registering a backend in the
+`docket.backends` entry-point group, named for the scheme:
+
+```toml
+[project.entry-points."docket.backends"]
+myscheme = "mypackage.docket:connection_pool"
+```
+
+The entry point is a callable with the signature of redis-py's
+`redis.asyncio.ConnectionPool.from_url`. Docket calls it with the whole URL and
+the keyword arguments it gives a `redis://` pool (`decode_responses`, the RESP
+protocol options, the socket timeouts, and `credential_provider` when the
+Docket has one), and it returns a `redis.asyncio.ConnectionPool`. From that pool
+on, Docket uses the connection exactly as it uses a `redis://` one. A backend
+that can't use a credential provider should refuse one rather than ignore it.
+
+Docket refuses a streaming credential provider with a backend from another
+package, with a `ValueError` when it connects. When a streaming provider's token
+rotates, a connection that is in use gets its `AUTH` as it goes back to its
+pool, and only Docket's own pools send that `AUTH` before another task can take
+the connection. Give such a backend credentials it accepts, or a provider that
+doesn't stream.
+
+With the package installed, its scheme works anywhere a URL does:
+
+```python
+async with Docket(name="orders", url="myscheme:///some/where") as docket:
+    ...
+```
+
+Docket's own schemes (`redis`, `rediss`, `unix`, the `+sentinel` and `+cluster`
+variants, and `memory`) can't be replaced, and a URL whose scheme no installed
+package provides fails with an error naming the entry-point group.
+
 ### Redis Outages
 
 A worker keeps running through Redis trouble. When Redis drops the connection,
@@ -283,7 +319,8 @@ provider takes the refreshes away from docket.
 
 For Sentinel URLs the provider authenticates the data nodes, and the Sentinels
 keep the `sentinel_username`/`sentinel_password` from the URL. `memory://`
-ignores it, and the `docket` CLI doesn't expose it, so run workers from Python
+ignores it, a [backend from another package](#backends-from-other-packages)
+receives it unless it streams, and the `docket` CLI doesn't expose it, so run workers from Python
 (see `Worker`) when you need it.
 
 ### ACL Configuration
