@@ -1,0 +1,285 @@
+"""Where a subscription opens on a Redis Cluster, and how it finds a node when
+the cluster's nodes leave, stop answering, or are replaced.
+
+A Redis Cluster relays each PUBLISH to all of its nodes, so a subscription on
+any live node hears every message.  These tests start clusters of their own,
+because they shut nodes down.  They run only on the cluster legs.
+"""
+
+import asyncio
+
+import pytest
+from redis.asyncio import Redis
+from redis.asyncio.cluster import RedisCluster
+from redis.exceptions import ConnectionError, RedisClusterException, RedisError
+
+from docket._redis import RedisConnection
+from docket._redis_cluster import RECENT_READ
+from docket._subscription import Subscription
+from tests._own_cluster import (
+    Node,
+    docket_name_on,
+    fail_over,
+    forwarder,
+    needs_own_cluster,
+    own_cluster,
+    replace_primary,
+)
+from tests._rotating_provider import RotatingProvider
+from tests.conftest import wait_until
+from tests.test_credential_rotation import Admin, User, subscribed_as
+
+pytestmark = [needs_own_cluster, pytest.mark.timeout(180)]
+
+
+@pytest.fixture(autouse=True)
+def node_limit(monkeypatch: pytest.MonkeyPatch) -> float:
+    """Shorten the time docket allows a node, which these tests wait out."""
+    limit = 2.0
+    monkeypatch.setattr("docket._redis_cluster.CONNECT_TIMEOUT", limit)
+    return limit
+
+
+async def assert_hears(subscription: Subscription, node: Node, channel: str) -> None:
+    await node.client.publish(channel, "hello")
+    message = await subscription.get_message(timeout=5)
+    assert message is not None
+    assert message["data"] == b"hello"
+
+
+async def test_subscribes_again_after_every_node_is_replaced_behind_the_url():
+    """The nodes the client discovered stop answering without closing a
+    connection, and the URL's address now leads to their replacements."""
+    async with (
+        own_cluster(nodes=1, replicas=0) as first,
+        own_cluster(nodes=1, replicas=0) as second,
+        forwarder(first.nodes[0].port) as address,
+        RedisConnection(f"redis+cluster://localhost:{address.port}") as connection,
+    ):
+        async with connection.subscription(channels=["{a}:c"]) as subscription:
+            await assert_hears(subscription, first.nodes[0], "{a}:c")
+
+        address.target_port = second.nodes[0].port
+        await first.pause()
+
+        async with asyncio.timeout(20):
+            async with connection.subscription(channels=["{a}:c"]) as subscription:
+                await assert_hears(subscription, second.nodes[0], "{a}:c")
+
+
+async def test_subscribes_while_one_node_accepts_connections_and_never_answers(
+    node_limit: float,
+):
+    """The slot's owner fails over and then stops answering.  The subscription
+    tries it, gives up on it, and opens on the new owner.  The node that never
+    answers is also one of the nodes asked for the topology."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old_port = await cluster.nodes[0].primary_port_for_slot(0)
+        old = next(node for node in cluster.nodes if node.port == old_port)
+        stays = next(node for node in cluster.nodes[:3] if node is not old)
+        channel = f"{{{docket_name_on(await old.slot_ranges())}}}:c"
+        url = f"redis+cluster://localhost:{stays.port}"
+        async with RedisConnection(url) as connection:
+            await fail_over(cluster.nodes, old)
+            await old.client.execute_command("CLIENT", "PAUSE", 60_000, "ALL")
+
+            # One limit for the first try, one for the topology, one to spare
+            async with asyncio.timeout(3 * node_limit):
+                async with connection.subscription(channels=[channel]) as subscription:
+                    await assert_hears(subscription, stays, channel)
+
+
+async def test_subscribes_at_the_urls_address_while_the_slots_owner_never_answers(
+    node_limit: float,
+):
+    """The owner stops answering and no other node takes its slots, so every
+    topology read still names it."""
+    async with own_cluster(nodes=3, replicas=0) as cluster:
+        url_node, owner, _ = cluster.nodes
+        channel = f"{{{docket_name_on(await owner.slot_ranges())}}}:c"
+        url = f"redis+cluster://localhost:{url_node.port}"
+        async with RedisConnection(url) as connection:
+            await owner.client.execute_command("CLIENT", "PAUSE", 60_000, "ALL")
+
+            async with asyncio.timeout(3 * node_limit):
+                async with connection.subscription(channels=[channel]) as subscription:
+                    await assert_hears(subscription, url_node, channel)
+
+
+async def test_subscribes_at_the_urls_address_when_no_topology_can_be_read():
+    """The only node that still answers owns no slots, so no topology read
+    succeeds, but it accepts subscriptions."""
+    async with (
+        own_cluster(nodes=1, replicas=0) as first,
+        own_cluster(nodes=1, replicas=0) as second,
+        forwarder(first.nodes[0].port) as address,
+        RedisConnection(f"redis+cluster://localhost:{address.port}") as connection,
+    ):
+        await second.nodes[0].give_up_every_slot()
+        address.target_port = second.nodes[0].port
+        await first.nodes[0].shut_down()
+
+        async with connection.subscription(channels=["{a}:c"]) as subscription:
+            await assert_hears(subscription, second.nodes[0], "{a}:c")
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["read-succeeds", "read-fails"])
+async def test_subscriptions_that_fail_together_share_one_topology_read(
+    readable: bool,
+):
+    async with (
+        own_cluster(nodes=1, replicas=0) as first,
+        own_cluster(nodes=1, replicas=0) as second,
+        forwarder(first.nodes[0].port) as address,
+        RedisConnection(f"redis+cluster://localhost:{address.port}") as connection,
+    ):
+        [replacement] = second.nodes
+        if not readable:
+            await replacement.give_up_every_slot()
+        address.target_port = replacement.port
+        # Hold back the first read until every subscription has failed
+        address.delay = 0.5
+        await first.nodes[0].shut_down()
+        before = await replacement.topology_reads()
+
+        async def subscribe() -> None:
+            async with connection.subscription(channels=["{a}:c"]):
+                pass
+
+        await asyncio.gather(*(subscribe() for _ in range(10)))
+
+        assert await replacement.topology_reads() - before == 1
+
+
+async def test_a_healthy_subscription_reads_no_topology():
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        [node] = cluster.nodes
+        async with RedisConnection(f"redis+cluster://localhost:{node.port}") as c:
+            before = await node.topology_reads()
+            async with c.subscription(channels=["{a}:c"]) as subscription:
+                await assert_hears(subscription, node, "{a}:c")
+            async with c.subscription(channels=["{a}:c"]) as subscription:
+                await assert_hears(subscription, node, "{a}:c")
+            assert await node.topology_reads() == before
+
+
+async def test_a_subscription_that_breaks_later_reads_the_topology_again():
+    """Subscriptions share a read only when they fail at about the same time,
+    because the cluster can change again after it."""
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        [node] = cluster.nodes
+        async with RedisConnection(f"redis+cluster://localhost:{node.port}") as c:
+            before = await node.topology_reads()
+            with pytest.raises(ConnectionError):
+                async with c.subscription(channels=["{a}:c"]) as later:
+                    with pytest.raises(ConnectionError):
+                        async with c.subscription(channels=["{a}:c"]) as sooner:
+                            await node.client.client_kill_filter(_type="pubsub")
+                            await sooner.get_message(timeout=5)
+                    await asyncio.sleep(RECENT_READ * 1.5)
+                    await later.get_message(timeout=5)
+            assert await node.topology_reads() - before == 2
+
+
+async def test_a_null_host_in_the_topology_means_the_host_that_answered():
+    """Some services give each node's port and no host."""
+    async with own_cluster(nodes=3, replicas=0) as cluster:
+        for node in cluster.nodes:
+            await node.client.config_set(
+                "cluster-preferred-endpoint-type", "unknown-endpoint"
+            )
+        url = f"redis+cluster://localhost:{cluster.nodes[0].port}"
+        async with RedisConnection(url) as connection, connection.client() as redis:
+            assert isinstance(redis, RedisCluster)
+            assert {node.name for node in redis.get_nodes()} == {
+                f"127.0.0.1:{node.port}" for node in cluster.nodes
+            }
+
+
+async def test_subscribes_at_the_urls_address_when_the_owner_has_no_address():
+    """A ``?`` in the topology means that no node knows the owner's address.
+    The subscription neither tries it nor reads the topology again."""
+
+    async def topology_reads() -> int:
+        return sum([await node.topology_reads() for node in cluster.nodes])
+
+    async with own_cluster(nodes=3, replicas=0) as cluster:
+        url_node, owner, _ = cluster.nodes
+        channel = f"{{{docket_name_on(await owner.slot_ranges())}}}:c"
+        url = f"redis+cluster://localhost:{url_node.port}"
+        async with RedisConnection(url) as connection:
+            for node in cluster.nodes:
+                await node.client.config_set(
+                    "cluster-preferred-endpoint-type", "hostname"
+                )
+            with pytest.raises(ConnectionError):
+                async with connection.subscription(channels=[channel]) as subscription:
+                    await owner.client.client_kill_filter(_type="pubsub")
+                    await subscription.get_message(timeout=5)
+
+            before = await topology_reads()
+            async with connection.subscription(channels=[channel]) as subscription:
+                await assert_hears(subscription, owner, channel)
+            assert await topology_reads() == before
+
+
+async def test_subscribes_as_a_user_who_may_not_ask_for_key_slots():
+    """Docket finds slots itself, so an ACL that denies CLUSTER KEYSLOT and
+    COMMAND GETKEYS stops neither a subscription nor a stream read."""
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        [node] = cluster.nodes
+        await node.client.acl_setuser(
+            "limited",
+            enabled=True,
+            passwords=["+secret"],
+            keys=["*"],
+            channels=["*"],
+            commands=["+@all", "-cluster|keyslot", "-command|getkeys"],
+        )
+        url = f"redis+cluster://limited:secret@localhost:{node.port}"
+        async with RedisConnection(url) as connection:
+            async with connection.subscription(channels=["{a}:c"]) as subscription:
+                await assert_hears(subscription, node, "{a}:c")
+            async with connection.client() as redis:
+                assert not await redis.xread({"{a}:stream": "0"})
+
+
+async def test_a_wrong_password_raises_when_connecting():
+    """It is not reported as an outage, which a worker would wait out."""
+    async with own_cluster(nodes=1, replicas=0) as cluster:
+        url = f"redis+cluster://nobody:wrong@localhost:{cluster.nodes[0].port}"
+        with pytest.raises(RedisClusterException, match="invalid username") as raised:
+            await RedisConnection(url).__aenter__()
+    assert not isinstance(raised.value, RedisError)
+
+
+async def test_a_rotation_reaches_subscribers_while_the_urls_node_is_gone():
+    """The client still has an idle connection to the node that left, and its
+    AUTH there fails.  The subscriber on another node gets the new credentials."""
+    old_user, new_user = User("old", "old-secret"), User("new", "new-secret")
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        leaves, stays = cluster.nodes[:2]
+        await Admin([node.client for node in cluster.nodes]).add_user(old_user)
+        await Admin([node.client for node in cluster.nodes]).add_user(new_user)
+        survivors: list[Redis] = [
+            node.client for node in cluster.nodes if node is not leaves
+        ]
+        key_that_leaves = f"{{{docket_name_on(await leaves.slot_ranges())}}}:k"
+        channel = f"{{{docket_name_on(await stays.slot_ranges())}}}:c"
+        provider = RotatingProvider(*old_user)
+        url = f"redis+cluster://localhost:{leaves.port}"
+        async with (
+            RedisConnection(url, provider) as connection,
+            connection.subscription(channels=[channel]) as subscription,
+        ):
+            async with connection.client() as redis:
+                await redis.exists(key_that_leaves)
+            await replace_primary(cluster.nodes, leaves)
+
+            await provider.rotate(*new_user)
+
+            await wait_until(
+                lambda: subscribed_as(Admin(survivors), (old_user, new_user), new_user),
+                description="the subscriber to authenticate as the new user",
+            )
+            await assert_hears(subscription, stays, channel)

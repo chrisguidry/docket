@@ -2,13 +2,10 @@
 
 This module is the single point of control for Redis connections.
 
-This module is designed to be the single point of cluster-awareness, so that
-other modules can remain simple. When Redis Cluster support is added, only
-this module will need to change.
-
-Redis Sentinel support lives in the companion ``_redis_sentinel.py`` module,
-and the burner-redis backend for ``memory://`` URLs in ``_redis_memory.py``;
-this module only detects those schemes and dispatches there.
+Redis Cluster support lives in the companion ``_redis_cluster.py`` module,
+Redis Sentinel support in ``_redis_sentinel.py``, and the burner-redis backend
+for ``memory://`` URLs in ``_redis_memory.py``; this module only detects those
+schemes and dispatches there.
 """
 
 from __future__ import annotations
@@ -42,12 +39,7 @@ from redis.asyncio import ConnectionPool, Redis
 from redis.asyncio.cluster import RedisCluster
 from redis.asyncio.connection import Connection, SSLConnection
 from redis.credentials import CredentialProvider
-from redis.exceptions import (
-    ConnectionError,
-    RedisClusterException,
-    RedisError,
-    SlotNotCoveredError,
-)
+from redis.exceptions import ConnectionError, RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ._redis_credentials import (
@@ -579,29 +571,14 @@ def redis_is_unavailable(error: BaseException) -> bool:
     of another, and redis-py gives only some refusals their own class, so the
     whole ``RedisError`` family counts as Redis being unavailable.
 
-    redis-py's cluster client raises ``RedisClusterException``, which is not a
-    ``RedisError``, when a topology refresh reaches no node, with the
-    connection error as its cause, and ``SlotNotCoveredError`` when its
-    topology has no node for a slot.  Both count.  A ``RedisClusterException``
-    with no Redis error as its cause, such as a command whose keys are in
-    different slots, does not.
-
     An error that escapes a TaskGroup arrives wrapped in an ExceptionGroup, so
-    a group counts when every error inside it counts.  Anything else is a bug
-    that has to reach the caller.
+    a group counts when every error inside it is a RedisError.  Anything else
+    is a bug that has to reach the caller.
     """
     if isinstance(error, BaseExceptionGroup):
-        _, other_errors = error.split(_is_unavailable)
+        _, other_errors = error.split(RedisError)
         return other_errors is None
-    return _is_unavailable(error)
-
-
-def _is_unavailable(error: BaseException) -> bool:
-    if isinstance(error, (RedisError, SlotNotCoveredError)):
-        return True
-    return isinstance(error, RedisClusterException) and isinstance(
-        error.__cause__, RedisError
-    )
+    return isinstance(error, RedisError)
 
 
 def is_cluster_client(redis: RedisClient) -> bool:
@@ -684,7 +661,7 @@ class RedisConnection:
     _pubsub_pool: ConnectionPool | None
     # Cluster mode: the RedisCluster client for data operations
     _cluster_client: RedisCluster | None
-    # Cluster mode: clients for pub/sub, one per primary, because redis-py's
+    # Cluster mode: clients for pub/sub, one per node, because redis-py's
     # cluster client has no pub/sub that docket can use
     _pubsub_nodes: PubSubNodes | None
     # Memory mode: in-process BurnerRedis instance
@@ -997,9 +974,10 @@ class RedisConnection:
         """Get a pub/sub connection, handling standalone, cluster, and memory modes.
 
         On a cluster, the connection goes to the primary that owns
-        ``channel``'s hash slot when it opens, or to any primary when
-        ``channel`` is None.  While it is open, a credential rotation
-        re-authenticates it in place (see ``_redis_credentials``)."""
+        ``channel``'s hash slot when it opens, or to the URL's address when
+        ``channel`` is None or its owner isn't known.  While it is open, a
+        credential rotation re-authenticates it in place (see
+        ``_redis_credentials``)."""
         if self._cluster_client is not None:  # pragma: no cover
             async with require_open(self._pubsub_nodes).pubsub(channel) as ps:
                 with self._rotation.following_subscriber(ps):
@@ -1028,19 +1006,27 @@ class RedisConnection:
         connection of its own that it opens when entered."""
         from ._subscription import Subscription, no_probe, ping
 
-        channels, patterns = list(channels), list(patterns)
+        if self._cluster_client is not None:  # pragma: no cover
+            from ._redis_cluster import ClusterSubscription
+
+            return ClusterSubscription(
+                require_open(self._pubsub_nodes),
+                self.pubsub,
+                channels=channels,
+                patterns=patterns,
+            )
         probe = no_probe if self._memory_client is not None else ping
-        pubsub = self.pubsub(next(iter(channels + patterns), None))
-        return Subscription(pubsub, probe, channels=channels, patterns=patterns)
+        return Subscription(self.pubsub(), probe, channels=channels, patterns=patterns)
 
     async def publish(self, channel: str, message: str) -> int:
         """Publish a message to a pub/sub channel."""
         if self._cluster_client is not None:  # pragma: no cover
             nodes = require_open(self._pubsub_nodes)
+            since = nodes.refreshes
             try:
                 return await nodes.client_for(channel).publish(channel, message)
             except (ConnectionError, RedisTimeoutError):
-                await nodes.refresh()
+                await nodes.refresh(since)
                 raise
         elif self._memory_client is not None:
             return await self._memory_client.publish(channel, message)
@@ -1056,8 +1042,10 @@ class RedisConnection:
         pipelines.
         """
         nodes: PubSubNodes | None = None
+        since = 0
         if self._cluster_client is not None:  # pragma: no cover
             nodes = require_open(self._pubsub_nodes)
+            since = nodes.refreshes
             first = messages[0][0] if messages else None
             client = cast(RedisClient, nodes.client_for(first))
         elif self._memory_client is not None:
@@ -1071,5 +1059,5 @@ class RedisConnection:
                 await pipeline.execute()
         except (ConnectionError, RedisTimeoutError):  # pragma: no cover
             if nodes is not None:
-                await nodes.refresh()
+                await nodes.refresh(since)
             raise

@@ -25,8 +25,9 @@ jobs:
         # and a bug that depends on the server shows up on any Python.  So
         # every Python runs the in-memory backend (burner-redis is Python
         # code) and one real server, and each other server runs on as few
-        # Pythons as it needs.  Every backend runs against the latest
-        # redis-py; the older majors live in the test-redis-py job below.
+        # Pythons as it needs.  Except where a backend names a redis-py range,
+        # each runs against the latest redis-py; the older majors live in the
+        # test-redis-py job below.
         backend:
           - name: "Memory"
             redis-version: "memory"
@@ -55,6 +56,16 @@ jobs:
             backend:
               name: "Redis 8 Cluster"
               redis-version: "8.10-cluster"
+            pytest-args: "-W ignore::ResourceWarning"
+          # redis-py 7 and earlier refresh a cluster's topology with different
+          # code than redis-py 8, so the oldest major runs in cluster mode too.
+          # The range needs its upper bound: without one, uv keeps the version
+          # in uv.lock.
+          - python-version: "3.15"
+            backend:
+              name: "Redis 8 Cluster, redis-py 6"
+              redis-version: "8.10-cluster"
+              redis-py: ">=6.2,<7"
             pytest-args: "-W ignore::ResourceWarning"
           # Valkey and ACL differ only on the server, so one Python covers them
           - python-version: "3.15"
@@ -93,7 +104,7 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Install dependencies
-        run: uv sync --upgrade-package redis
+        run: uv sync --upgrade-package 'redis${{ matrix.backend.redis-py }}'
 
       - name: Run tests
         env:

@@ -315,9 +315,9 @@ async def test_a_rejected_pool_auth_writes_nothing_to_subscribers(
         assert await subscribers(admin, users) == before
 
 
-# A cluster client always holds idle connections to its nodes from discovering
-# the slots, and the rotation re-authenticates those before any subscriber, so
-# on a cluster a rejected token raises from the rotation, as it does in
+# When a cluster client connects, it asks one node for its commands.  That leaves
+# an idle connection, which the rotation re-authenticates before any subscriber,
+# so on a cluster a rejected token raises from the rotation, as it does in
 # test_a_rejected_pool_auth_writes_nothing_to_subscribers.
 @skip_cluster
 async def test_a_rejected_subscriber_auth_raises_from_the_next_read(

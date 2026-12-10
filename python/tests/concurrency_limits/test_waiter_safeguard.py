@@ -1,6 +1,8 @@
 """Tests for the safeguard task that a parked concurrency-limit waiter schedules."""
 
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Annotated
 from unittest.mock import Mock, call
@@ -14,6 +16,21 @@ from docket.dependencies._concurrency import _safeguard_wake
 from tests.conftest import wait_until
 
 SAFEGUARD_PREFIX = "__safeguard__:"
+
+
+@asynccontextmanager
+async def running_until_finished(
+    worker: Worker, slot_holder_may_finish: asyncio.Event
+) -> AsyncGenerator[None, None]:
+    """Run the worker, and let the slot holder finish when the block ends.  A
+    block that fails releases it too, because closing a worker waits for its
+    running tasks, and the test would time out instead of showing its error."""
+    run = asyncio.create_task(worker.run_until_finished())
+    try:
+        yield
+    finally:
+        slot_holder_may_finish.set()
+        await asyncio.wait_for(run, timeout=10)
 
 
 async def test_a_waiter_woken_by_a_release_takes_its_safeguard_out_of_the_queue(
@@ -40,13 +57,13 @@ async def test_a_waiter_woken_by_a_release_takes_its_safeguard_out_of_the_queue(
     await docket.add(the_task, key="first")("first", customer_id=1)
     await docket.add(the_task, key="second")("second", customer_id=1)
 
-    async with Worker(
-        docket, concurrency=2, redelivery_timeout=timedelta(seconds=30)
-    ) as worker:
-        run = asyncio.create_task(worker.run_until_finished())
+    async with (
+        Worker(
+            docket, concurrency=2, redelivery_timeout=timedelta(seconds=30)
+        ) as worker,
+        running_until_finished(worker, slot_holder_may_finish),
+    ):
         await wait_until(a_safeguard_is_scheduled, description="the waiter's park")
-        slot_holder_may_finish.set()
-        await asyncio.wait_for(run, timeout=10)
 
     assert sorted(finished) == ["first", "second"]
     async with docket.redis() as redis:
@@ -76,10 +93,8 @@ async def test_a_park_counts_its_safeguard_as_added_and_scheduled(
     await docket.add(the_task, key="second")(customer_id=1)
 
     async with Worker(docket, concurrency=2) as worker:
-        run = asyncio.create_task(worker.run_until_finished())
-        await wait_until(a_safeguard_is_counted, description="the waiter's park")
-        slot_holder_may_finish.set()
-        await asyncio.wait_for(run, timeout=10)
+        async with running_until_finished(worker, slot_holder_may_finish):
+            await wait_until(a_safeguard_is_counted, description="the waiter's park")
 
     labels = {"docket.name": docket.name, "docket.task": "_safeguard_wake"}
     assert added.call_args_list[2] == call(1, labels)
@@ -90,9 +105,11 @@ async def test_the_safeguard_a_park_writes_matches_an_add_of_it(docket: Docket):
     """A worker on an earlier release runs, replaces, and removes the
     safeguard that a park writes, so the park writes the same parked hash and
     record that an add of the safeguard writes."""
+    slot_is_held = asyncio.Event()
     slot_holder_may_finish = asyncio.Event()
 
     async def the_task(customer_id: Annotated[int, ConcurrencyLimit(1)]) -> None:
+        slot_is_held.set()
         await slot_holder_may_finish.wait()
 
     async def a_safeguard_is_scheduled() -> bool:
@@ -111,12 +128,17 @@ async def test_the_safeguard_a_park_writes_matches_an_add_of_it(docket: Docket):
         return parked, record
 
     await docket.add(the_task, key="a")(customer_id=1)
-    await docket.add(the_task, key="b")(customer_id=1)
 
-    async with Worker(
-        docket, concurrency=2, redelivery_timeout=timedelta(seconds=30)
-    ) as worker:
-        run = asyncio.create_task(worker.run_until_finished())
+    async with (
+        Worker(
+            docket, concurrency=2, redelivery_timeout=timedelta(seconds=30)
+        ) as worker,
+        running_until_finished(worker, slot_holder_may_finish),
+    ):
+        # A worker starts tasks concurrently, so "b" is sure to park only
+        # when it is added after "a" has the slot.
+        await asyncio.wait_for(slot_is_held.wait(), timeout=10)
+        await docket.add(the_task, key="b")(customer_id=1)
         await wait_until(a_safeguard_is_scheduled, description="the waiter's park")
         parked, record = await safeguard_hashes()
         await docket.add(
@@ -125,8 +147,6 @@ async def test_the_safeguard_a_park_writes_matches_an_add_of_it(docket: Docket):
             key=SAFEGUARD_PREFIX + "b",
         )(**cloudpickle.loads(parked[b"kwargs"]))
         added_parked, added_record = await safeguard_hashes()
-        slot_holder_may_finish.set()
-        await asyncio.wait_for(run, timeout=10)
 
     # The trace context is whichever span is current when each one is
     # written: the parked task's run for the park, and none for this add.

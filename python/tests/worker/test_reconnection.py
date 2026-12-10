@@ -4,9 +4,6 @@ redis-py reports trouble three ways: a ConnectionError when the socket breaks,
 a TimeoutError when a read or a connect runs out of time, and a ResponseError
 when the server refuses a command.  None is a subclass of another, and only
 some refusals get their own class, so these tests cover a sample of each.
-redis-py's cluster client adds two that are not RedisErrors: a
-RedisClusterException caused by a connection error when a topology refresh
-reaches no node, and a SlotNotCoveredError.
 """
 
 import asyncio
@@ -22,27 +19,12 @@ from docket.execution import Execution
 from redis.exceptions import (
     ConnectionError,
     ReadOnlyError,
-    RedisClusterException,
     ResponseError,
-    SlotNotCoveredError,
     TimeoutError,
 )
 
 from docket import Docket, Perpetual, Worker
 from tests.conftest import wait_until
-
-
-def unreachable_cluster() -> RedisClusterException:
-    """The error redis-py's cluster client raises when a topology refresh
-    reaches no node: RedisClusterUnreachableError on redis-py 8.2, a plain
-    RedisClusterException before, each caused by the last connection error."""
-    error = RedisClusterException(
-        "Redis Cluster cannot be connected. Please provide at least one "
-        "reachable node: Connection closed by server."
-    )
-    error.__cause__ = ConnectionError("Connection closed by server.")
-    return error
-
 
 # One of each way redis-py reports Redis trouble.  NOREPLICAS and MISCONF are
 # plain ResponseErrors that redis-py does not type, so the worker has to treat
@@ -64,11 +46,6 @@ REDIS_ERRORS = [
     pytest.param(
         ReadOnlyError("You can't write against a read only replica."),
         id="readonly",
-    ),
-    pytest.param(unreachable_cluster(), id="cluster-unreachable"),
-    pytest.param(
-        SlotNotCoveredError('Slot "1234" is not covered by the cluster.'),
-        id="slot-not-covered",
     ),
 ]
 
@@ -100,27 +77,6 @@ async def test_worker_reconnects_when_connection_is_lost(
 
         assert call_count == 2
         the_task.assert_called_once()
-
-
-async def test_worker_raises_a_cluster_error_that_redis_did_not_cause(
-    docket: Docket,
-):
-    """A RedisClusterException with no Redis error behind it, such as a
-    command whose keys are in different slots, is a bug, so it ends the
-    worker."""
-    worker = Worker(docket, reconnection_delay=timedelta(milliseconds=100))
-    error = RedisClusterException("XREAD - all keys must map to the same key slot")
-
-    async def mock_worker_loop(redis: RedisClient, forever: bool = False):
-        raise error
-
-    worker._worker_loop = mock_worker_loop
-
-    async with worker:
-        with pytest.raises(RedisClusterException) as raised:
-            await worker.run_until_finished()
-
-    assert raised.value is error
 
 
 @pytest.mark.parametrize("error", REDIS_ERRORS)

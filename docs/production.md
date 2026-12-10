@@ -156,10 +156,12 @@ When using cluster mode, Docket automatically:
 
 - Uses hash-tagged keys (`{docket_name}:*`) to ensure all keys hash to the same slot
 - Manages cluster client lifecycle and connection distribution
-- Opens each pub/sub connection to the primary that owns the docket's slot at the time, and reads the cluster's topology again after a pub/sub connection error
-- Refreshes the topology through both the nodes it discovered and the address in the URL, so a URL that names a managed service's discovery endpoint keeps working after every node behind it is replaced
+- Opens each subscription on the primary that owns the docket's slot, or on the address in the URL when that primary is unknown or does not answer
+- Reads the cluster's topology again when a subscription fails to open or loses its connection, from the nodes it already knows and from the address in the URL
 
-A worker recovers from a failover or a node replacement without a restart.
+A worker recovers from a failover or a node replacement without a restart, as long as the address in the URL or one of the nodes it knows still leads to the cluster. While no node has a complete topology, such as when a replacement node does not own its slots yet, the worker waits and retries as it does when Redis is unreachable. The first connection is different: if the URL or its credentials are wrong, entering the `Docket` raises.
+
+A worker whose connections stay healthy does not look for new nodes. If the URL names a single node, and that node and all the others the worker knows are replaced before the docket's own primary crashes, the worker knows no node that is left and cannot recover. A planned failover of that primary is safe, because it redirects the worker to the new one. To avoid the limit, use an address that outlives the nodes, such as a managed service's configuration endpoint or a DNS name that resolves to the current nodes.
 
 **Note:** All Docket data for a single docket name will be stored on the same cluster shard. This ensures atomicity for Lua scripts and simplifies data management, but means individual dockets don't benefit from cluster data distribution.
 

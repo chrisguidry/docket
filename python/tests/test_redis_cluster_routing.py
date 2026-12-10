@@ -1,15 +1,27 @@
-"""DocketRedisCluster finds the slot of XREAD and XREADGROUP from their
-stream keys, without asking a node with COMMAND GETKEYS.  These tests need no
-server: routing happens before redis-py connects."""
+"""How DocketRedisCluster routes stream reads, which nodes it asks for the
+topology, and which errors it reports as outages.  These tests need no server:
+routing happens before redis-py connects, and nothing listens on the ports."""
 
 from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
+from redis.asyncio.cluster import ClusterNode
+from redis.cluster import REPLICA
 from redis.crc import key_slot
-from redis.exceptions import RedisClusterException
+from redis.exceptions import (
+    ConnectionError,
+    RedisClusterException,
+    RedisError,
+    SlotNotCoveredError,
+)
 
-from docket._redis_cluster import DocketRedisCluster, stream_keys
+from docket._redis_cluster import (
+    ClusterUnavailableError,
+    DocketRedisCluster,
+    as_outage,
+    stream_keys,
+)
 
 
 @pytest.mark.parametrize(
@@ -77,17 +89,72 @@ async def test_other_commands_route_through_redis_py(cluster: DocketRedisCluster
     )
 
 
-@pytest.mark.parametrize("refresh", ["initialize", "refresh_topology"])
-async def test_a_refresh_keeps_the_urls_address(
-    cluster: DocketRedisCluster, refresh: str
+@pytest.mark.parametrize("read", ["initialize", "refresh_topology"])
+async def test_a_topology_read_asks_every_known_node_and_the_urls_address(
+    cluster: DocketRedisCluster, read: str
 ):
-    """redis-py swaps the startup nodes for the nodes it discovers.  The URL's
-    address, which may be a discovery endpoint no CLUSTER SLOTS lists, stays
-    among them, even after a refresh that reached no node."""
-    seeds = set(cluster.nodes_manager.startup_nodes)
-    cluster.nodes_manager.startup_nodes.clear()
+    """The URL's address may be a discovery endpoint that CLUSTER SLOTS never
+    lists, and redis-py 7 and earlier take a node off the startup nodes after
+    an error on it.  Each read starts again from every node the client knows,
+    replicas included, and a failed read removes none of them."""
+    manager = cluster.nodes_manager
+    replica = ClusterNode("127.0.0.1", 2, REPLICA, **manager.connection_kwargs)
+    manager.nodes_cache[replica.name] = replica
+    with pytest.raises(RedisClusterException, match="cannot be connected"):
+        await getattr(cluster, read)()
+    manager.startup_nodes.clear()
 
     with pytest.raises(RedisClusterException, match="cannot be connected"):
-        await getattr(cluster, refresh)()
+        await getattr(cluster, read)()
 
-    assert set(cluster.nodes_manager.startup_nodes) == seeds
+    assert set(manager.startup_nodes) == {"127.0.0.1:1", "127.0.0.1:2"}
+
+
+async def test_an_unreachable_cluster_raises_redis_pys_own_error_at_first(
+    cluster: DocketRedisCluster,
+):
+    """Until the client has connected, the URL may be wrong, so the failure is
+    not reported as an outage for the caller to wait out."""
+    with pytest.raises(RedisClusterException) as raised:
+        await cluster.initialize()
+    assert not isinstance(raised.value, RedisError)
+
+
+async def test_a_command_that_reaches_no_node_raises_an_outage(
+    cluster: DocketRedisCluster,
+):
+    with pytest.raises(ClusterUnavailableError, match="cannot be connected"):
+        await cluster.get("{docket}:x")
+
+
+def caused_by(cause: Exception) -> RedisClusterException:
+    error = RedisClusterException("Redis Cluster cannot be connected")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(caused_by(ConnectionError("refused")), id="unreachable"),
+        pytest.param(SlotNotCoveredError("Slot 1 is not covered"), id="slot"),
+    ],
+)
+def test_an_outage_is_a_redis_error_and_a_cluster_exception(
+    error: RedisClusterException,
+):
+    outage = as_outage(error)
+    assert isinstance(outage, ConnectionError)
+    assert isinstance(outage, RedisClusterException)
+    assert outage.__cause__ is error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(RedisClusterException("same key slot"), id="command"),
+        pytest.param(ClusterUnavailableError("no topology"), id="already-an-outage"),
+    ],
+)
+def test_other_cluster_exceptions_are_left_alone(error: RedisClusterException):
+    assert as_outage(error) is error
