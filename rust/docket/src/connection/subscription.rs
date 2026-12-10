@@ -22,17 +22,19 @@
 
 use std::future::ready;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use futures::{Stream, StreamExt, stream};
 use redis::aio::{MultiplexedConnection, PubSub};
 use redis::{
     AsyncConnectionConfig, Client, Msg, PushInfo, PushKind, RedisResult,
-    StreamingCredentialsProvider,
+    StreamingCredentialsProvider, Value,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::topology::Topology;
 use super::{Checked, Settings, credentials};
 
 mod open;
@@ -79,6 +81,18 @@ pub(crate) struct Subscription {
     /// `None` without a credentials provider.  The subscription holds it so
     /// that dropping the subscription closes the connection.
     renewal: Option<Renewal>,
+    /// `None` on anything but a cluster, and when docket doesn't know which
+    /// node owns the slot.
+    owner: Option<Owner>,
+}
+
+/// The node that owned the topics' hash slot when a subscription opened.
+struct Owner {
+    topology: Arc<Topology>,
+    /// The node's ID.
+    id: String,
+    /// What picks the slot.
+    key: String,
 }
 
 /// The connection of a subscription that follows a credentials provider,
@@ -154,6 +168,7 @@ impl Subscription {
         Self {
             messages: Box::pin(pubsub.into_on_message()),
             renewal: None,
+            owner: None,
         }
     }
 
@@ -175,6 +190,7 @@ impl Subscription {
         Ok(Self {
             messages: Box::pin(messages),
             renewal: Some(Renewal { connection, task }),
+            owner: None,
         })
     }
 
@@ -185,7 +201,23 @@ impl Subscription {
         Self {
             messages: Box::pin(self.messages.chain(ending)),
             renewal: self.renewal,
+            owner: self.owner,
         }
+    }
+
+    /// Whether [`Subscription::moved`] has an owner to compare with.
+    pub fn knows_owner(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    /// Whether the slot has another owner than when the subscription opened,
+    /// by the `CLUSTER SLOTS` reply of the node that serves the docket's keys.
+    /// The old owner can have left the cluster and still run, and then this
+    /// subscription gets no messages.  The next one opens on the new owner.
+    pub fn moved(&self, reply: Value) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.topology.moved(&owner.key, &owner.id, reply))
     }
 
     /// The subscribed connection, when the subscription follows a provider.

@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use resp::{parse_command, reply_end};
+use resp::{has_message, parse_command, reply_end};
 use rules::{Injection, Rule, Sends};
 
 mod resp;
@@ -29,6 +29,8 @@ struct State {
     silent: bool,
     /// Passes nothing either way, and holds connections open, old and new.
     frozen: Arc<AtomicBool>,
+    /// Passes no published messages to RESP2 subscribers.
+    isolated: Arc<AtomicBool>,
     /// Goes silent at the command with this upper-case name once this many
     /// of them have passed.
     silence_after: Option<(Vec<u8>, usize)>,
@@ -254,6 +256,8 @@ struct Connection {
     subscribed: AtomicBool,
     /// The proxy's `frozen`: while set, Redis's bytes go nowhere.
     frozen: Arc<AtomicBool>,
+    /// The proxy's `isolated`.
+    isolated: Arc<AtomicBool>,
     to_client: UnboundedSender<Vec<u8>>,
 }
 
@@ -275,11 +279,16 @@ async fn relay(client: TcpStream, server: TcpStream, state: Arc<Mutex<State>>) {
     let (client_read, mut client_write) = client.into_split();
     let (server_read, server_write) = server.into_split();
     let (to_client, mut outgoing) = unbounded_channel::<Vec<u8>>();
+    let (frozen, isolated) = {
+        let state = state.lock().unwrap();
+        (Arc::clone(&state.frozen), Arc::clone(&state.isolated))
+    };
     let connection = Arc::new(Connection {
         pending: Mutex::new(VecDeque::new()),
         resp3: AtomicBool::new(false),
         subscribed: AtomicBool::new(false),
-        frozen: Arc::clone(&state.lock().unwrap().frozen),
+        frozen,
+        isolated,
         to_client,
     });
 
@@ -320,7 +329,10 @@ async fn replies(mut server: OwnedReadHalf, connection: Arc<Connection>) {
         }
         buffer.extend_from_slice(&chunk[..read]);
         if connection.transparent() {
-            let _ = connection.to_client.send(std::mem::take(&mut buffer));
+            let bytes = std::mem::take(&mut buffer);
+            if !(connection.isolated.load(Ordering::SeqCst) && has_message(&bytes)) {
+                let _ = connection.to_client.send(bytes);
+            }
             continue;
         }
         while let Some(length) = reply_end(&buffer, 0) {

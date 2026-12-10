@@ -7,14 +7,28 @@ use redis::{Client, ConnectionAddr, ErrorKind, RedisError, RedisResult, Value, f
 pub(super) struct Range {
     first: u16,
     last: u16,
-    /// The primary, then its replicas.  A node is `None` when the reply
-    /// gives it no address.
-    pub nodes: Vec<Option<Client>>,
+    /// The primary, then its replicas.
+    pub nodes: Vec<Node>,
+}
+
+pub(super) struct Node {
+    host: Option<String>,
+    port: u16,
+    /// The node's ID, which it keeps when its address or its role changes.
+    pub id: Option<String>,
+}
+
+/// How many slots the ranges hold.
+pub(super) fn covered(ranges: &[Range]) -> usize {
+    ranges
+        .iter()
+        .map(|range| (range.first..=range.last).len())
+        .sum()
 }
 
 /// The primary of the range that holds `slot`, or `None` when no range
 /// does.
-pub(super) fn primary_of(ranges: &[Range], slot: Slot) -> Option<&Option<Client>> {
+pub(super) fn primary_of(ranges: &[Range], slot: Slot) -> Option<&Node> {
     ranges
         .iter()
         // redis-rs compares slots, and doesn't give their numbers.
@@ -22,16 +36,14 @@ pub(super) fn primary_of(ranges: &[Range], slot: Slot) -> Option<&Option<Client>
         .and_then(|range| range.nodes.first())
 }
 
-/// The ranges in a reply that `answered` sent.  The nodes keep its
-/// credentials, TLS, and TCP settings.
-pub(super) fn ranges(reply: Value, answered: &Client) -> RedisResult<Vec<Range>> {
+pub(super) fn ranges(reply: Value) -> RedisResult<Vec<Range>> {
     from_redis_value::<Vec<Vec<Value>>>(reply)?
         .into_iter()
-        .map(|fields| range(fields, answered))
+        .map(range)
         .collect()
 }
 
-fn range(fields: Vec<Value>, answered: &Client) -> RedisResult<Range> {
+fn range(fields: Vec<Value>) -> RedisResult<Range> {
     let mut fields = fields.into_iter();
     let (Some(first), Some(last)) = (fields.next(), fields.next()) else {
         return Err(malformed("a range with no slots"));
@@ -39,31 +51,40 @@ fn range(fields: Vec<Value>, answered: &Client) -> RedisResult<Range> {
     Ok(Range {
         first: from_redis_value(first)?,
         last: from_redis_value(last)?,
-        nodes: fields
-            .map(|fields| node(fields, answered))
-            .collect::<RedisResult<_>>()?,
+        nodes: fields.map(node).collect::<RedisResult<_>>()?,
     })
 }
 
-/// One node of a range, read as redis-rs reads it for its command
-/// connections: no host, or a wildcard address, means the host that
-/// answered, and `?` means that the answering node doesn't know the
-/// address.
-fn node(fields: Value, answered: &Client) -> RedisResult<Option<Client>> {
+fn node(fields: Value) -> RedisResult<Node> {
     let mut fields = from_redis_value::<Vec<Value>>(fields)?.into_iter();
     let (Some(host), Some(port)) = (fields.next(), fields.next()) else {
         return Err(malformed("a node with no host and port"));
     };
-    let host: Option<String> = from_redis_value(host)?;
-    let port: u16 = from_redis_value(port)?;
-    match host.as_deref() {
-        Some("?") => Ok(None),
-        None | Some("" | "0.0.0.0" | "::") => {
-            let address = answered.get_connection_info().addr().to_string();
-            let host = address.rsplit_once(':').map_or("", |(host, _)| host);
-            at(answered, host, port).map(Some)
+    Ok(Node {
+        host: from_redis_value(host)?,
+        port: from_redis_value(port)?,
+        id: fields.next().and_then(|id| from_redis_value(id).ok()),
+    })
+}
+
+impl Node {
+    /// A client for the node, from a reply that `answered` sent, with the
+    /// credentials, TLS, and TCP settings of `answered`.  `None` when the
+    /// reply gives the node no address.
+    ///
+    /// This reads the host as redis-rs does for its command connections: no
+    /// host, or a wildcard address, means the host that answered, and `?`
+    /// means that the answering node doesn't know the address.
+    pub fn client(&self, answered: &Client) -> Option<Client> {
+        match self.host.as_deref() {
+            Some("?") => None,
+            None | Some("" | "0.0.0.0" | "::") => {
+                let address = answered.get_connection_info().addr().to_string();
+                let host = address.rsplit_once(':').map_or("", |(host, _)| host);
+                at(answered, host, self.port).ok()
+            }
+            Some(host) => at(answered, host, self.port).ok(),
         }
-        Some(host) => at(answered, host, port).map(Some),
     }
 }
 

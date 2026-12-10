@@ -1,6 +1,8 @@
 //! The proxy's rules: which commands it answers itself, and with what.
 
 use std::fmt::Write;
+use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use sha1::{Digest, Sha1};
@@ -223,6 +225,36 @@ impl Proxy {
         });
         let rule = Rule { delay, ..rule };
         self.state.lock().unwrap().rules.insert(0, rule);
+    }
+
+    /// Fails the next `times` commands named `command` with `error`.
+    pub fn fail_with(&self, command: &'static str, times: usize, error: &str) {
+        let reply = format!("-{error}\r\n").into_bytes();
+        self.add(Rule::new(times, Some(reply), move |args| {
+            args[0].eq_ignore_ascii_case(command.as_bytes())
+        }));
+    }
+
+    /// Goes on as a primary that lost `slot` to the node at `owner` and left
+    /// the cluster, but still runs: it redirects commands to `owner`, and no
+    /// published message reaches its subscribers.
+    pub fn leave_cluster(&self, slot: u16, owner: SocketAddr) {
+        const UNKEYED: [&[u8]; 8] = [
+            b"AUTH",
+            b"CLIENT",
+            b"CLUSTER",
+            b"HELLO",
+            b"PING",
+            b"PSUBSCRIBE",
+            b"READONLY",
+            b"SUBSCRIBE",
+        ];
+        let reply = format!("-MOVED {slot} {owner}\r\n").into_bytes();
+        self.add(Rule::new(usize::MAX, Some(reply), |args| {
+            !UNKEYED.contains(&args[0].to_ascii_uppercase().as_slice())
+        }));
+        let state = self.state.lock().unwrap();
+        state.isolated.store(true, Ordering::SeqCst);
     }
 
     fn add(&self, rule: Rule) {

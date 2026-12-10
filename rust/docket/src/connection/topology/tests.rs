@@ -8,6 +8,8 @@ use crate::connection::credentials::tests::nodes;
 use crate::connection::slots::cluster_url;
 use crate::connection::{Backend, Settings, Topics};
 
+mod replies;
+
 fn text(value: &str) -> Value {
     Value::BulkString(value.as_bytes().to_vec())
 }
@@ -260,4 +262,39 @@ async fn a_read_that_runs_out_of_time_finds_no_owner() {
     let route = topology.route("channel", None).await;
     assert!(route.owner.is_none());
     assert_eq!(route.reads, 1);
+}
+
+/// A `CLUSTER SLOTS` reply in which the node at this port has the ID `id`
+/// and the slots up to `last`.
+fn owned_by(id: &str, port: i64, last: i64) -> Value {
+    let owner = Value::Array(vec![text("10.0.0.1"), Value::Int(port), text(id)]);
+    Value::Array(vec![Value::Array(vec![
+        Value::Int(0),
+        Value::Int(last),
+        owner,
+    ])])
+}
+
+/// "06S" is in slot 0.  The URL's address answers no read, so only a reply
+/// that came back with a command can name an owner.
+#[rstest]
+#[case::another_owner(owned_by("new", 7001, 16383), true, Some("10.0.0.1:7001"))]
+#[case::another_owner_in_a_partial_reply(owned_by("new", 7001, 99), true, None)]
+#[case::the_same_owner(owned_by("old", 7001, 16383), false, None)]
+#[case::no_owner(Value::Array(vec![]), false, None)]
+#[case::an_error(Value::Nil, false, None)]
+#[tokio::test]
+async fn the_next_subscription_opens_on_the_owner_that_a_complete_reply_names(
+    #[case] reply: Value,
+    #[case] moved: bool,
+    #[case] expected: Option<&str>,
+) {
+    let silent = crate::connection::tests::silent().await;
+    let client = Client::open(format!("redis://{silent}")).unwrap();
+    let topology = super::Topology::new(client, Duration::from_millis(300));
+
+    assert_eq!(topology.moved("06S", "old", reply), moved);
+
+    let owner = topology.route("06S", None).await.owner;
+    assert_eq!(owner.as_ref().map(address).as_deref(), expected);
 }

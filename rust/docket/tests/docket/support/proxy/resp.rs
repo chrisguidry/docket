@@ -65,3 +65,8 @@ pub(super) fn reply_end(buffer: &[u8], at: usize) -> Option<usize> {
         _ => None,
     }
 }
+
+/// Whether these bytes to a subscriber carry a published message.
+pub(super) fn has_message(bytes: &[u8]) -> bool {
+    bytes.windows(9).any(|window| window == b"message\r\n")
+}

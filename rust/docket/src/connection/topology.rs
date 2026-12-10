@@ -7,23 +7,32 @@
 //!
 //! Docket remembers the last `CLUSTER SLOTS` reply, and reads it again only
 //! after a subscription fails to open or loses its connection.  A read asks
-//! every remembered node and the URL's address at once and takes the first
-//! usable reply, so a node that is gone or never answers holds nothing up.
-//! Either the URL's address or all of the remembered nodes can be gone.
+//! every remembered node and the URL's address at once, because either the
+//! URL's address or all of the remembered nodes can be gone.  It takes the
+//! first reply that covers every slot, so a node that is gone or never answers
+//! doesn't hold up a complete reply.
+//!
+//! A node that was cut off from the cluster can know only its own slots, and
+//! still names itself their primary after another node takes them over.  So a
+//! read uses a partial reply only when no node gives a complete one in time.
+//!
+//! redis-rs follows the redirects that commands get, and doesn't report them.
+//! So [`Topology::moved`] takes a reply that came back with a command on the
+//! docket's keys, from the node that serves them now.
+//!
 //! Each read opens connections of its own and closes them, because one kept
 //! from an earlier read can lead to a node that vanished without closing it.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use futures::future::{FutureExt, select_ok};
+use futures::stream::{FuturesUnordered, StreamExt};
 use redis::cluster_routing::Slot;
 use redis::{Client, ErrorKind, RedisError, RedisResult, Value, cmd};
 use tokio::time::timeout_at;
 
 use super::credentials::{self, Checked};
-use super::within;
-use reply::{Range, primary_of, ranges};
+use reply::{Node, Range, covered, primary_of, ranges};
 
 mod reply;
 #[cfg(test)]
@@ -33,6 +42,9 @@ mod tests;
 /// read the topology, one to open on the slot's owner, and one to open on
 /// the URL's address when the first two run out.
 const SHARES: u32 = 3;
+
+/// How many hash slots a cluster has.
+const SLOTS: usize = 16384;
 
 /// How long a finished read counts for other subscriptions that the same
 /// event broke.
@@ -52,14 +64,18 @@ pub(crate) struct Topology {
 
 #[derive(Default)]
 struct State {
-    /// What the last successful read found.  A failed read leaves it, so
+    /// What the last usable reply said.  A failed read leaves it, so
     /// the next read asks the same nodes again.
     known: Option<Known>,
+    /// The nodes in the last complete reply.  When `known` is partial, they
+    /// are the way back to the rest of the cluster.
+    complete: Vec<Client>,
     /// Whether subscriptions can use `known` without another read.
     current: bool,
-    /// How many reads have finished, whether they succeeded or failed.
+    /// How many reads have finished, whether they succeeded or failed, and
+    /// how many replies [`Topology::moved`] took.
     reads: u64,
-    /// When the last read finished.
+    /// When the last of those was.
     read_at: Option<Instant>,
 }
 
@@ -70,14 +86,39 @@ struct Known {
     /// The primary that owns `slot`, or `None` when the reply gives it no
     /// address.
     owner: Option<Client>,
+    owner_id: Option<String>,
     /// Every node in the reply.
     nodes: Vec<Client>,
+    /// How many slots the reply covers.
+    covered: usize,
+}
+
+impl Known {
+    /// What the reply with these `ranges`, from `answered`, says.  It builds a
+    /// client for every node.
+    fn new(answered: &Client, slot: Slot, owner: &Node, ranges: &[Range]) -> Self {
+        let named = ranges.iter().flat_map(|range| &range.nodes);
+        Self {
+            slot,
+            owner: owner.client(answered),
+            owner_id: owner.id.clone(),
+            nodes: distinct(named.filter_map(|node| node.client(answered))),
+            covered: covered(ranges),
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.covered == SLOTS
+    }
 }
 
 /// Where a subscription opens.
+#[derive(Default)]
 pub(super) struct Route {
     /// The slot's owner, or `None` when no read found its address.
     pub owner: Option<Client>,
+    /// The owner's node ID, or `None` when no read found it.
+    pub owner_id: Option<String>,
     /// The number of reads that had finished, for [`Topology::expire`].
     pub reads: u64,
 }
@@ -108,10 +149,37 @@ impl Topology {
         if self.current(slot).is_none() {
             self.read(slot, reads, credentials).await;
         }
+        let known = self.current(slot);
         Route {
-            owner: self.current(slot).and_then(|known| known.owner),
+            owner_id: known.as_ref().and_then(|known| known.owner_id.clone()),
+            owner: known.and_then(|known| known.owner),
             reads: self.state().reads,
         }
+    }
+
+    /// Whether `key`'s slot belongs to another node than `owner_id`, by
+    /// `reply`, the `CLUSTER SLOTS` reply of the node that serves `key`.
+    ///
+    /// If so, the next subscription uses `reply`.  A read could end with the
+    /// old owner's reply again, so it only happens when `reply` is partial.
+    pub fn moved(&self, key: &str, owner_id: &str, reply: Value) -> bool {
+        let slot = Slot::for_key(key);
+        let ranges = ranges(reply).unwrap_or_default();
+        let Some(owner) = primary_of(&ranges, slot)
+            .filter(|owner| owner.id.as_deref().is_some_and(|id| id != owner_id))
+        else {
+            return false;
+        };
+        // redis-rs doesn't say which node answered.  A reply that leaves out
+        // the hosts comes from nodes that share one, which is the URL's.
+        let known = Known::new(&self.url, slot, owner, &ranges);
+        let mut state = self.state();
+        if known.is_complete() {
+            state.finish(Some(known));
+        } else {
+            state.current = false;
+        }
+        true
     }
 
     /// Makes the next subscription read the topology, after a subscription
@@ -131,10 +199,11 @@ impl Topology {
         }
     }
 
-    /// The nodes that the last successful read found.
+    /// The nodes in the last complete reply, and in a partial one since.
     pub fn remembered(&self) -> Vec<Client> {
         let state = self.state();
-        state.known.iter().flat_map(|k| k.nodes.clone()).collect()
+        let known = state.known.iter().flat_map(|known| &known.nodes);
+        distinct(state.complete.iter().chain(known).cloned())
     }
 
     /// The servers to check new credentials against, in order: the URL's
@@ -161,19 +230,9 @@ impl Topology {
         let asking = [self.url.clone()]
             .into_iter()
             .chain(self.remembered())
-            .map(|node| ask(node, slot, credentials).boxed());
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let answer = within(Some(left), select_ok(asking)).await;
-        let mut state = self.state();
-        state.reads += 1;
-        state.read_at = Some(Instant::now());
-        match answer {
-            Ok((known, _)) => {
-                state.known = Some(known);
-                state.current = true;
-            }
-            Err(error) => tracing::debug!(%error, "no cluster node gave its topology"),
-        }
+            .map(|node| ask(node, slot, credentials));
+        let known = most_complete(asking.collect(), deadline).await;
+        self.state().finish(known);
     }
 
     fn current(&self, slot: Slot) -> Option<Known> {
@@ -185,6 +244,43 @@ impl Topology {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+impl State {
+    /// Counts a read, and has subscriptions use what it found.
+    fn finish(&mut self, found: Option<Known>) {
+        self.reads += 1;
+        self.read_at = Some(Instant::now());
+        if let Some(found) = found {
+            if found.is_complete() {
+                self.complete.clone_from(&found.nodes);
+            }
+            self.known = Some(found);
+            self.current = true;
+        }
+    }
+}
+
+/// The first answer that covers every slot.  If none has come by `deadline`,
+/// or every node has answered or failed, the one that covers the most, and the
+/// earliest of equals.  Returning drops the other requests, which closes their
+/// connections.
+async fn most_complete(
+    mut asking: FuturesUnordered<impl Future<Output = RedisResult<Known>>>,
+    deadline: tokio::time::Instant,
+) -> Option<Known> {
+    let mut best: Option<Known> = None;
+    while let Ok(Some(answer)) = timeout_at(deadline, asking.next()).await {
+        match answer {
+            Ok(known) if known.is_complete() => return Some(known),
+            Ok(known) => {
+                let most = best.as_ref().map_or(0, |best| best.covered);
+                best = Some(known).filter(|known| known.covered > most).or(best);
+            }
+            Err(error) => tracing::debug!(%error, "a cluster node gave no topology"),
+        }
+    }
+    best
 }
 
 /// Asks `node` for the topology, over a connection that closes afterwards.
@@ -203,26 +299,27 @@ async fn ask(node: Client, slot: Slot, credentials: Option<&Checked>) -> RedisRe
 }
 
 fn learn(answered: &Client, slot: Slot, reply: Value) -> RedisResult<Known> {
-    let ranges: Vec<Range> = ranges(reply, answered)?;
+    let ranges = ranges(reply)?;
     let owner = primary_of(&ranges, slot).ok_or_else(|| {
         RedisError::from((
             ErrorKind::ClusterConnectionNotFound,
             "the node names no primary for the docket's slot",
         ))
     })?;
-    let mut nodes: Vec<Client> = Vec::new();
-    for node in ranges.iter().flat_map(|range| range.nodes.iter().flatten()) {
-        let address = node.get_connection_info().addr();
-        if !nodes
+    Ok(Known::new(answered, slot, owner, &ranges))
+}
+
+/// One client for each address.
+fn distinct(clients: impl Iterator<Item = Client>) -> Vec<Client> {
+    let mut distinct: Vec<Client> = Vec::new();
+    for client in clients {
+        let address = client.get_connection_info().addr();
+        if !distinct
             .iter()
             .any(|known| known.get_connection_info().addr() == address)
         {
-            nodes.push(node.clone());
+            distinct.push(client);
         }
     }
-    Ok(Known {
-        slot,
-        owner: owner.clone(),
-        nodes,
-    })
+    distinct
 }

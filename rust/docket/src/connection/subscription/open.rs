@@ -5,7 +5,7 @@ use std::sync::Arc;
 use redis::aio::PubSub;
 use redis::{Client, RedisResult};
 
-use super::{Resp3, Subscription, Topics};
+use super::{Owner, Resp3, Subscription, Topics};
 use crate::connection::topology::{Route, Topology};
 use crate::connection::{Backend, Kind, within};
 
@@ -21,14 +21,14 @@ enum Opened {
 struct Attempt {
     /// `None` on anything but a cluster, and once the subscription is open.
     topology: Option<Arc<Topology>>,
-    /// The count of topology reads that the choice of node rests on.
-    reads: u64,
+    /// What the choice of node rests on.
+    route: Route,
 }
 
 impl Drop for Attempt {
     fn drop(&mut self) {
         if let Some(topology) = &self.topology {
-            topology.expire(self.reads);
+            topology.expire(self.route.reads);
         }
     }
 }
@@ -54,26 +54,32 @@ impl Backend {
                 Kind::Cluster { topology, .. } => Some(Arc::clone(topology)),
                 _ => None,
             },
-            reads: 0,
+            route: Route::default(),
         };
         // Boxed because it is large, and an application's future that waits
         // for a result holds it.
-        let subscription = Box::pin(self.open_subscription(&topics, &mut attempt.reads)).await?;
-        let reads = attempt.reads;
-        Ok(match attempt.topology.take() {
-            Some(topology) => subscription.on_end(move || topology.expire(reads)),
-            None => subscription,
-        })
+        let opening = Box::pin(self.open_subscription(&topics, &mut attempt.route));
+        let mut subscription = opening.await?;
+        let Some(topology) = attempt.topology.take() else {
+            return Ok(subscription);
+        };
+        subscription.owner = attempt.route.owner_id.take().map(|id| Owner {
+            topology: Arc::clone(&topology),
+            id,
+            key: topics.key().to_owned(),
+        });
+        let reads = attempt.route.reads;
+        Ok(subscription.on_end(move || topology.expire(reads)))
     }
 
     async fn open_subscription(
         &self,
         topics: &Topics,
-        reads: &mut u64,
+        route: &mut Route,
     ) -> RedisResult<Subscription> {
         let opened = within(
             Some(self.settings.connection_timeout),
-            self.connect_for_subscription(topics, reads),
+            self.connect_for_subscription(topics, route),
         )
         .await?;
         match opened {
@@ -87,20 +93,19 @@ impl Backend {
         }
     }
 
-    /// Opens a connection for a subscription.  On a cluster, `reads` becomes
-    /// the count of topology reads that the choice of node rests on.
+    /// Opens a connection for a subscription.  On a cluster, `route` becomes
+    /// what the choice of node rests on.
     async fn connect_for_subscription(
         &self,
         topics: &Topics,
-        reads: &mut u64,
+        route: &mut Route,
     ) -> RedisResult<Opened> {
         match &self.kind {
             Kind::Standalone(client) => self.open_at(client).await,
             Kind::Cluster { topology, .. } => {
-                let route = topology
+                *route = topology
                     .route(topics.key(), self.credentials.as_ref())
                     .await;
-                *reads = route.reads;
                 self.open_on_route(topology, route).await
             }
             Kind::Sentinel(client) => {
@@ -117,7 +122,7 @@ impl Backend {
     /// Opens a connection for a subscription to the slot's owner, or to the
     /// URL's address when the owner is unknown or doesn't open within its
     /// share of the connection timeout.
-    async fn open_on_route(&self, topology: &Topology, route: Route) -> RedisResult<Opened> {
+    async fn open_on_route(&self, topology: &Topology, route: &Route) -> RedisResult<Opened> {
         if let Some(owner) = &route.owner {
             let opened = within(Some(topology.share()), self.open_at(owner)).await;
             if opened.is_ok() {

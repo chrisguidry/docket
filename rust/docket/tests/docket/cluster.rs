@@ -315,6 +315,8 @@ async fn subscriptions_that_fail_together_share_one_read(#[case] prepare: fn(&Cl
     assert_eq!(cluster.url.count("CLUSTER") - before, 1);
 }
 
+/// A read asks every node.  A subscription asks only the slot's owner, along
+/// with its commands.
 #[tokio::test]
 async fn a_healthy_subscription_causes_no_read() {
     let Some(cluster) = Cluster::start().await else {
@@ -323,7 +325,8 @@ async fn a_healthy_subscription_causes_no_read() {
     let docket = cluster.docket().await;
     let execution = docket.add(Noop).await.unwrap();
     let reads = || {
-        cluster.url.count("CLUSTER") + cluster.nodes().map(|n| n.count("CLUSTER")).sum::<usize>()
+        let others = cluster.bystanders(&docket).chain([&cluster.url]);
+        others.map(|node| node.count("CLUSTER")).sum::<usize>()
     };
     drop(execution.subscribe().await.unwrap());
     let before = reads();
