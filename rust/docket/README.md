@@ -141,28 +141,52 @@ database (see Times):
 docket-rs = { version = "0.7", default-features = false, features = ["tzdb-bundle"] }
 ```
 
-On a cluster, a subscription, such as a worker's cancellation listener,
-opens on the primary that owns the docket's hash slot.  docket-rs remembers
-the cluster's nodes, and reads them again after a subscription fails to open
-or loses its connection.  Each read asks the remembered nodes and the URL's
-address together.  When no read succeeds, or the primary does not answer, the
-subscription opens on the URL's address.  Connections for commands open from
-the URL's address, or from the remembered nodes when the URL's address does
-not lead to the cluster.  So a running worker recovers when the URL's node
-leaves the cluster, whether that node stops or runs on without any slots, and
-when every node behind a managed service's discovery endpoint is replaced.  It
-does not recover when the URL's node and every remembered node are gone.  A
-process that has never opened a subscription has no remembered nodes, so it
-opens every new connection from the URL's address.
+On a cluster, a subscription, such as a worker's cancellation listener, opens
+on the primary that owns the docket's hash slot.  docket-rs remembers the
+cluster's nodes, and reads them again after a subscription fails to open or
+loses its connection.  Each read asks the remembered nodes and the URL's
+address together, and uses the first reply that covers every hash slot and
+comes from a node that the last complete reply listed.  Once any other reply
+names the slot's primary, the read waits at most one more second for a better
+one, and then uses the reply that covers the most slots.  The first read asks
+only the URL's address, and does not wait.  When no read succeeds, or the
+primary does not answer, the subscription opens on the URL's address.  Each new
+`result()` and `subscribe()` also checks that the slot still has the same
+primary, unless another one confirmed that within the last second, and opens
+again on the new primary if it does not.  Connections for commands open from
+the URL's address, or from the remembered nodes when the URL's address does not
+lead to the cluster.  So a running worker recovers when the URL's node leaves
+the cluster, whether that node stops or runs on without any slots, and when
+every node behind a managed service's discovery endpoint is replaced.  It does
+not recover when the URL's node and every remembered node are gone.  A process
+that has never opened a subscription has no remembered nodes, so it opens every
+new connection from the URL's address.
 
-Every connection docket-rs opens to Redis gives up on a connect after 10
-seconds, and uses TCP keepalive to find a Redis that vanished without closing
-the connection.  As in pydocket, a command waits for Redis as long as it takes,
-because some of docket's Lua scripts, such as clearing a large docket, run for
-a long time.  Commands to a cluster retry up to 10 times, waiting from 10
-milliseconds to 1 second, so they survive the redirects of a slot migration.
-They wait about 5 seconds at most in all, less than a cluster failover takes,
-so a command sent during a failover fails, and a worker reconnects.
+A subscription that is already open does not move when another node takes over
+the slot.  If the old primary is then removed from the cluster but keeps
+running, a `result()` that is already waiting and a worker's cancellation
+listener hear nothing more until that node stops or closes their connections.
+The same is true of a `result()` or `subscribe()` that opens on the old primary
+within a second of the last check that confirmed it.
+
+Every connection docket-rs opens to a Redis server gives up on a connect after
+10 seconds, and uses TCP keepalive to find a Redis that vanished without
+closing the connection.  As in pydocket, a command waits for Redis as long as
+it takes, because some of docket's Lua scripts, such as clearing a large
+docket, run for a long time.  Commands to a cluster retry up to 10 times,
+waiting from 10 milliseconds to 1 second, so they survive the redirects of a
+slot migration.  They wait about 5 seconds at most in all, less than a cluster
+failover takes, so a command sent during a failover fails, and a worker
+reconnects.
+
+Opening a connection for commands to a cluster can take longer than 10 seconds
+while a node does not answer, because it connects to every node and asks one of
+them for the cluster's slots.  It gives up after 5 times the connection
+timeout, 50 seconds by default.  If it then tries the remembered nodes, that
+attempt can take as long again.  With a response timeout, that timeout limits
+each of these commands instead, except for `docket.redis()`, which never has
+one.
+
 `Docket::builder` changes each of these, and sets a response timeout:
 
 ```rust,no_run

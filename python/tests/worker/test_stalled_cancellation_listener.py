@@ -13,7 +13,7 @@ from typing import Any, AsyncGenerator, Iterator
 from unittest.mock import patch
 
 import pytest
-from redis.exceptions import ConnectionError
+from redis.exceptions import ConnectionError, NoPermissionError, ResponseError
 
 import docket._subscription
 from docket import Docket, Worker
@@ -161,9 +161,62 @@ async def test_cancellation_listener_reconnects_from_a_stalled_connection(
                 description="the cancellation listener to subscribe again",
             )
 
-        assert "Redis error in cancellation listener, reconnecting..." in caplog.text
+        [warning] = [r.message for r in caplog.records if "listener" in r.message]
+        assert warning.startswith(
+            "Redis error in cancellation listener, reconnecting... (ConnectionError: "
+        )
         assert pubsubs[0].stalled_reads < 10
         await cancel_a_running_task(docket, slow_task)
+
+
+async def warning_after(
+    error: Exception, worker: Worker, caplog: pytest.LogCaptureFixture
+) -> str:
+    """What the cancellation listener logs when its subscription fails."""
+
+    def warnings() -> list[str]:
+        return [r.message for r in caplog.records if "listener" in r.message]
+
+    with patch.object(RedisConnection, "pubsub", side_effect=error):
+        async with running(worker):
+            await wait_until(
+                lambda: bool(warnings()),
+                timeout=10.0,
+                description="the cancellation listener to fail",
+            )
+            return warnings()[0]
+
+
+async def test_the_cancel_listener_logs_why_redis_refused_it(
+    docket: Docket, worker: Worker, caplog: pytest.LogCaptureFixture
+):
+    error = NoPermissionError("no access to the channel")
+
+    assert await warning_after(error, worker, caplog) == (
+        "Redis error in cancellation listener, reconnecting... "
+        "(NoPermissionError: no access to the channel)"
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ["'3' 'AUTH' 'bob' 'secret' ", "`3`, `AUTH`, `bob`, `secret`, "],
+    ids=["redis-7-and-later", "redis-6"],
+)
+async def test_the_listeners_warning_leaves_out_the_arguments_that_redis_repeats(
+    docket: Docket,
+    worker: Worker,
+    caplog: pytest.LogCaptureFixture,
+    arguments: str,
+):
+    """A server without HELLO repeats its arguments in the error, and with a
+    credential provider those are the username and password."""
+    error = f"unknown command 'HELLO', with args beginning with: {arguments}"
+
+    assert await warning_after(ResponseError(error), worker, caplog) == (
+        "Redis error in cancellation listener, reconnecting... "
+        "(ResponseError: unknown command 'HELLO')"
+    )
 
 
 @skip_memory

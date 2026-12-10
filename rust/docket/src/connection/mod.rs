@@ -33,6 +33,13 @@ use topology::Topology;
 use url::Target;
 pub(crate) use url::redact;
 
+/// The steps that redis-rs takes one after another to open a cluster
+/// connection: the handshakes with the nodes it starts from, a PING to each,
+/// `CLUSTER SLOTS` to one of them, the handshakes with the nodes that the
+/// reply names, and a PING to each.  Within a step it waits for the nodes
+/// together.
+const CLUSTER_CONNECT_STEPS: u32 = 5;
+
 /// How to reach the Redis behind a docket.
 pub(crate) struct Backend {
     kind: Kind,
@@ -225,7 +232,7 @@ impl Backend {
         topology: &Topology,
         response_timeout: Option<Duration>,
     ) -> RedisResult<ClusterConnection> {
-        let error = match self.connect_to_nodes(client).await {
+        let error = match self.connect_to_nodes(client, response_timeout).await {
             Ok(connection) => return Ok(connection),
             Err(error) => error,
         };
@@ -235,7 +242,7 @@ impl Backend {
         // redis-rs builds no client from an empty list, which is what the
         // topology remembers before its first read.
         match cluster_client(nodes, &self.settings, response_timeout, credentials) {
-            Ok(client) => self.connect_to_nodes(&client).await,
+            Ok(client) => self.connect_to_nodes(&client, response_timeout).await,
             Err(_) => Err(error),
         }
     }
@@ -243,14 +250,29 @@ impl Backend {
     /// Opens a cluster connection that has a node to send commands to.  A
     /// node that was removed from its cluster and still runs names no nodes,
     /// and redis-rs opens a connection to none of them without an error.
-    async fn connect_to_nodes(&self, client: &ClusterClient) -> RedisResult<ClusterConnection> {
-        let mut connection = client.get_async_connection().await?;
+    ///
+    /// redis-rs applies the connection timeout to each handshake, and only
+    /// the response timeout to its PINGs and `CLUSTER SLOTS`.  Without a
+    /// response timeout, a node that goes silent after its handshake would
+    /// hold up the connect forever, so a limit ends it.  The limit allows
+    /// every step its own connection timeout, because a connect can wait out
+    /// several and still succeed: a frozen node that is both a remembered
+    /// node and in the `CLUSTER SLOTS` reply takes two.
+    async fn connect_to_nodes(
+        &self,
+        client: &ClusterClient,
+        response_timeout: Option<Duration>,
+    ) -> RedisResult<ClusterConnection> {
+        let timeout = self.settings.connection_timeout;
+        let limit = timeout.saturating_mul(CLUSTER_CONNECT_STEPS);
+        let limit = response_timeout.is_none().then_some(limit);
+        let mut connection = within(limit, client.get_async_connection()).await?;
         let any = RoutingInfo::SingleNode(SingleNodeRoutingInfo::Random);
         let ping = connection.route_command(redis::cmd("PING"), any);
         // Any other error means that redis-rs picked a node.  One that is
         // loading its data, or whose ACL refuses PING, says nothing about the
         // rest of them.
-        match within(Some(self.settings.connection_timeout), ping).await {
+        match within(Some(timeout), ping).await {
             Err(error) if error.kind() == redis::ErrorKind::ClusterConnectionNotFound => Err(error),
             _ => Ok(connection),
         }

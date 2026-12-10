@@ -7,7 +7,7 @@ use std::time::Duration;
 use docket::Timestamp;
 use docket::behaviors::ForcedRetry;
 use docket::testing::{advance_time, assert_task_count, skip_idle_time};
-use docket::{Context, Cron, Docket, Perpetual, Retry};
+use docket::{Context, Cron, Docket, Perpetual, Retry, TimeZone};
 
 use crate::support::{Noop, new_year, utc, within, worker};
 
@@ -180,6 +180,48 @@ async fn an_automatic_cron_task_starts_at_its_next_match_on_the_dockets_clock() 
     let next_year = taken_year + 1;
     assert!(taken_year > utc(Timestamp::now()).year());
     assert_eq!(snapshot.future[0].when, new_year(next_year));
+}
+
+/// When New York's clocks next go back, from 02:00 to 01:00.
+fn clocks_go_back() -> Timestamp {
+    let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+    zone.following(jiff::Timestamp::now())
+        .find(|change| change.dst().is_std())
+        .unwrap()
+        .timestamp()
+        .into()
+}
+
+/// The task's time of day already passed once, so its next run is tomorrow's.
+#[rstest::rstest]
+#[case::one_time("30 1 * * *")]
+#[case::two_times("30,45 1 * * *")]
+#[tokio::test]
+async fn a_run_in_the_second_pass_of_a_repeated_hour_is_not_repeated(#[case] expression: &str) {
+    let docket = memory(&unique_url()).await;
+    let second_pass = clocks_go_back() + Duration::from_mins(10);
+    advance_time(
+        &docket,
+        second_pass.saturating_duration_since(Timestamp::now()),
+    );
+    let (due, registration) = record(&docket, false);
+    let daily = Cron::new(expression).unwrap().manual();
+    registration.with(daily.timezone(TimeZone::get("America/New_York").unwrap()));
+    docket.add(Noop).key("nightly").await.unwrap();
+
+    let rescheduled = async {
+        while due.lock().unwrap().is_empty() || docket.snapshot().await.unwrap().future.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    within(10, worker(&docket).run_until(rescheduled))
+        .await
+        .unwrap();
+
+    let tomorrow = second_pass + Duration::from_mins(24 * 60 + 20);
+    let snapshot = docket.snapshot().await.unwrap();
+    assert_eq!(snapshot.future[0].when, tomorrow);
+    assert_eq!(due.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

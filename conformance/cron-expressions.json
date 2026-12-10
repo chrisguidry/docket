@@ -38,6 +38,30 @@
       "next": "2026-10-06T00:00:00Z"
     },
     {
+      "expression": "0 0 * * SAT-SUN",
+      "next": "2026-10-10T00:00:00Z"
+    },
+    {
+      "expression": "0 0 * * MON-SUN",
+      "next": "2026-10-06T00:00:00Z"
+    },
+    {
+      "expression": "0 0 * * SUN-SUN",
+      "next": "2026-10-11T00:00:00Z"
+    },
+    {
+      "expression": "0 0 * * SUN-SAT",
+      "next": "2026-10-06T00:00:00Z"
+    },
+    {
+      "expression": "0 0 * * 6-7",
+      "next": "2026-10-10T00:00:00Z"
+    },
+    {
+      "expression": "0 0 * * 6-0",
+      "next": null
+    },
+    {
       "expression": "0 0 */2 * 1",
       "next": "2026-10-19T00:00:00Z"
     },
@@ -268,6 +292,101 @@
     {
       "expression": "every tuesday",
       "next": null
+    }
+  ],
+  "clock_changes": [
+    {
+      "expression": "0 1,13 * * *",
+      "timezone": "America/New_York",
+      "after": "2026-11-01T04:30:00Z",
+      "matches": [
+        "2026-11-01T05:00:00Z",
+        "2026-11-01T18:00:00Z"
+      ]
+    },
+    {
+      "expression": "30 1 * * *",
+      "timezone": "America/New_York",
+      "after": "2026-11-01T04:30:00Z",
+      "matches": [
+        "2026-11-01T05:30:00Z",
+        "2026-11-02T06:30:00Z"
+      ]
+    },
+    {
+      "expression": "30 * * * *",
+      "timezone": "America/New_York",
+      "after": "2026-11-01T04:30:00Z",
+      "matches": [
+        "2026-11-01T05:30:00Z",
+        "2026-11-01T06:30:00Z",
+        "2026-11-01T07:30:00Z"
+      ]
+    },
+    {
+      "expression": "0 0 1,13 * * *",
+      "timezone": "America/New_York",
+      "after": "2026-11-01T04:30:00Z",
+      "matches": [
+        "2026-11-01T05:00:00Z",
+        "2026-11-01T06:00:00Z",
+        "2026-11-01T18:00:00Z"
+      ]
+    },
+    {
+      "expression": "30 1 * * *",
+      "timezone": "America/New_York",
+      "after": "2026-11-01T06:10:00Z",
+      "matches": [
+        "2026-11-02T06:30:00Z",
+        "2026-11-03T06:30:00Z"
+      ]
+    },
+    {
+      "expression": "0,30 1 * * *",
+      "timezone": "America/New_York",
+      "after": "2026-11-01T06:10:00Z",
+      "matches": [
+        "2026-11-02T06:00:00Z",
+        "2026-11-02T06:30:00Z"
+      ]
+    },
+    {
+      "expression": "30 * * * *",
+      "timezone": "America/New_York",
+      "after": "2026-11-01T06:10:00Z",
+      "matches": [
+        "2026-11-01T06:30:00Z",
+        "2026-11-01T07:30:00Z"
+      ]
+    },
+    {
+      "expression": "30 2,14 * * *",
+      "timezone": "America/New_York",
+      "after": "2026-03-08T05:30:00Z",
+      "matches": [
+        "2026-03-08T07:00:00Z",
+        "2026-03-08T18:30:00Z"
+      ]
+    },
+    {
+      "expression": "30 2 * * *",
+      "timezone": "America/New_York",
+      "after": "2026-03-08T05:30:00Z",
+      "matches": [
+        "2026-03-08T07:00:00Z",
+        "2026-03-09T06:30:00Z"
+      ]
+    },
+    {
+      "expression": "30 * * * *",
+      "timezone": "America/New_York",
+      "after": "2026-03-08T05:30:00Z",
+      "matches": [
+        "2026-03-08T06:30:00Z",
+        "2026-03-08T07:30:00Z",
+        "2026-03-08T08:30:00Z"
+      ]
     }
   ]
 }

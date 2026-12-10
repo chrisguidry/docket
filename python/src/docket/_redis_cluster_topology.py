@@ -1,0 +1,143 @@
+"""Reading which nodes of a Redis Cluster own which hash slots.
+
+Pub/sub has its own view of this, apart from redis-py's cluster client.  When
+redis-py reads the topology again, it also replaces nodes whose connections
+have commands in flight, in a different way in each range of its versions.  A
+subscription that breaks says nothing about those commands, so what docket
+reads for pub/sub must not reach them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import builtins
+from typing import Any, Container, Iterable
+
+from redis.asyncio.cluster import ClusterNode
+from redis.cluster import REDIS_CLUSTER_HASH_SLOTS
+from redis.exceptions import ConnectionError, RedisError
+from redis.utils import str_if_bytes
+
+# The hosts in a CLUSTER SLOTS reply that mean the host that sent it
+ANSWERING_HOST = {None, "", "0.0.0.0", "::"}
+
+# How long, in seconds, a read waits for a complete reply from a listed node once
+# another reply names the slot's primary.  A cluster that leaves slots unassigned
+# has no complete reply to give, so without this limit one node that never
+# answers would make every read of that cluster last until its own time limit.
+COMPLETE_REPLY_WAIT = 1.0
+
+# The nodes that serve each hash slot, with the primary first
+Slots = dict[int, list[ClusterNode]]
+
+
+def nodes_in(slots: Slots) -> dict[str, ClusterNode]:
+    """Every node in ``slots``, by its name."""
+    return {node.name: node for nodes in slots.values() for node in nodes}
+
+
+def primaries_in(slots: Slots) -> dict[int, str]:
+    """The name of each slot's primary."""
+    return {slot: nodes[0].name for slot, nodes in slots.items()}
+
+
+class TopologyNode(ClusterNode):
+    """A node to ask for the topology.
+
+    It puts its own host in place of each host that means "the one you asked".
+    No redis-py version does that for a wildcard address, and older ones don't
+    for every null or empty host.
+
+    It closes its connection after each read.  Nothing else would: redis-py
+    can read the topology again later from the same nodes, and a credential
+    rotation doesn't reach them.
+    """
+
+    async def execute_command(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            reply = await super().execute_command(*args, **kwargs)
+        finally:
+            await self.disconnect()
+        for _first, _last, *nodes in reply:
+            for node in nodes:
+                if str_if_bytes(node[0]) in ANSWERING_HOST:
+                    node[0] = self.host
+        return reply
+
+    async def slots(self) -> Slots:
+        slots: Slots = {}
+        for first, last, *nodes in await self.execute_command("CLUSTER SLOTS"):
+            # These only name the nodes.  Nothing connects through them.
+            serving = [
+                ClusterNode(str_if_bytes(host), int(port)) for host, port, *_ in nodes
+            ]
+            slots.update(dict.fromkeys(range(int(first), int(last) + 1), serving))
+        return slots
+
+
+async def read_slots(
+    nodes: Iterable[TopologyNode], slot: int, within: float, listed: Container[str]
+) -> Slots:
+    """Ask every node at once, and return the first reply that covers all the
+    hash slots and comes from a node whose name is in ``listed``, the nodes of
+    the last complete topology.
+
+    If no node gives one, return the reply that covers the most slots, of those
+    that name a primary for ``slot``, and the earliest of equals.  A node that
+    was cut off from the cluster still names itself the primary of its slots
+    after another node takes them over.  It can know only its own slots, or
+    still cover all of them, and then the URL can be what leads to it.  A node
+    that has just joined answers before it learns who owns the slots.
+
+    A node that is gone or never answers doesn't hold up a complete reply from
+    a listed node.  Any other reply is returned once every node has answered or
+    failed, ``COMPLETE_REPLY_WAIT`` after the first one, or after ``within``
+    seconds.
+    """
+
+    async def ask(node: TopologyNode) -> tuple[Slots, bool]:
+        return await node.slots(), node.name in listed
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + within
+    nodes = list(nodes)
+    asking = [asyncio.create_task(ask(node)) for node in nodes]
+    best: Slots = {}
+    failure: Exception | None = None
+    try:
+        async with asyncio.timeout_at(deadline) as limit:
+            for answer in asyncio.as_completed(asking):
+                try:
+                    slots, is_listed = await answer
+                except (RedisError, OSError) as error:
+                    failure = error
+                    continue
+                if is_listed and len(slots) == REDIS_CLUSTER_HASH_SLOTS:
+                    return slots
+                if slot in slots and not best:
+                    limit.reschedule(min(deadline, loop.time() + COMPLETE_REPLY_WAIT))
+                if slot in slots and len(slots) > len(best):
+                    best = slots
+    except builtins.TimeoutError as error:
+        failure = error
+    finally:
+        closing = asyncio.create_task(_close(nodes, asking))
+        try:
+            await asyncio.wait([closing])
+        except asyncio.CancelledError:
+            await asyncio.wait([closing])
+            raise
+    if best:
+        return best
+    raise ConnectionError(
+        f"No node of the Redis Cluster named a primary for slot {slot}"
+    ) from failure
+
+
+async def _close(nodes: list[TopologyNode], asking: list[asyncio.Task[Any]]) -> None:
+    """End the reads, then close the nodes.  A read that is cancelled while it
+    closes its own connection can leave it open."""
+    for task in asking:
+        task.cancel()
+    await asyncio.gather(*asking, return_exceptions=True)
+    await asyncio.gather(*(node.disconnect() for node in nodes), return_exceptions=True)

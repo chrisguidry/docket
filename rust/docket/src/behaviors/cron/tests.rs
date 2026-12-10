@@ -72,3 +72,37 @@ fn reads_every_expression_the_way_pydocket_does() {
     }
     assert!(differences.is_empty(), "{differences:#?}");
 }
+
+/// pydocket's tests read the same table of matches around the hours that a
+/// clock change skips or repeats.
+#[test]
+fn follows_clock_changes_the_way_pydocket_does() {
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../conformance/cron-expressions.json"
+    ))
+    .unwrap();
+    let mut differences = Vec::new();
+    for row in table["clock_changes"].as_array().unwrap() {
+        let expression = row["expression"].as_str().unwrap();
+        let timezone = TimeZone::get(row["timezone"].as_str().unwrap()).unwrap();
+        let after: Timestamp = row["after"].as_str().unwrap().parse().unwrap();
+        let expected: Vec<&str> = row["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|time| time.as_str().unwrap())
+            .collect();
+        let cron = Cron::new(expression).unwrap().timezone(timezone);
+        let matches: Vec<String> =
+            std::iter::successors(cron.next_after(after), |time| cron.next_after(*time))
+                .take(expected.len())
+                .map(|time| time.to_string())
+                .collect();
+        if matches != expected {
+            differences.push(format!(
+                "{expression} after {after}: expected {expected:?}, got {matches:?}"
+            ));
+        }
+    }
+    assert!(differences.is_empty(), "{differences:#?}");
+}

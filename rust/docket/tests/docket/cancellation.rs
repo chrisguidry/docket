@@ -160,6 +160,7 @@ async fn a_worker_logs_a_parked_task_it_could_not_take_out_of_line(#[case] arm: 
 
 #[tokio::test]
 async fn the_cancel_listener_listens_again_after_redis_drops_it() {
+    let (logs, _guard) = Logs::capture();
     let Some(proxy) = proxy().await else { return };
     let docket = docket_through(&proxy).await;
     let started = Arc::new(Notify::new());
@@ -194,4 +195,22 @@ async fn the_cancel_listener_listens_again_after_redis_drops_it() {
         execution.status().await.unwrap().unwrap().state,
         State::Cancelled
     );
+    assert!(logs.contains("reconnecting... error=the subscription ended"));
+}
+
+/// An ACL that leaves out the cancel pattern refuses the subscription on
+/// every attempt, and only Redis's error names the missing permission.
+#[tokio::test]
+async fn the_cancel_listener_logs_why_redis_refused_it() {
+    let (logs, _guard) = Logs::capture();
+    let Some(proxy) = proxy().await else { return };
+    let docket = docket_through(&proxy).await;
+    proxy.always_fail_with("PSUBSCRIBE", "NOPERM no access to the channel");
+
+    let running = tokio::spawn(worker(&docket).run_forever());
+
+    logs.wait_for("Redis error in cancellation listener, reconnecting... error=")
+        .await;
+    assert!(logs.contains("no access to the channel"));
+    running.abort();
 }

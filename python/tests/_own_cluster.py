@@ -6,6 +6,7 @@ that the rest of the suite shares has to keep its nodes.
 
 import asyncio
 import os
+import ssl
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -192,6 +193,7 @@ async def own_cluster(nodes: int, replicas: int) -> AsyncGenerator[Cluster, None
     try:
         await asyncio.to_thread(wait_for_cluster, ports[0])
         await wait_for(replicas_in_sync, timeout=60, description="replicas to sync")
+        await all_serve(cluster_nodes)
         yield Cluster(cluster_nodes, pause, stop)
     finally:
         for node in cluster_nodes:
@@ -239,9 +241,12 @@ class Forwarder:
 
 
 @asynccontextmanager
-async def forwarder(target_port: int) -> AsyncGenerator[Forwarder, None]:
+async def forwarder(
+    target_port: int, tls: ssl.SSLContext | None = None
+) -> AsyncGenerator[Forwarder, None]:
+    """A running Forwarder.  With ``tls``, its clients connect with TLS."""
     forwarding = Forwarder(target_port)
-    server = await asyncio.start_server(forwarding.forward, "127.0.0.1", 0)
+    server = await asyncio.start_server(forwarding.forward, "127.0.0.1", 0, ssl=tls)
     forwarding.port = server.sockets[0].getsockname()[1]
     async with server:
         yield forwarding
@@ -285,8 +290,15 @@ async def replace_primary(nodes: list[Node], old: Node) -> None:
         except ResponseError:  # pragma: no cover - the node already forgot it
             pass
 
+    await all_serve(survivors)
+
+
+async def all_serve(nodes: list[Node]) -> None:
+    """Wait until every one of ``nodes`` sees a working cluster.  Until then it
+    answers commands with CLUSTERDOWN."""
+
     async def cluster_is_ok() -> bool:
-        for node in survivors:
+        for node in nodes:
             info = await node.client.execute_command("CLUSTER", "INFO")
             if b"cluster_state:ok" not in info:
                 return False

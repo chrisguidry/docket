@@ -1450,12 +1450,15 @@ class Worker:
                         if message is None:
                             continue  # pragma: no cover - CPython gh-106749
                         await self._handle_cancellation(message)  # ty: ignore[invalid-argument-type]
-            except RedisError:
+            except RedisError as error:
                 if session.stopping.is_set():
                     return  # pragma: no cover
                 REDIS_DISRUPTIONS.add(1, self.labels())
+                # A server without HELLO repeats its arguments, the credentials.
                 logger.warning(
-                    "Redis error in cancellation listener, reconnecting...",
+                    "Redis error in cancellation listener, reconnecting... (%s: %s)",
+                    type(error).__name__,
+                    str(error).split(", with args beginning with")[0],
                     extra=log_context,
                 )
                 if await _wait_for_event(session.stopping, 1):
@@ -1463,11 +1466,7 @@ class Worker:
             except Exception:
                 if session.stopping.is_set():
                     return  # pragma: no cover
-                logger.exception(
-                    "Error in cancellation listener",
-                    exc_info=True,
-                    extra=log_context,
-                )
+                logger.exception("Error in cancellation listener", extra=log_context)
                 if await _wait_for_event(session.stopping, 1):
                     return
 

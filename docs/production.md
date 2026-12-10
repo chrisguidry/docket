@@ -159,9 +159,13 @@ When using cluster mode, Docket automatically:
 - Opens each subscription on the primary that owns the docket's slot, or on the address in the URL when that primary is unknown or does not answer
 - Reads the cluster's topology again when a subscription fails to open or loses its connection, from the nodes it already knows and from the address in the URL
 
-A worker recovers from a failover or a node replacement without a restart, as long as the address in the URL or one of the nodes it knows still leads to the cluster. While no node has a complete topology, such as when a replacement node does not own its slots yet, the worker waits and retries as it does when Redis is unreachable. The first connection is different: if the URL or its credentials are wrong, entering the `Docket` raises.
+The options in the URL's query string (see [Redis Connection Pools](#redis-connection-pools) above) apply to every connection to the cluster, such as `rediss+cluster://cluster-node-1:6379/0?ssl_ca_certs=/etc/redis/ca.pem`. Subscriptions do not use `max_connections` or `socket_timeout`, because each one holds a connection open and can be idle for a long time, or `protocol`, which Docket chooses for them.
+
+A worker recovers from a failover or a node replacement without a restart, as long as the address in the URL or one of the nodes it knows still leads to the cluster. While no node has a complete topology, such as when a replacement node does not own its slots yet, the worker waits and retries as it does when Redis is unreachable. The first connection is different: if the URL or its credentials are wrong, or the cluster takes more than 50 seconds to answer, entering the `Docket` raises.
 
 A worker learns about new nodes only when a connection fails or a node redirects it. If the address in the URL and every node the worker knows are gone by then, it cannot find the cluster and needs a restart. That can happen when the URL names a single node and the nodes are replaced one by one, with the docket's own primary last. If that primary is failed over before it is removed, it redirects the worker to the new one. To avoid the limit, use an address that outlives the nodes, such as a managed service's configuration endpoint or a DNS name that resolves to the current nodes.
+
+A subscription that is already open does not move when another node takes over the docket's shard. If the old primary is then removed from the cluster but keeps running, a `get_result()` (`result()` in Docket for Rust) that is already waiting and a worker's cancellation listener hear nothing more until that node stops or closes their connections. Shut a node down when you remove it from the cluster.
 
 **Note:** All Docket data for a single docket name will be stored on the same cluster shard. This ensures atomicity for Lua scripts and simplifies data management, but means individual dockets don't benefit from cluster data distribution.
 
@@ -282,10 +286,12 @@ same at-least-once delivery you get when a worker crashes.
 
 This covers every error redis-py raises, including ones that will not clear on
 their own, such as a wrong password or host in the URL, or a key of the wrong
-type under the docket's prefix. Those show up as the same warning with a
-traceback on every retry, from the first poll onward, so alert on
-`docket_redis_disruptions` to catch them. Only an error from outside redis-py,
-a bug in docket or in a dependency, stops a running worker.
+type under the docket's prefix. The worker logs a warning on every retry for as
+long as those last, so alert on `docket_redis_disruptions` to catch them. Only an
+error from outside redis-py, a bug in docket or in a dependency, stops a running
+worker. With a wrong password for a cluster, Docket for Python raises when you
+enter the `Docket`, before a worker runs, while a Docket for Rust worker retries
+as it does on any other Redis.
 
 ### Authentication
 
@@ -350,41 +356,58 @@ receives it unless it streams, and the `docket` CLI doesn't expose it, so run wo
 
 ### ACL Configuration
 
-When using Redis ACLs with a restricted user, grant access to the key pattern matching your docket name.
+When using Redis ACLs with a restricted user, grant access to the keys and channels of your docket. These examples are for a docket named `orders`.
 
-**Standalone Redis:** Keys follow the pattern `{docket_name}:*`
+**Standalone Redis and Sentinel:** Keys and channels start with the docket's name, as in `orders:*`. Behind Sentinel, create the user on every data node, because a replica can become the primary.
 
 ```bash
-# Create a user with restricted permissions for a docket named "orders"
-ACL SETUSER docket-user on >secure-password ~orders:* &orders:* +@all
+# All commands (standalone and Sentinel)
+ACL SETUSER docket-user on >secure-password \
+  ~orders:* resetchannels &orders:* &orders:cancel:* \
+  +@all
 ```
 
-**Redis Cluster:** Keys are hash-tagged with curly braces `{docket_name}:*`
+**Redis Cluster:** Keys and channels start with the docket's name in curly braces, as in `{orders}:*`, except for the keys of `RateLimit`, `Cooldown`, and `Debounce`, which start with the name alone. Create the user on every node.
 
 ```bash
-# For cluster mode, the pattern includes the hash tag braces
-ACL SETUSER docket-user on >secure-password ~{orders}:* &{orders}:* +@all
+# All commands (cluster)
+ACL SETUSER docket-user on >secure-password \
+  ~{orders}:* ~orders:ratelimit:* ~orders:cooldown:* ~orders:debounce:* \
+  resetchannels &{orders}:* &{orders}:cancel:* \
+  +@all
 ```
 
 The required permissions are:
 
-- **Key pattern**: `~{docket_name}:*` (standalone) or `~\{docket_name\}:*` (cluster) - matches all Redis keys used by Docket
-- **Channel pattern**: `&{docket_name}:*` (standalone) or `&\{docket_name\}:*` (cluster) - required for task cancellation pub/sub
-- **Commands**: `+@all` or the specific command categories Docket uses
+- **Key patterns**: On standalone Redis and Sentinel, `~orders:*` matches all Redis keys used by Docket. On a cluster, `~{orders}:*` matches all of them except the keys of `RateLimit`, `Cooldown`, and `Debounce`, which need `~orders:ratelimit:*`, `~orders:cooldown:*`, and `~orders:debounce:*`. A custom `scope` on one of these three replaces the docket's name in its keys, so on any kind of server it needs a key pattern of its own, such as `~billing:ratelimit:*` for a `RateLimit` with `scope="billing"`.
+- **Channel patterns**: `&orders:*` and `&orders:cancel:*` (standalone and Sentinel) or `&{orders}:*` and `&{orders}:cancel:*` (cluster) allow the pub/sub channels for task state, progress, and cancellation. Workers subscribe to the pattern `orders:cancel:*`, and Redis allows a pattern subscription only when the ACL lists that exact pattern, so `&orders:*` does not cover it.
+- **`resetchannels`**: Redis 6.2 gives a new user access to every channel, and refuses to add a channel pattern until `resetchannels` removes that access. Later versions accept it too.
+- **Commands**: `+@all`, or the command categories and commands in the examples below
 
-For production deployments, you may restrict to only the required command categories:
+For production deployments, you may restrict to only the required commands:
 
 ```bash
-# More restrictive command permissions (standalone)
+# Only the required commands (standalone)
 ACL SETUSER docket-user on >secure-password \
-  ~orders:* &orders:* \
-  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection
+  ~orders:* resetchannels &orders:* &orders:cancel:* \
+  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection \
+  +multi +exec +select
 
-# More restrictive command permissions (cluster)
+# Only the required commands (Sentinel)
 ACL SETUSER docket-user on >secure-password \
-  ~{orders}:* &{orders}:* \
-  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection
+  ~orders:* resetchannels &orders:* &orders:cancel:* \
+  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection \
+  +multi +exec +select +role
+
+# Only the required commands (cluster)
+ACL SETUSER docket-user on >secure-password \
+  ~{orders}:* ~orders:ratelimit:* ~orders:cooldown:* ~orders:debounce:* \
+  resetchannels &{orders}:* &{orders}:cancel:* \
+  +@read +@write +@set +@sortedset +@hash +@stream +@pubsub +@scripting +@connection \
+  +cluster|slots +asking
 ```
+
+Docket for Python needs `+multi` and `+exec` for its pipelines, except on a cluster. Docket for Rust needs `+role` behind Sentinel, to check that the server the Sentinels name is the primary. Both need `+cluster|slots` to find the nodes of a cluster. `+select`, for a database other than 0, and `+asking`, for commands sent while a cluster moves a slot, matter only on Redis 6.2, because later versions include both in `@connection`. If your own code runs other commands through `docket.redis()`, grant those too.
 
 ### Valkey Support
 

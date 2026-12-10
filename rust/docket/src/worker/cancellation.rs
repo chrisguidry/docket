@@ -34,9 +34,12 @@ async fn listen(worker: Arc<Shared>, mut subscribed: Option<oneshot::Sender<()>>
         if let Some(subscribed) = subscribed.take() {
             let _ = subscribed.send(());
         }
-        let Ok(pubsub) = pubsub else {
-            reconnect(&worker).await;
-            continue;
+        let pubsub = match pubsub {
+            Ok(pubsub) => pubsub,
+            Err(error) => {
+                reconnect(&worker, &error.to_string()).await;
+                continue;
+            }
         };
         // Docket publishes the task's key, so a message that is not text
         // names no task.
@@ -48,14 +51,18 @@ async fn listen(worker: Arc<Shared>, mut subscribed: Option<oneshot::Sender<()>>
                 tracing::warn!(%error, %key, "cleaning up a cancelled waiter failed");
             }
         }
-        reconnect(&worker).await;
+        reconnect(&worker, "the subscription ended").await;
     }
 }
 
-/// Counts and logs a lost subscription, then waits before the next one.
-async fn reconnect(worker: &Shared) {
+/// Counts and logs a lost subscription, then waits before the next one.  The
+/// log leaves out the arguments that Redis repeats when it does not know a
+/// command, because those of HELLO are the credentials.
+async fn reconnect(worker: &Shared, error: &str) {
     worker.disrupted();
-    tracing::warn!("Redis error in cancellation listener, reconnecting...");
+    let error = error.split(", with args beginning with").next();
+    let error = error.unwrap_or_default();
+    tracing::warn!(%error, "Redis error in cancellation listener, reconnecting...");
     tokio::time::sleep(RETRY_DELAY).await;
 }
 

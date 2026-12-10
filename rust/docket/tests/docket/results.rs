@@ -6,8 +6,9 @@ use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use rstest::rstest;
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
 
-use crate::support::{Echo, Noop, docket, within, worker};
+use crate::support::{Echo, Noop, docket, docket_through, proxy, within, worker};
 
 #[tokio::test]
 async fn add_many_schedules_every_call_in_one_round_trip() {
@@ -392,4 +393,41 @@ async fn a_key_used_again_soon_after_its_run_ended_keeps_its_record() {
         .await
         .unwrap();
     assert_eq!(second.result().await.unwrap(), "second");
+}
+
+/// The docs say to bound a wait for a result with `tokio::time::timeout`.
+/// Redis keeps the connections open and answers nothing.
+#[tokio::test]
+async fn times_out_when_redis_stops_answering_before_the_task_finishes() {
+    let Some(proxy) = proxy().await else { return };
+    let docket = docket_through(&proxy).await;
+    let execution = docket.add(Echo::new("silent")).await.unwrap();
+    let limit = Duration::from_secs(1);
+    let waiting = tokio::spawn(async move { timeout(limit, execution.result()).await });
+    within(10, async {
+        while proxy.count("SUBSCRIBE") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    proxy.freeze();
+
+    assert!(within(5, waiting).await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn times_out_when_redis_stops_answering_after_the_task_finishes() {
+    let Some(proxy) = proxy().await else { return };
+    let docket = docket_through(&proxy).await;
+    docket.register(|_ctx, args: Echo| async move { Ok::<_, std::io::Error>(args.text) });
+    let execution = docket.add(Echo::new("silent")).await.unwrap();
+    within(10, worker(&docket).run_until_finished())
+        .await
+        .unwrap();
+
+    proxy.freeze();
+    let waiting = timeout(Duration::from_secs(1), execution.result());
+
+    assert!(within(5, waiting).await.is_err());
 }

@@ -47,17 +47,67 @@ impl Cluster {
         self.announce();
     }
 
+    /// Takes a node that does not own the docket's slot out of the cluster,
+    /// and returns its proxy.  Another node that does not own the docket's
+    /// slot gets its slots.
+    pub fn remove_bystander(&mut self, docket: &Docket) -> Proxy {
+        let owner = self.owner_address(docket).clone();
+        let mut others = self.nodes.keys().filter(|node| **node != owner).cloned();
+        let (left, heir) = (others.next().unwrap(), others.next().unwrap());
+        for (_, _, node) in &mut self.ranges {
+            if *node == left {
+                node.clone_from(&heir);
+            }
+        }
+        let proxy = self.nodes.remove(&left).unwrap();
+        self.announce();
+        proxy
+    }
+
+    /// Fails the docket's slot over to a node at a new address, and takes the
+    /// old primary out of the cluster.  The old primary runs on, redirects
+    /// commands, and knows only the slots it had, as its own.  Returns its
+    /// proxy.
+    pub async fn replace_owner(&mut self, docket: &Docket) -> Proxy {
+        let owner = self.owner_address(docket).clone();
+        let new = Proxy::start(owner.clone(), None).await;
+        let address = new.address();
+        let old = self.nodes.insert(owner.clone(), new).unwrap();
+        let had = self.ranges.iter().filter(|(_, _, node)| *node == owner);
+        old.answer_slots(&slots_reply(had.map(|range| (range, &old))));
+        old.leave_cluster(self.slot(docket), address);
+        self.announce();
+        old
+    }
+
+    /// Leaves one slot of the cluster unassigned.  `old`, the docket's primary
+    /// before `replace_owner`, comes back with its old configuration, in which
+    /// it still owns its slots and every slot has an owner.
+    pub fn unassign_a_slot(&mut self, docket: &Docket, old: &Proxy) {
+        let owner = self.owner_address(docket).clone();
+        let before = self.ranges.iter().map(|range| match &range.2 {
+            node if *node == owner => (range, old),
+            node => (range, &self.nodes[node]),
+        });
+        old.answer_slots(&slots_reply(before));
+        let mut others = self.ranges.iter_mut().filter(|range| range.2 != owner);
+        others.next().unwrap().1 -= 1;
+        self.announce();
+    }
+
     /// Answers every `CLUSTER SLOTS` with the nodes' proxies.
     pub fn announce(&self) {
-        let mut reply = format!("*{}\r\n", self.ranges.len());
-        for (first, last, node) in &self.ranges {
-            let port = self.nodes[node].address().port();
-            let _ = write!(
-                reply,
-                "*3\r\n:{first}\r\n:{last}\r\n*3\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$2\r\nid\r\n"
-            );
-        }
-        self.answer_slots(reply.as_bytes());
+        self.announce_after(Duration::ZERO);
+    }
+
+    /// Answers every `CLUSTER SLOTS` with the nodes' proxies once `delay` has
+    /// passed.
+    pub fn announce_after(&self, delay: Duration) {
+        let ranges = self.ranges.iter();
+        let reply = slots_reply(ranges.map(|range| (range, &self.nodes[&range.2])));
+        self.url.answer_slots_after(&reply, delay);
+        self.nodes()
+            .for_each(|node| node.answer_slots_after(&reply, delay));
     }
 
     /// Answers every `CLUSTER SLOTS` with `reply`, a RESP reply.
@@ -86,16 +136,34 @@ impl Cluster {
     }
 
     fn owner_address(&self, docket: &Docket) -> &String {
-        let slot = Slot::for_key(format!("{{{}}}", docket.name()));
-        let owns =
-            |range: &&Range| (range.0..=range.1).any(|number| Slot::new(number) == Some(slot));
+        let slot = self.slot(docket);
+        let owns = |range: &&Range| (range.0..=range.1).contains(&slot);
         &self.ranges.iter().find(owns).unwrap().2
+    }
+
+    /// The number of the docket's slot, which redis-rs compares and doesn't
+    /// give.
+    fn slot(&self, docket: &Docket) -> u16 {
+        let slot = Some(Slot::for_key(format!("{{{}}}", docket.name())));
+        let mut numbers = self.ranges.iter().flat_map(|range| range.0..=range.1);
+        numbers.find(|number| Slot::new(*number) == slot).unwrap()
     }
 
     /// A docket of the test's own on the cluster.  Its short timeouts let a
     /// test wait out a node that never answers.
     pub async fn docket(&self) -> Docket {
         self.docket_with(|builder| builder).await
+    }
+
+    /// A docket of the test's own on the cluster with no response timeout, as
+    /// by default.
+    pub async fn docket_without_a_response_timeout(&self, connection_timeout: Duration) -> Docket {
+        let url = format!("redis+cluster://{}", self.url.address());
+        Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), url)
+            .connection_timeout(connection_timeout)
+            .connect()
+            .await
+            .unwrap()
     }
 
     /// A docket of the test's own on the cluster, with the settings
@@ -113,6 +181,21 @@ impl Cluster {
             .retries(2);
         configure(builder).connect().await.unwrap()
     }
+}
+
+/// A reply to `CLUSTER SLOTS` that names each range's proxy as its primary,
+/// with the proxy's port as its node ID.
+fn slots_reply<'a>(ranges: impl Iterator<Item = (&'a Range, &'a Proxy)>) -> Vec<u8> {
+    let (mut count, mut entries) = (0, String::new());
+    for ((first, last, _), proxy) in ranges {
+        count += 1;
+        let port = proxy.address().port();
+        let _ = write!(
+            entries,
+            "*3\r\n:{first}\r\n:{last}\r\n*3\r\n$9\r\n127.0.0.1\r\n:{port}\r\n+{port}\r\n"
+        );
+    }
+    format!("*{count}\r\n{entries}").into_bytes()
 }
 
 async fn proxies(ranges: &[Range]) -> BTreeMap<String, Proxy> {

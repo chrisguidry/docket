@@ -20,11 +20,11 @@ max_lines = 1007
 
 [[rules]]
 path = "python/src/docket/execution.py"
-max_lines = 1180
+max_lines = 1161
 
 [[rules]]
 path = "python/src/docket/docket.py"
-max_lines = 1202
+max_lines = 1206
 
 [[rules]]
 path = "python/src/docket/_redis.py"

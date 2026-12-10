@@ -2,13 +2,16 @@
 //! TCP keepalive.
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use docket::{Docket, Error};
+use futures::FutureExt;
+use futures::future::BoxFuture;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
+use crate::support::cluster::Cluster;
 use crate::support::telemetry::points;
 use crate::support::{Noop, docket_with, proxy, within, worker};
 
@@ -52,6 +55,73 @@ async fn a_connect_to_a_silent_server_fails_after_the_connection_timeout(#[case]
         .unwrap();
     let error = within(3, docket.snapshot()).await.unwrap_err();
     assert!(error.is_redis_unavailable(), "{error}");
+}
+
+type Connect = fn(Docket) -> BoxFuture<'static, docket::Result<()>>;
+
+/// Opens a connection for an application's commands.
+fn application(docket: Docket) -> BoxFuture<'static, docket::Result<()>> {
+    async move { docket.redis().await.map(drop) }.boxed()
+}
+
+/// Opens the connection for docket's own commands.
+fn own_commands(docket: Docket) -> BoxFuture<'static, docket::Result<()>> {
+    async move { docket.snapshot().await.map(drop) }.boxed()
+}
+
+/// To open a cluster connection, redis-rs sends commands after each
+/// handshake: a PING to every node, and `CLUSTER SLOTS` to one of them.  A
+/// node can stop answering between the handshake and either command.  The
+/// third case uses a node that does not own the docket's slot, because
+/// docket's own commands wait for the owner as long as it takes.
+#[rstest]
+#[case::ping_to_the_urls_node(|cluster: &Cluster, _: &Docket| {
+    cluster.url.silence_after("PING", 0);
+})]
+#[case::slots_from_the_urls_node(|cluster: &Cluster, _: &Docket| {
+    cluster.url.silence_after("CLUSTER", 0);
+})]
+#[case::ping_to_another_node(|cluster: &Cluster, docket: &Docket| {
+    cluster.bystanders(docket).next().unwrap().silence_after("PING", 0);
+})]
+#[tokio::test]
+async fn a_cluster_connect_ends_when_a_node_goes_silent_after_the_handshake(
+    #[case] go_silent: fn(&Cluster, &Docket),
+    #[values(application, own_commands)] connect: Connect,
+) {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster
+        .docket_without_a_response_timeout(Duration::from_millis(200))
+        .await;
+    go_silent(&cluster, &docket);
+
+    let connected = tokio::time::timeout(Duration::from_secs(5), connect(docket)).await;
+
+    assert!(connected.is_ok(), "the connect still waits after 5 seconds");
+}
+
+/// The connect starts from the remembered nodes, and `CLUSTER SLOTS` names
+/// the same nodes, so redis-rs waits out the connection timeout for the
+/// frozen node twice, with a slow `CLUSTER SLOTS` in between.
+#[tokio::test]
+async fn a_cluster_connect_outlasts_a_remembered_node_that_never_answers() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let timeout = Duration::from_millis(500);
+    let docket = cluster.docket_without_a_response_timeout(timeout).await;
+    let execution = docket.add(Noop).await.unwrap();
+    drop(execution.subscribe().await.unwrap());
+    cluster.url.cut();
+    cluster.bystanders(&docket).next().unwrap().freeze();
+    cluster.announce_after(timeout * 4 / 5);
+    let started = Instant::now();
+
+    within(10, docket.redis()).await.unwrap();
+
+    assert!(started.elapsed() > timeout * 14 / 5);
 }
 
 /// redis-rs asks the Sentinels for the master on connections of its own,

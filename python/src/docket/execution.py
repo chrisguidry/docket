@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import enum
 import inspect
 import json
@@ -38,8 +37,9 @@ from uncalled_for.introspection import (
 )
 
 from . import _unpickling as unpickling
-from ._execution_arguments import bind_task_arguments
+from ._execution_arguments import bind_task_arguments, shown_arguments
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
+from ._execution_result import read_outcome
 from ._execution_state import ExecutionState
 from ._execution_scripts import _claim, _schedule, _terminal
 from ._redis import (
@@ -47,7 +47,6 @@ from ._redis import (
     is_cluster_client,
     non_transactional_pipeline,
 )
-from .annotations import Logged
 from .instrumentation import CACHE_SIZE, message_getter, message_setter
 
 if TYPE_CHECKING:
@@ -500,27 +499,9 @@ class Execution:
         return bound
 
     def call_repr(self) -> str:
-        arguments: list[str] = []
-        function_name = self.function_name
-
         signature = get_signature(self.function)
-        logged_parameters = Logged.annotated_parameters(signature)
-        parameter_names = list(signature.parameters.keys())
-
-        for i, argument in enumerate(self.args[: len(parameter_names)]):
-            parameter_name = parameter_names[i]
-            if logged := logged_parameters.get(parameter_name):
-                arguments.append(logged.format(argument))
-            else:
-                arguments.append("...")
-
-        for parameter_name, argument in self.kwargs.items():
-            if logged := logged_parameters.get(parameter_name):
-                arguments.append(f"{parameter_name}={logged.format(argument)}")
-            else:
-                arguments.append(f"{parameter_name}=...")
-
-        return f"{function_name}({', '.join(arguments)}){{{self.key}}}"
+        arguments = ", ".join(shown_arguments(signature, self.args, self.kwargs))
+        return f"{self.function_name}({arguments}){{{self.key}}}"
 
     def incoming_span_links(self) -> list[trace.Link]:
         initiating_span = trace.get_current_span(self.trace_context)
@@ -896,7 +877,10 @@ class Execution:
             ExecutionCancelled: If the execution was cancelled before completing
             Exception: If the task failed, raises the stored exception
                 (an UnpicklableException when the original could not be pickled)
-            TimeoutError: If timeout/deadline is reached before execution completes
+            TimeoutError: If timeout/deadline is reached before execution completes,
+                or if the result storage doesn't answer.  The result of a finished
+                task has until the deadline to arrive, and at least one second, so
+                it is returned even when the deadline has passed.
         """
         # Validate that only one time limit is provided
         if timeout is not None and deadline is not None:
@@ -947,30 +931,20 @@ class Execution:
         if self.state == ExecutionState.CANCELLED:
             raise ExecutionCancelled(f"Execution {self.key} was cancelled")
 
-        # If failed, retrieve and raise the exception
-        if self.state == ExecutionState.FAILED:
-            if self.result_key:
-                # Retrieve serialized exception from result_storage
-                result_data = await self.docket.result_storage.get(self.result_key)
-                if result_data and "data" in result_data:
-                    # Base64-decode and unpickle
-                    pickled_exception = base64.b64decode(result_data["data"])
-                    exception = cloudpickle.loads(pickled_exception)
-                    raise exception
-            # If no stored exception, raise a generic error with the error message
-            error_msg = self.error or "Task execution failed"
-            raise Exception(error_msg)
-
-        # If completed successfully, retrieve result if available
+        outcome = None
         if self.result_key:
-            result_data = await self.docket.result_storage.get(self.result_key)
-            if result_data is not None and "data" in result_data:
-                # Base64-decode and unpickle
-                pickled_result = base64.b64decode(result_data["data"])
-                return cloudpickle.loads(pickled_result)
+            outcome = await read_outcome(
+                self.docket.result_storage, self.key, self.result_key, deadline
+            )
 
-        # No result stored - task returned None
-        return None
+        if self.state == ExecutionState.FAILED:
+            if outcome is not None:
+                raise outcome
+            # If no stored exception, raise a generic error with the error message
+            raise Exception(self.error or "Task execution failed")
+
+        # None when no result is stored, because the task returned None
+        return outcome
 
     def _apply_runs_data(self, data: Mapping[bytes, bytes]) -> None:
         """Take the lifecycle attributes from one read of the runs hash.

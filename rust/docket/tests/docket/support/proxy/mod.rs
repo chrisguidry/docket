@@ -11,9 +11,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use resp::{parse_command, reply_end};
+use resp::{has_message, parse_command, reply_end};
 use rules::{Injection, Rule, Sends};
 
 mod resp;
@@ -28,6 +29,8 @@ struct State {
     silent: bool,
     /// Passes nothing either way, and holds connections open, old and new.
     frozen: Arc<AtomicBool>,
+    /// Passes no published messages to RESP2 subscribers.
+    isolated: Arc<AtomicBool>,
     /// Goes silent at the command with this upper-case name once this many
     /// of them have passed.
     silence_after: Option<(Vec<u8>, usize)>,
@@ -41,6 +44,9 @@ struct State {
     /// name.  A client writes a pipeline at once and waits for its replies,
     /// so a small pipeline arrives in one read.
     batches: std::collections::HashMap<String, usize>,
+    /// Keeps the commands with this upper-case name from Redis while it is
+    /// set, with everything after them on their connections.
+    held: watch::Sender<Option<String>>,
     /// Ends every subscribed connection, and only those.
     drop_subscribers: Arc<tokio::sync::Notify>,
 }
@@ -152,6 +158,18 @@ impl Proxy {
         state.silent = false;
     }
 
+    /// Holds every command named `command` back from Redis, and what its
+    /// connection sends after it, until `release`.  Other connections work.
+    pub fn hold(&self, command: &str) {
+        let command = command.to_ascii_uppercase();
+        self.state.lock().unwrap().held.send_replace(Some(command));
+    }
+
+    /// Sends Redis what `hold` held back.
+    pub fn release(&self) {
+        self.state.lock().unwrap().held.send_replace(None);
+    }
+
     /// Drops every connection that has subscribed to a channel, as if Redis
     /// dropped only the subscriptions.
     pub fn drop_subscribers(&self) {
@@ -238,6 +256,8 @@ struct Connection {
     subscribed: AtomicBool,
     /// The proxy's `frozen`: while set, Redis's bytes go nowhere.
     frozen: Arc<AtomicBool>,
+    /// The proxy's `isolated`.
+    isolated: Arc<AtomicBool>,
     to_client: UnboundedSender<Vec<u8>>,
 }
 
@@ -259,11 +279,16 @@ async fn relay(client: TcpStream, server: TcpStream, state: Arc<Mutex<State>>) {
     let (client_read, mut client_write) = client.into_split();
     let (server_read, server_write) = server.into_split();
     let (to_client, mut outgoing) = unbounded_channel::<Vec<u8>>();
+    let (frozen, isolated) = {
+        let state = state.lock().unwrap();
+        (Arc::clone(&state.frozen), Arc::clone(&state.isolated))
+    };
     let connection = Arc::new(Connection {
         pending: Mutex::new(VecDeque::new()),
         resp3: AtomicBool::new(false),
         subscribed: AtomicBool::new(false),
-        frozen: Arc::clone(&state.lock().unwrap().frozen),
+        frozen,
+        isolated,
         to_client,
     });
 
@@ -304,7 +329,10 @@ async fn replies(mut server: OwnedReadHalf, connection: Arc<Connection>) {
         }
         buffer.extend_from_slice(&chunk[..read]);
         if connection.transparent() {
-            let _ = connection.to_client.send(std::mem::take(&mut buffer));
+            let bytes = std::mem::take(&mut buffer);
+            if !(connection.isolated.load(Ordering::SeqCst) && has_message(&bytes)) {
+                let _ = connection.to_client.send(bytes);
+            }
             continue;
         }
         while let Some(length) = reply_end(&buffer, 0) {
@@ -446,12 +474,15 @@ async fn commands(
                 pending.push_back(Pending::Injected(error));
             }
         }
-        {
+        let mut held = {
             let mut state = state.lock().unwrap();
-            for name in names {
-                *state.batches.entry(name).or_default() += 1;
+            for name in &names {
+                *state.batches.entry(name.clone()).or_default() += 1;
             }
-        }
+            state.held.subscribe()
+        };
+        let passes = |held: &Option<String>| !held.iter().any(|name| names.contains(name));
+        let _ = held.wait_for(passes).await;
         if !forward.is_empty() && server.write_all(&forward).await.is_err() {
             break;
         }

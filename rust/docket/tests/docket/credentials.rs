@@ -70,7 +70,7 @@ async fn a_docket_runs_with_credentials_from_a_provider() {
 
 /// Gives the credentials in force when a connection subscribes, then each
 /// later set, the way a provider that refreshes a token does.
-struct Rotating(watch::Sender<BasicAuth>);
+pub struct Rotating(pub watch::Sender<BasicAuth>);
 
 impl StreamingCredentialsProvider for Rotating {
     fn subscribe(
@@ -94,7 +94,7 @@ fn refresh(rotations: &watch::Sender<BasicAuth>) {
 }
 
 /// Reads a run's events until it finishes, and returns whether it completed.
-async fn completes(mut events: Events) -> bool {
+pub async fn completes(mut events: Events) -> bool {
     while let Some(event) = events.next().await {
         if let Event::State(state) = event.unwrap()
             && state.state.is_terminal()
@@ -170,7 +170,7 @@ async fn a_refused_auth_keeps_a_runs_events_arriving() {
 /// A connection, as the suite's user, to each node of the suite's server:
 /// the one server, the Sentinel primary, or each node of the cluster.  A
 /// cluster keeps its ACL users and its client list per node.
-async fn nodes(url: &str) -> Vec<RedisConnection> {
+pub async fn nodes(url: &str) -> Vec<RedisConnection> {
     let connect = |url: String| async move {
         let admin = Docket::builder("docket-test-admin", url).connect().await;
         admin.unwrap().redis().await.unwrap()
@@ -201,25 +201,33 @@ async fn users(nodes: &mut [RedisConnection]) -> [BasicAuth; 2] {
         .map(|when| BasicAuth::new(format!("docket-test-worker-{when}"), format!("{when}-pw")));
     for node in nodes.iter_mut() {
         for user in &users {
-            redis::cmd("ACL")
-                .arg("SETUSER")
-                .arg(user.username())
-                .arg("on")
-                .arg(format!(">{}", user.password()))
-                .arg("~*")
-                .arg("&*")
-                .arg("+@all")
-                .query_async::<()>(node)
-                .await
-                .unwrap();
+            allow(node, user).await;
         }
     }
     users
 }
 
+/// Gives `user` every permission on `node`.
+pub async fn allow(node: &mut RedisConnection, user: &BasicAuth) {
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(user.username())
+        .arg("on")
+        .arg(format!(">{}", user.password()))
+        .arg("~*")
+        .arg("&*")
+        .arg("+@all")
+        .query_async::<()>(node)
+        .await
+        .unwrap();
+}
+
 /// The users that the connections authenticated as one of `users` are
 /// authenticated as, on every node, subscribed or not.
-async fn connected_as(nodes: &mut [RedisConnection], users: &[BasicAuth; 2]) -> BTreeSet<String> {
+pub async fn connected_as(
+    nodes: &mut [RedisConnection],
+    users: &[BasicAuth; 2],
+) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for node in nodes.iter_mut() {
         let listing: String = redis::cmd("CLIENT")
@@ -243,7 +251,7 @@ async fn connected_as(nodes: &mut [RedisConnection], users: &[BasicAuth; 2]) -> 
 
 /// Waits until every connection of `users` is authenticated as `user`, and
 /// fails with what they are if they are not within ten seconds.
-async fn settle(nodes: &mut [RedisConnection], users: &[BasicAuth; 2], user: &BasicAuth) {
+pub async fn settle(nodes: &mut [RedisConnection], users: &[BasicAuth; 2], user: &BasicAuth) {
     let expected = BTreeSet::from([user.username().to_owned()]);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -305,6 +313,71 @@ async fn a_worker_runs_tasks_before_and_after_a_rotation() {
 
     let second = docket.add(Echo::new("after")).await.unwrap();
     assert_eq!(within(10, second.result()).await.unwrap(), "after");
+    running.abort();
+}
+
+/// The docs promise that a wrong password in the URL shows up as a warning
+/// on every retry and does not end the worker.  The user appears once the
+/// worker has been refused, as when the deploy that creates it runs late.
+#[tokio::test]
+async fn a_worker_with_refused_credentials_retries_until_the_server_takes_them() {
+    let (logs, _guard) = Logs::capture();
+    let Some(suite) = std::env::var("DOCKET_TEST_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+    else {
+        return;
+    };
+    let name = format!("docket-test-{}", uuid::Uuid::now_v7());
+    let (scheme, host) = split(&suite)
+        .0
+        .split_once("://")
+        .map(|(scheme, host)| (scheme.to_owned(), host.to_owned()))
+        .unwrap();
+    let url = format!("{scheme}://{name}:late@{host}");
+    let docket = Docket::connect(&name, url).await.unwrap();
+    docket.register(|_ctx, args: Echo| async move { Ok::<_, std::io::Error>(args.text) });
+    let running = tokio::spawn(
+        worker(&docket)
+            .reconnection_delay(Duration::from_millis(50))
+            .run_forever(),
+    );
+    logs.wait_for("Redis is unavailable, retrying in").await;
+
+    let user = BasicAuth::new(name, "late".into());
+    for node in &mut nodes(&suite).await {
+        allow(node, &user).await;
+    }
+
+    let execution = docket.add(Echo::new("late")).await.unwrap();
+    assert_eq!(within(10, execution.result()).await.unwrap(), "late");
+    running.abort();
+}
+
+/// A server without HELLO repeats its arguments in the error, and those are
+/// the provider's credentials.
+#[rstest::rstest]
+#[case::redis_7_and_later("'3' 'AUTH' 'bob' 'hunter2' ")]
+#[case::redis_6("`3`, `AUTH`, `bob`, `hunter2`, ")]
+#[tokio::test]
+async fn the_cancel_listener_logs_no_credentials_that_redis_repeats(#[case] arguments: &str) {
+    let (logs, _guard) = Logs::capture();
+    let Some(proxy) = proxy().await else { return };
+    let (url, provider) = split(&proxy.url());
+    let error = format!("ERR unknown command 'HELLO', with args beginning with: {arguments}");
+    proxy.always_fail_with("HELLO", &error);
+    let docket = Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), url)
+        .credentials_provider(provider)
+        .connect()
+        .await
+        .unwrap();
+
+    let running = tokio::spawn(worker(&docket).run_forever());
+
+    logs.wait_for("Redis error in cancellation listener, reconnecting... error=")
+        .await;
+    assert!(logs.contains("unknown command 'HELLO'"));
+    assert!(!logs.contains("hunter2"));
     running.abort();
 }
 

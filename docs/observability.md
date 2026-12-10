@@ -201,6 +201,8 @@ except TimeoutError:
 
 Following Python conventions, you can specify either `timeout` (relative duration) or `deadline` (absolute time), but not both.
 
+If the execution already knows that its task has finished, as one from `docket.get_execution()` can, `get_result()` only has to read the result. It returns that result even when the time limit has passed. The result storage has until the limit to answer, and always at least one second. After that, `get_result()` raises `TimeoutError`.
+
 ### Exception Handling
 
 When tasks fail, `get_result()` re-raises the original exception:
