@@ -44,23 +44,20 @@ jobs:
               name: "Redis 6"
               redis-version: "6.2"
           # redis-py's cluster client has its own async code, so cluster mode
-          # runs on the oldest and newest Python.  It emits ResourceWarning
-          # about unclosed pub/sub sockets during teardown, which we ignore
-          # until redis-py fixes it.
+          # runs on the oldest and newest Python.
           - python-version: "3.11"
             backend:
               name: "Redis 8 Cluster"
               redis-version: "8.10-cluster"
-            pytest-args: "-W ignore::ResourceWarning"
           - python-version: "3.15"
             backend:
               name: "Redis 8 Cluster"
               redis-version: "8.10-cluster"
-            pytest-args: "-W ignore::ResourceWarning"
           # redis-py 7 and earlier refresh a cluster's topology with different
           # code than redis-py 8, so the oldest major runs in cluster mode too.
           # The range needs its upper bound: without one, uv keeps the version
-          # in uv.lock.
+          # in uv.lock.  redis-py 6 emits ResourceWarning about unclosed pub/sub
+          # sockets during teardown, which we ignore.
           - python-version: "3.15"
             backend:
               name: "Redis 8 Cluster, redis-py 6"

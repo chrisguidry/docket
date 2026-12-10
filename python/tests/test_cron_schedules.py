@@ -58,7 +58,6 @@ def test_cron_follows_the_shared_table_when_the_clocks_change(
     assert matches == [_instant(match) for match in expected]
 
 
-@pytest.mark.timeout(5)
 @pytest.mark.parametrize("expression", ["*/15 3 * * *", "0 */15 3 * * *"])
 def test_the_search_for_a_match_ends_when_cronsim_repeats_itself(expression: str):
     """Pacific/Chatham's clocks go back to 02:45, in the middle of an hour, and

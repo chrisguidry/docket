@@ -157,10 +157,10 @@ again on the new primary if it does not.  Connections for commands open from
 the URL's address, or from the remembered nodes when the URL's address does not
 lead to the cluster.  So a running worker recovers when the URL's node leaves
 the cluster, whether that node stops or runs on without any slots, and when
-every node behind a managed service's discovery endpoint is replaced.  It does
-not recover when the URL's node and every remembered node are gone.  A process
-that has never opened a subscription has no remembered nodes, so it opens every
-new connection from the URL's address.
+every node behind a managed service's discovery endpoint is replaced and the old
+ones stop.  It does not recover when the URL's node and every remembered node
+are gone.  A process that has never opened a subscription has no remembered
+nodes, so it opens every new connection from the URL's address.
 
 A subscription that is already open does not move when another node takes over
 the slot.  If the old primary is then removed from the cluster but keeps
