@@ -1454,10 +1454,11 @@ class Worker:
                 if session.stopping.is_set():
                     return  # pragma: no cover
                 REDIS_DISRUPTIONS.add(1, self.labels())
+                # A server without HELLO repeats its arguments, the credentials.
                 logger.warning(
                     "Redis error in cancellation listener, reconnecting... (%s: %s)",
                     type(error).__name__,
-                    error,
+                    str(error).split(", with args beginning with")[0],
                     extra=log_context,
                 )
                 if await _wait_for_event(session.stopping, 1):

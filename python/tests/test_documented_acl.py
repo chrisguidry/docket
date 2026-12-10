@@ -1,7 +1,7 @@
 """Docket under the ACL users that docs/production.md gives."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from docket import Docket, Worker
+from docket import Cooldown, Debounce, Docket, RateLimit, Worker
 from docket.execution import ExecutionState
 from tests._container import (
     BASE_VERSION,
@@ -54,14 +54,16 @@ async def documented_docket(
     redis_ports: tuple[int, ...],
     acl_credentials: ACLCredentials,
 ) -> AsyncGenerator[Docket, None]:
-    """A docket whose user the docs' example makes on every node."""
+    """A docket whose user the docs' example makes on every node.  Where the
+    server has more than one database, the docket is in database 1, which
+    takes a SELECT."""
     name = f"documented-{uuid4()}"
     rules = documented_rules(request.param).replace("orders", name).split()
     for port in redis_ports:
         with administrative_redis(port, acl_credentials.admin_password) as admin:
             admin.execute_command("ACL", "SETUSER", name, *rules)
-    scheme = "redis+cluster" if CLUSTER_ENABLED else "redis"
-    url = f"{scheme}://{name}:secure-password@localhost:{redis_ports[0]}"
+    server = f"{name}:secure-password@localhost:{redis_ports[0]}"
+    url = f"redis+cluster://{server}" if CLUSTER_ENABLED else f"redis://{server}/1"
     async with Docket(name=name, url=url) as docket:
         yield docket
 
@@ -110,3 +112,33 @@ async def test_a_documented_user_cancels_a_running_task(documented_docket: Docke
 
     async with asyncio.timeout(10):
         await cancelled.wait()
+
+
+async def rate_limited(
+    limit: RateLimit = RateLimit(1, per=timedelta(seconds=1)),
+) -> str:
+    return "admitted"
+
+
+async def cooled_down(
+    cooldown: Cooldown = Cooldown(timedelta(seconds=1)),
+) -> str:
+    return "admitted"
+
+
+async def debounced(
+    debounce: Debounce = Debounce(timedelta(milliseconds=500)),
+) -> str:
+    return "admitted"
+
+
+@pytest.mark.usefixtures("documented_worker")
+@pytest.mark.parametrize("task", [rate_limited, cooled_down, debounced])
+async def test_a_documented_user_runs_a_task_with_an_admission_control(
+    documented_docket: Docket, task: Callable[[], Awaitable[str]]
+):
+    """On a cluster, these keep their keys outside the docket's hash tag."""
+    execution = await documented_docket.add(task)()
+
+    result = await execution.get_result(timeout=timedelta(seconds=10))
+    assert result == "admitted"

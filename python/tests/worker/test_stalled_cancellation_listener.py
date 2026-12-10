@@ -13,7 +13,7 @@ from typing import Any, AsyncGenerator, Iterator
 from unittest.mock import patch
 
 import pytest
-from redis.exceptions import ConnectionError
+from redis.exceptions import ConnectionError, ResponseError
 
 import docket._subscription
 from docket import Docket, Worker
@@ -167,6 +167,36 @@ async def test_cancellation_listener_reconnects_from_a_stalled_connection(
         )
         assert pubsubs[0].stalled_reads < 10
         await cancel_a_running_task(docket, slow_task)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ["'3' 'AUTH' 'bob' 'secret' ", "`3`, `AUTH`, `bob`, `secret`, "],
+    ids=["redis-7-and-later", "redis-6"],
+)
+async def test_the_listeners_warning_leaves_out_the_arguments_that_redis_repeats(
+    docket: Docket,
+    worker: Worker,
+    caplog: pytest.LogCaptureFixture,
+    arguments: str,
+):
+    """A server without HELLO repeats its arguments in the error, and with a
+    credential provider those are the username and password."""
+    error = f"unknown command 'HELLO', with args beginning with: {arguments}"
+
+    with patch.object(RedisConnection, "pubsub", side_effect=ResponseError(error)):
+        async with running(worker):
+            await wait_until(
+                lambda: "cancellation listener" in caplog.text,
+                timeout=10.0,
+                description="the cancellation listener to fail",
+            )
+
+    [warning, *_] = [r.message for r in caplog.records if "listener" in r.message]
+    assert warning == (
+        "Redis error in cancellation listener, reconnecting... "
+        "(ResponseError: unknown command 'HELLO')"
+    )
 
 
 @skip_memory

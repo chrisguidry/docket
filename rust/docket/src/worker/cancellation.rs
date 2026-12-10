@@ -55,9 +55,13 @@ async fn listen(worker: Arc<Shared>, mut subscribed: Option<oneshot::Sender<()>>
     }
 }
 
-/// Counts and logs a lost subscription, then waits before the next one.
+/// Counts and logs a lost subscription, then waits before the next one.  The
+/// log leaves out the arguments that Redis repeats when it does not know a
+/// command, because those of HELLO are the credentials.
 async fn reconnect(worker: &Shared, error: &str) {
     worker.disrupted();
+    let error = error.split(", with args beginning with").next();
+    let error = error.unwrap_or_default();
     tracing::warn!(%error, "Redis error in cancellation listener, reconnecting...");
     tokio::time::sleep(RETRY_DELAY).await;
 }

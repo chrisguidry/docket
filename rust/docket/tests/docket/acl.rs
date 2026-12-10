@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use docket::{Docket, Event, State};
+use docket::{Cooldown, Debounce, Docket, Event, RateLimit, Registration, State};
 use futures::StreamExt;
 use rstest::rstest;
 use tokio::sync::Notify;
@@ -48,6 +48,19 @@ fn documented(title: &str) -> String {
     rules.to_owned()
 }
 
+/// The suite's server as `name`, in database 1 where the server has more than
+/// one, which takes a SELECT.
+fn url_for(name: &str, suite: &str) -> String {
+    let (scheme, rest) = suite.split_once("://").unwrap();
+    let host = rest.rsplit('@').next().unwrap();
+    let server = match scheme {
+        "redis+cluster" => host.to_owned(),
+        "redis+sentinel" => format!("{host}/1"),
+        _ => format!("{}/1", host.split('/').next().unwrap()),
+    };
+    format!("{scheme}://{name}:{PASSWORD}@{server}")
+}
+
 /// A docket of the test's own, as a user that the docs' example makes on
 /// every node of the suite's server, or `None` on `memory://`, which has no
 /// users.
@@ -66,9 +79,7 @@ async fn docket_as_documented(commands: Commands) -> Option<Docket> {
             .await
             .unwrap();
     }
-    let (scheme, rest) = suite.split_once("://").unwrap();
-    let host = rest.rsplit('@').next().unwrap();
-    let url = format!("{scheme}://{name}:{PASSWORD}@{host}");
+    let url = url_for(&name, &suite);
     Some(Docket::connect(name, url).await.unwrap())
 }
 
@@ -117,4 +128,27 @@ async fn a_documented_user_cancels_a_running_task(#[case] commands: Commands) {
     assert!(finished.is_ok(), "the cancelled task still runs");
     let status = execution.status().await.unwrap().unwrap();
     assert_eq!(status.state, State::Cancelled);
+}
+
+/// On a cluster, these keep their keys outside the docket's hash tag.
+#[rstest]
+#[case::rate_limit(|task: Registration<Echo>| drop(task.with(RateLimit::new(1).per(Duration::from_secs(1)))))]
+#[case::cooldown(|task: Registration<Echo>| drop(task.with(Cooldown::new(Duration::from_secs(1)))))]
+#[case::debounce(|task: Registration<Echo>| drop(task.with(Debounce::new(Duration::from_millis(200)))))]
+#[tokio::test]
+async fn a_documented_user_runs_a_task_with_an_admission_control(
+    #[case] attach: fn(Registration<Echo>),
+    #[values(Commands::All, Commands::OnlyRequired)] commands: Commands,
+) {
+    let Some(docket) = docket_as_documented(commands).await else {
+        return;
+    };
+    attach(docket.register(|_ctx, args: Echo| async move { Ok::<_, std::io::Error>(args.text) }));
+    let execution = docket.add(Echo::new("admitted")).await.unwrap();
+
+    within(10, worker(&docket).run_until_finished())
+        .await
+        .unwrap();
+
+    assert_eq!(execution.result().await.unwrap(), "admitted");
 }

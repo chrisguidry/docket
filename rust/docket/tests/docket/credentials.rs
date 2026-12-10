@@ -351,6 +351,32 @@ async fn a_worker_with_refused_credentials_retries_until_the_server_takes_them()
     running.abort();
 }
 
+/// A server without HELLO repeats its arguments in the error, and those are
+/// the provider's credentials.
+#[tokio::test]
+async fn the_cancel_listener_logs_no_credentials_that_redis_repeats() {
+    let (logs, _guard) = Logs::capture();
+    let Some(proxy) = proxy().await else { return };
+    let (url, provider) = split(&proxy.url());
+    proxy.always_fail_with(
+        "HELLO",
+        "ERR unknown command 'HELLO', with args beginning with: '3' 'AUTH' 'bob' 'hunter2' ",
+    );
+    let docket = Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), url)
+        .credentials_provider(provider)
+        .connect()
+        .await
+        .unwrap();
+
+    let running = tokio::spawn(worker(&docket).run_forever());
+
+    logs.wait_for("Redis error in cancellation listener, reconnecting... error=")
+        .await;
+    assert!(logs.contains("unknown command 'HELLO'"));
+    assert!(!logs.contains("hunter2"));
+    running.abort();
+}
+
 /// A run's events on a cluster, from a docket whose provider the returned
 /// sender rotates.
 async fn events_on_a_cluster(cluster: &Cluster) -> (Docket, Events, watch::Sender<BasicAuth>) {
