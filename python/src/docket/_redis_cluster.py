@@ -28,6 +28,7 @@ from typing import Any, AsyncGenerator, Callable, Iterable, Sequence
 from redis.asyncio import ConnectionPool, Redis
 from redis.asyncio.client import PubSub
 from redis.asyncio.cluster import ClusterNode, ClusterPipeline, RedisCluster
+from redis.cluster import REDIS_CLUSTER_HASH_SLOTS
 from redis.exceptions import (
     ConnectionError,
     RedisClusterException,
@@ -37,7 +38,13 @@ from redis.exceptions import (
 )
 
 from ._redis import CONNECT_TIMEOUT, PubSubClient, close_resource
-from ._redis_cluster_topology import Slots, TopologyNode, nodes_in, read_slots
+from ._redis_cluster_topology import (
+    Slots,
+    TopologyNode,
+    nodes_in,
+    primaries_in,
+    read_slots,
+)
 from ._redis_credentials import Rotation, WithoutPubSubReauth
 from ._subscription import Subscription, ping
 
@@ -151,6 +158,10 @@ class DocketRedisCluster(RedisCluster):
         self._has_connected = False
         self._reading = asyncio.Lock()
         self._own_slots = self._pubsub_slots = self.nodes_manager.slots_cache
+        # Who owned each slot in _own_slots when pub/sub last took a topology
+        self._own_primaries = primaries_in(self._own_slots)
+        # The newest topology that isn't from a partial reply to pub/sub
+        self._complete_slots = self._own_slots
 
     async def initialize(self, *args: Any, **kwargs: Any) -> RedisCluster:
         async with self._reading, self._asking_every_known_node():
@@ -160,7 +171,10 @@ class DocketRedisCluster(RedisCluster):
         self, *args: Any, **kwargs: Any
     ) -> None:  # pragma: no cover - needs a cluster and redis-py 8.2
         # When a node answers CLUSTERDOWN, redis-py 8.2 calls this from the
-        # command itself and not through initialize().
+        # command itself and not through initialize().  The command then holds
+        # a lock that initialize() waits for while it holds _reading, so this
+        # must not wait for _reading.
+        self._ask_every_known_node()
         try:
             await super()._refresh_topology(*args, **kwargs)
         except RedisClusterException as error:
@@ -172,25 +186,57 @@ class DocketRedisCluster(RedisCluster):
     def pubsub_slots(self) -> Slots:
         """The topology that pub/sub uses: the newer of the client's own and
         the last one that ``read_pubsub_topology`` found."""
+        self._take_own_topology()
+        return self._pubsub_slots
+
+    def _take_own_topology(self) -> None:
+        """Use the client's own topology if the client has read it since."""
         # Each time the client reads its own topology, it replaces slots_cache.
         if self._own_slots is not self.nodes_manager.slots_cache:
             self._own_slots = self._pubsub_slots = self.nodes_manager.slots_cache
-        return self._pubsub_slots
+            self._own_primaries = primaries_in(self._own_slots)
+            self._complete_slots = self._own_slots
+
+    def pubsub_primary(self, channel: str) -> ClusterNode | None:
+        """The primary that owns ``channel``'s hash slot, as whichever learned
+        about the slot last names it: the client or ``read_pubsub_topology``."""
+        slot = self.keyslot(channel)
+        slots = self.pubsub_slots
+        # When a command finds that a slot has moved, the client changes that
+        # slot in slots_cache and doesn't replace the rest.
+        own = self._own_slots.get(slot)
+        if own and own[0].name != self._own_primaries.get(slot):
+            self._own_primaries[slot] = own[0].name
+            slots = self._pubsub_slots = {**slots, slot: [*own]}
+        nodes = slots.get(slot)
+        return nodes[0] if nodes else None
 
     async def read_pubsub_topology(self, channel: str) -> None:
-        """Read the topology again for pub/sub, until a node names the primary
-        that owns ``channel``'s hash slot.  The client's own topology and
-        connections stay as they are."""
+        """Read the topology again for pub/sub, from a reply that names the
+        primary that owns ``channel``'s hash slot.  The client's own topology
+        and connections stay as they are."""
         limit = max(CONNECT_TIMEOUT / SHARES, MINIMUM_NODE_TIMEOUT)
-        nodes = self._to_ask(self._known_nodes(), limit).values()
-        async with asyncio.timeout(CONNECT_TIMEOUT):
-            self._pubsub_slots = await read_slots(nodes, self.keyslot(channel))
+        known = {**self._known_nodes(), **nodes_in(self.pubsub_slots)}
+        nodes = self._to_ask(known, limit).values()
+        # Taken before the read, because what the client learns during the read
+        # can be newer than the reply.
+        own_primaries = primaries_in(self._own_slots)
+        slots = await read_slots(nodes, self.keyslot(channel), within=CONNECT_TIMEOUT)
+        self._pubsub_slots, self._own_primaries = slots, own_primaries
+        if len(slots) == REDIS_CLUSTER_HASH_SLOTS:  # pragma: no cover - needs a cluster
+            self._complete_slots = slots
 
     def _known_nodes(self) -> dict[str, ClusterNode]:
-        """The nodes in the newest topology, then the URL's address, then the
-        nodes that only the client itself knows."""
+        """The nodes in the newest complete topology, then the URL's address,
+        then the nodes that only the client itself knows.
+
+        A node that only a partial reply named may be cut off from the cluster.
+        redis-py merges the replies that it gets until they cover every slot,
+        and fails if two of them disagree.
+        """
+        self._take_own_topology()
         return {
-            **nodes_in(self.pubsub_slots),
+            **nodes_in(self._complete_slots),
             self.url_node.name: self.url_node,
             **self.nodes_manager.nodes_cache,
         }
@@ -211,18 +257,25 @@ class DocketRedisCluster(RedisCluster):
             for name, node in known.items()
         }
 
-    @asynccontextmanager
-    async def _asking_every_known_node(self) -> AsyncGenerator[None, None]:
-        """Set the nodes that redis-py asks for the topology, in turn.  They
-        share ``CONNECT_TIMEOUT``, so one that never answers leaves time for
-        the rest."""
+    def _ask_every_known_node(self) -> float:
+        """Set the nodes that redis-py asks for the topology, in turn, and
+        return how many seconds to allow for them all.  They share
+        ``CONNECT_TIMEOUT``, so one that never answers leaves time for the
+        rest."""
         known = self._known_nodes()
         limit = max(CONNECT_TIMEOUT / len(known), MINIMUM_NODE_TIMEOUT)
         self.nodes_manager.startup_nodes = {**self._to_ask(known, limit)}
+        return len(known) * 2 * limit
+
+    @asynccontextmanager
+    async def _asking_every_known_node(self) -> AsyncGenerator[None, None]:
+        """Have redis-py's ``initialize()`` ask every known node, and limit the
+        time that it takes."""
+        reading = self._ask_every_known_node()
         # redis-py also sends COMMAND to the default node after it reads the
         # topology, with no limit of its own.
         within = (
-            len(known) * 2 * limit + CONNECT_TIMEOUT
+            reading + CONNECT_TIMEOUT
             if self._has_connected
             else FIRST_CONNECTION_TIMEOUTS * CONNECT_TIMEOUT
         )
@@ -318,10 +371,14 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
     def owner(self, channel: str | None) -> ClusterNode | None:
         """The primary that owns ``channel``'s hash slot, or None when its
         address isn't known or the topology is outdated."""
-        if channel is None or self.outdated:
+        if channel is None:
             return None
-        nodes = self._cluster.pubsub_slots.get(self._cluster.keyslot(channel))
-        return nodes[0] if nodes and nodes[0].host != UNKNOWN_HOST else None
+        # This comes before ``outdated``, because a primary that the client has
+        # found since the failed refresh makes the topology current again.
+        primary = self._cluster.pubsub_primary(channel)
+        if primary is None or primary.host == UNKNOWN_HOST or self.outdated:
+            return None
+        return primary
 
     def client_for(self, channel: str | None) -> Redis:
         """The client for the primary that owns ``channel``'s hash slot, or for

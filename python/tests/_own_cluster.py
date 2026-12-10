@@ -193,6 +193,7 @@ async def own_cluster(nodes: int, replicas: int) -> AsyncGenerator[Cluster, None
     try:
         await asyncio.to_thread(wait_for_cluster, ports[0])
         await wait_for(replicas_in_sync, timeout=60, description="replicas to sync")
+        await all_serve(cluster_nodes)
         yield Cluster(cluster_nodes, pause, stop)
     finally:
         for node in cluster_nodes:
@@ -289,8 +290,15 @@ async def replace_primary(nodes: list[Node], old: Node) -> None:
         except ResponseError:  # pragma: no cover - the node already forgot it
             pass
 
+    await all_serve(survivors)
+
+
+async def all_serve(nodes: list[Node]) -> None:
+    """Wait until every one of ``nodes`` sees a working cluster.  Until then it
+    answers commands with CLUSTERDOWN."""
+
     async def cluster_is_ok() -> bool:
-        for node in survivors:
+        for node in nodes:
             info = await node.client.execute_command("CLUSTER", "INFO")
             if b"cluster_state:ok" not in info:
                 return False

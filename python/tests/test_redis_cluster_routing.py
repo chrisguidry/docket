@@ -22,6 +22,7 @@ from docket._redis_cluster import (
     as_outage,
     stream_keys,
 )
+from docket._redis_cluster_topology import Slots
 
 
 @pytest.mark.parametrize(
@@ -126,6 +127,55 @@ async def test_pubsub_uses_a_topology_that_the_client_reads_later(
     # redis-py replaces the dictionary each time it reads the topology.
     cluster.nodes_manager.slots_cache = {0: [ClusterNode("127.0.0.1", 2)]}
     assert cluster.pubsub_slots == {0: [ClusterNode("127.0.0.1", 2)]}
+
+
+async def answer(nodes: object, slot: int, within: float) -> Slots:
+    return {slot: [ClusterNode("127.0.0.1", 2)]}
+
+
+async def test_pubsub_uses_whichever_learned_about_a_slot_last(
+    cluster: DocketRedisCluster, monkeypatch: pytest.MonkeyPatch
+):
+    """The client and pub/sub each read the topology for themselves, and the
+    client also changes one slot when a command finds that it has moved."""
+    monkeypatch.setattr("docket._redis_cluster.read_slots", answer)
+    slot = cluster.keyslot("{docket}:c")
+    own = cluster.nodes_manager.slots_cache = {slot: [ClusterNode("127.0.0.1", 1)]}
+    assert cluster.pubsub_primary("{docket}:c") == ClusterNode("127.0.0.1", 1)
+
+    await cluster.read_pubsub_topology("{docket}:c")
+    assert cluster.pubsub_primary("{docket}:c") == ClusterNode("127.0.0.1", 2)
+
+    own[slot][0] = ClusterNode("127.0.0.1", 3)
+    assert cluster.pubsub_primary("{docket}:c") == ClusterNode("127.0.0.1", 3)
+
+    await cluster.read_pubsub_topology("{docket}:c")
+    assert cluster.pubsub_primary("{docket}:c") == ClusterNode("127.0.0.1", 2)
+
+
+async def test_the_client_does_not_ask_a_node_that_only_a_partial_reply_named(
+    cluster: DocketRedisCluster, monkeypatch: pytest.MonkeyPatch
+):
+    """redis-py fails when two nodes disagree about a slot, as a node that was
+    cut off does with the rest of its cluster."""
+    monkeypatch.setattr("docket._redis_cluster.read_slots", answer)
+    await cluster.read_pubsub_topology("{docket}:c")
+    with pytest.raises(RedisClusterException, match="cannot be connected"):
+        await cluster.initialize()
+
+    assert set(cluster.nodes_manager.startup_nodes) == {"127.0.0.1:1"}
+
+
+async def test_a_topology_read_starts_from_the_newest_topology(
+    cluster: DocketRedisCluster,
+):
+    """The URL's address can lead to a node that has left the cluster since."""
+    newest = {0: [ClusterNode("127.0.0.1", 2)]}
+    cluster.nodes_manager.slots_cache = newest
+    with pytest.raises(RedisClusterException, match="cannot be connected"):
+        await cluster.initialize()
+
+    assert list(cluster.nodes_manager.startup_nodes) == ["127.0.0.1:2", "127.0.0.1:1"]
 
 
 async def test_an_unreachable_cluster_raises_redis_pys_own_error_at_first(

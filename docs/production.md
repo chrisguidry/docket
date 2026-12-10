@@ -165,6 +165,8 @@ A worker recovers from a failover or a node replacement without a restart, as lo
 
 A worker learns about new nodes only when a connection fails or a node redirects it. If the address in the URL and every node the worker knows are gone by then, it cannot find the cluster and needs a restart. That can happen when the URL names a single node and the nodes are replaced one by one, with the docket's own primary last. If that primary is failed over before it is removed, it redirects the worker to the new one. To avoid the limit, use an address that outlives the nodes, such as a managed service's configuration endpoint or a DNS name that resolves to the current nodes.
 
+A subscription that is already open does not move when another node takes over the docket's shard. If the old primary is then removed from the cluster but keeps running, a `get_result()` (`result()` in Docket for Rust) that is already waiting and a worker's cancellation listener hear nothing more until that node stops or closes their connections. Shut a node down when you remove it from the cluster.
+
 **Note:** All Docket data for a single docket name will be stored on the same cluster shard. This ensures atomicity for Lua scripts and simplifies data management, but means individual dockets don't benefit from cluster data distribution.
 
 ### Redis Sentinel Support
