@@ -198,6 +198,14 @@ impl Proxy {
         self.add(script_rule(source, times, reply));
     }
 
+    /// Answers every `command` with `error` from now on.
+    pub fn always_fail_with(&self, command: &'static str, error: &str) {
+        let reply = format!("-{error}\r\n").into_bytes();
+        self.add(Rule::new(usize::MAX, Some(reply), move |args| {
+            args[0].eq_ignore_ascii_case(command.as_bytes())
+        }));
+    }
+
     /// Answers every `CLUSTER SLOTS` from now on with `reply`, a RESP reply,
     /// without sending it to Redis.  The latest reply wins.
     pub fn answer_slots(&self, reply: &[u8]) {

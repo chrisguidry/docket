@@ -107,6 +107,22 @@ async fn a_worker_opens_a_new_session_after_the_urls_node_is_reset() {
     run.abort();
 }
 
+/// A node that restarts answers while it loads its data.  Each connection
+/// checks one node at random, so enough of them open to check that one.
+#[tokio::test]
+async fn connections_open_while_another_node_loads_its_data() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket_with(|builder| builder.retries(0)).await;
+    let loading = cluster.bystanders(&docket).next().unwrap();
+    loading.always_fail_with("PING", "LOADING Redis is loading the dataset in memory");
+
+    let opened = join_all((0..40).map(|_| docket.redis())).await;
+
+    assert_eq!(opened.iter().filter(|opened| opened.is_err()).count(), 0);
+}
+
 /// Losing every node at once sends the docket's open command connection back
 /// to the URL's address, which names no nodes.  With docket's default number
 /// of retries, redis-rs does that before the command fails.

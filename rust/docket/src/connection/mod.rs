@@ -247,11 +247,13 @@ impl Backend {
         let mut connection = client.get_async_connection().await?;
         let any = RoutingInfo::SingleNode(SingleNodeRoutingInfo::Random);
         let ping = connection.route_command(redis::cmd("PING"), any);
-        // A user whose ACL refuses PING still connects: redis-rs returns an
-        // error that a node sent as a value.
-        within(Some(self.settings.connection_timeout), ping)
-            .await
-            .map(|_| connection)
+        // Any other error means that redis-rs picked a node.  One that is
+        // loading its data, or whose ACL refuses PING, says nothing about the
+        // rest of them.
+        match within(Some(self.settings.connection_timeout), ping).await {
+            Err(error) if error.kind() == redis::ErrorKind::ClusterConnectionNotFound => Err(error),
+            _ => Ok(connection),
+        }
     }
 
     /// The clock of the dockets on this backend.
