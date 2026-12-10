@@ -113,8 +113,8 @@ class Runtime(Dependency[T]):
         Args:
             execution: The task execution context
             function: The task function to call
-            args: Positional arguments for the function
-            kwargs: Keyword arguments including resolved dependencies
+            args: Positional arguments, which can include resolved dependencies
+            kwargs: Keyword arguments, including the other resolved dependencies
         """
         ...  # pragma: no cover
 

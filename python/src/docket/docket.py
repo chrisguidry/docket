@@ -197,9 +197,6 @@ class Docket(DocketSnapshotMixin):
         return f"{self.prefix}:{suffix}"
 
     async def __aenter__(self) -> Self:
-        self._stack = AsyncExitStack()
-        await self._stack.__aenter__()
-
         self.strike_list = StrikeList(
             url=self.url,
             name=self.name,
@@ -207,24 +204,27 @@ class Docket(DocketSnapshotMixin):
             credential_provider=self.credential_provider,
         )
 
-        # Connect to Redis (handles cluster vs standalone)
-        await self._stack.enter_async_context(self._redis)
+        # If a step fails, the stack closes what the earlier steps opened.
+        async with AsyncExitStack() as stack:
+            # Connect to Redis (handles cluster vs standalone)
+            await stack.enter_async_context(self._redis)
 
-        # Connect the strike list to Redis and start monitoring
-        await self._stack.enter_async_context(self.strike_list)
+            # Connect the strike list to Redis and start monitoring
+            await stack.enter_async_context(self.strike_list)
 
-        # Initialize result storage
-        if self._user_result_storage is not None:
-            self.result_storage: AsyncKeyValue = self._user_result_storage
-            self._result_storage = None
-            # User-provided storage should handle its own initialization
-            if hasattr(self.result_storage, "setup"):
-                await self.result_storage.setup()  # ty: ignore[not-callable]
-        else:
-            self._result_storage = ResultStorage(self._redis, self.results_collection)
-            await self._stack.enter_async_context(self._result_storage)
-            self._stack.callback(lambda: setattr(self, "_result_storage", None))
-            self.result_storage = self._result_storage
+            # Initialize result storage
+            if self._user_result_storage is not None:
+                self.result_storage: AsyncKeyValue = self._user_result_storage
+                self._result_storage = None
+                # User-provided storage should handle its own initialization
+                if hasattr(self.result_storage, "setup"):
+                    await self.result_storage.setup()  # ty: ignore[not-callable]
+            else:
+                results = ResultStorage(self._redis, self.results_collection)
+                await stack.enter_async_context(results)
+                stack.callback(lambda: setattr(self, "_result_storage", None))
+                self.result_storage = self._result_storage = results
+            self._stack = stack.pop_all()
         return self
 
     async def __aexit__(

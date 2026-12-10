@@ -42,6 +42,7 @@ from redis.credentials import CredentialProvider
 from redis.exceptions import ConnectionError, RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from ._redis_backends import connection_pool_factory, refuse_streaming_provider
 from ._redis_credentials import (
     ProtocolOptions,
     ReauthenticatingPool,
@@ -683,7 +684,7 @@ class RedisConnection:
                 Azure Entra ID tokens.  Ignored for memory:// URLs.
 
         Raises:
-            ValueError: If the URL has credentials and a provider is given too.
+            ValueError: If the provider conflicts with the URL's credentials or scheme.
         """
         from ._redis_credentials import rotation_for
         from ._redis_sentinel import is_sentinel_url, urlparse_multihost
@@ -699,7 +700,6 @@ class RedisConnection:
             if credential_provider is not None
             else {}
         )
-        self._rotation = rotation_for(credential_provider)
         # Sentinel URLs list several daemons in the netloc, which urlparse can't
         # handle when a bracketed IPv6 member follows another; carve those by
         # hand and leave standalone, cluster, and memory URLs to urlparse.
@@ -714,6 +714,9 @@ class RedisConnection:
             raise ValueError(
                 "Pass credentials in the URL or in credential_provider, not both"
             )
+        refuse_streaming_provider(self._parsed.scheme, credential_provider)
+        # Replaces a streaming provider's refresh callback, so the refusals come first
+        self._rotation = rotation_for(credential_provider)
         self._connection_pool = None
         self._client = None
         self._pubsub_pool = None
@@ -722,12 +725,15 @@ class RedisConnection:
         self._memory_client = None
 
     async def __aenter__(self) -> "RedisConnection":
-        """Connect to Redis when entering the context."""
+        """Connect to Redis, or close what did open if any part of that fails."""
         assert not self.is_connected, "RedisConnection is not reentrant"
 
-        self._stack = AsyncExitStack()
-        await self._stack.__aenter__()
+        async with AsyncExitStack() as self._stack:
+            await self._open()
+            self._stack = self._stack.pop_all()
+        return self
 
+    async def _open(self) -> None:
         if self.is_cluster:  # pragma: no cover
             from ._redis_cluster import PubSubNodes
 
@@ -771,8 +777,6 @@ class RedisConnection:
                 close_resource, self._pubsub_pool, "pub/sub pool"
             )
             self._stack.enter_context(self._rotation.following_pool(self._pubsub_pool))
-
-        return self
 
     async def __aexit__(
         self,
@@ -929,11 +933,7 @@ class RedisConnection:
                 socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
                 socket_connect_timeout=CONNECT_TIMEOUT,
             )
-        from ._redis_backends import connection_pool_factory
-
-        factory = connection_pool_factory(
-            self._parsed.scheme, self._credential_provider
-        )
+        factory = connection_pool_factory(self._parsed.scheme)
         from_url = ReauthenticatingPool.from_url if factory is None else factory
         return from_url(
             self.url,
