@@ -112,6 +112,14 @@ cd python
 uv run pytest
 ```
 
+The tests start Redis in Docker, so Docker has to be running.  `REDIS_VERSION`
+picks the server: `memory` needs no Docker, and a version ending in `-cluster`,
+like `8.10-cluster`, runs a Redis Cluster.  Some cluster tests start clusters of
+their own in a container on Docker's host network.  On Docker Desktop, turn on
+Settings > Resources > Network > Enable host networking first.  Rootless
+Docker's host network is not the machine's network, so those tests fail there
+with a message that says so.
+
 We aim to maintain 100% test coverage, which is required for all PRs to `docket`. We
 believe that `docket` should stay small, simple, understandable, and reliable, and that
 begins with testing all the dusty branches and corners. This will give us the

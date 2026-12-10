@@ -31,6 +31,14 @@ uv run pytest
 uv run pytest tests/fundamentals/test_scheduling.py::test_immediate_task_execution
 ```
 
+The tests start Redis in Docker; `REDIS_VERSION=memory` needs no Docker.  On
+the cluster legs (`REDIS_VERSION=8.10-cluster`), the tests that start clusters
+of their own run them in a container on Docker's host network.  Docker Desktop
+needs Settings > Resources > Network > Enable host networking turned on, and
+rootless Docker cannot run these tests: its host network is not the machine's.
+Without host networking, the first such cluster fails with a message that says
+so.
+
 The project REQUIRES 100% test coverage
 
 ### Docker Test Runner (for reproducing CI timing issues)

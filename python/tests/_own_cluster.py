@@ -5,7 +5,6 @@ that the rest of the suite shares has to keep its nodes.
 """
 
 import asyncio
-import os
 import ssl
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -19,7 +18,8 @@ from redis.backoff import NoBackoff
 from redis.crc import key_slot
 from redis.exceptions import ConnectionError, ResponseError, TimeoutError
 
-from tests._container import ACL_ENABLED, BASE_VERSION, CLUSTER_ENABLED
+from tests._cluster_processes import ClusterProcesses
+from tests._container import ACL_ENABLED, CLUSTER_ENABLED, wait_for_cluster
 
 needs_own_cluster = pytest.mark.skipif(
     not CLUSTER_ENABLED or ACL_ENABLED or sys.platform == "win32",
@@ -47,9 +47,7 @@ class Node:
         raise AssertionError(f"no node owns slot {slot}")  # pragma: no cover
 
     async def shut_down(self) -> None:
-        """Stop the node, which closes its clients' connections.  Stopping the
-        container alone leaves the host side of them open behind Docker's port
-        proxy, and a blocking read on one waits for good."""
+        """Stop the node, which closes its clients' connections."""
         # Without retries: redis-py would send SHUTDOWN again on the
         # ConnectionError that a successful SHUTDOWN ends with.
         async with Redis(port=self.port, retry=Retry(NoBackoff(), 0)) as client:
@@ -122,9 +120,9 @@ async def done(value: bool) -> bool:
 
 
 class Cluster:
-    """A test cluster's nodes, and ways to stop its container early.  A paused
-    container's ports still accept connections, and nothing answers on them or
-    closes the ones already open."""
+    """A test cluster's nodes, and ways to stop them early.  Paused nodes' ports
+    still accept connections, and nothing answers on them or closes the ones
+    already open."""
 
     def __init__(
         self,
@@ -139,49 +137,18 @@ class Cluster:
 
 @asynccontextmanager
 async def own_cluster(nodes: int, replicas: int) -> AsyncGenerator[Cluster, None]:
-    """A cluster in a container of its own.  With one replica per primary, the
-    primaries are the first half of its nodes."""
-    from docker import DockerClient
-    from docker.errors import APIError
-
-    from tests._container import (
-        build_cluster_image,
-        run_cluster_container,
-        wait_for_cluster,
-    )
-
-    if BASE_VERSION.startswith("valkey-"):
-        base_image = f"valkey/valkey:{BASE_VERSION.replace('valkey-', '')}"
-    else:
-        base_image = f"redis:{BASE_VERSION}"
-
-    docker_client = DockerClient.from_env()
-    image = await asyncio.to_thread(build_cluster_image, docker_client, base_image)
-    container, ports = await asyncio.to_thread(
-        run_cluster_container,
-        docker_client,
-        image,
-        labels={
-            "source": "docket-unit-tests",
-            "container_label": f"docket-failover-{os.getpid()}-{uuid4()}",
-        },
-        nodes=nodes,
-        replicas=replicas,
-    )
-    cluster_nodes = [Node(port) for port in ports]
+    """A cluster of new processes, in a container that this test process's
+    clusters share.  With one replica per primary, the primaries are the first
+    half of its nodes."""
+    processes = ClusterProcesses(nodes, replicas)
+    cluster_nodes: list[Node] = []
     primaries = nodes // (replicas + 1)
 
     async def pause() -> None:
-        await asyncio.to_thread(container.pause)
+        await asyncio.to_thread(processes.pause)
 
     async def stop() -> None:
-        try:
-            await asyncio.to_thread(container.reload)
-            if container.status == "paused":
-                await asyncio.to_thread(container.unpause)
-            await asyncio.to_thread(container.stop, timeout=1)
-        except APIError:  # pragma: no cover - already stopped and removed
-            pass
+        await asyncio.to_thread(processes.stop)
 
     async def replicas_in_sync() -> bool:
         for node in cluster_nodes[primaries:]:
@@ -191,14 +158,18 @@ async def own_cluster(nodes: int, replicas: int) -> AsyncGenerator[Cluster, None
         return True
 
     try:
+        ports = await asyncio.to_thread(processes.start)
+        cluster_nodes.extend(Node(port) for port in ports)
         await asyncio.to_thread(wait_for_cluster, ports[0])
         await wait_for(replicas_in_sync, timeout=60, description="replicas to sync")
         await all_serve(cluster_nodes)
         yield Cluster(cluster_nodes, pause, stop)
     finally:
-        for node in cluster_nodes:
-            await node.client.aclose()
-        await stop()
+        try:
+            for node in cluster_nodes:
+                await node.client.aclose()
+        finally:
+            await asyncio.to_thread(processes.close)
 
 
 class Forwarder:
