@@ -1,4 +1,5 @@
-"""Cancellation-correct waiting primitives.
+"""Cancellation-correct waiting primitives, and Redis connections that keep a
+cancel.
 
 When we cancel one of our own background tasks (a heartbeat, a monitor, a
 renewal loop) and await it, the task's CancelledError surfaces in the awaiter
@@ -17,7 +18,10 @@ caller, which must propagate.
 """
 
 import asyncio
-from typing import Any
+import functools
+from typing import Any, TypeVar, cast
+
+from redis.asyncio.connection import AbstractConnection
 
 # Sentinel message for internal cancellation during cleanup
 CANCEL_MSG_CLEANUP = "docket:cleanup"
@@ -65,3 +69,38 @@ def cancelling(task: "asyncio.Task[Any] | None") -> int:
     """Return how many cancel requests ``task`` has pending, as
     Task.cancelling() does, or 0 when there is no task."""
     return task.cancelling() if task else 0
+
+
+class KeepsCancels(AbstractConnection):
+    """A connection whose sends never lose a cancel.
+
+    redis-py bounds each send by ``socket_timeout`` with ``asyncio.wait_for``,
+    and on Python 3.11 ``wait_for`` returns the finished send in place of a
+    cancel that arrives in the same loop tick (python/cpython#86296).  The
+    task's cancel count still rises, so a send that raised nothing while the
+    count rose lost a cancel, and this raises it.  Without that, a loop that
+    only a cancel ends, such as the strike monitor, would keep running, and
+    leaving the Docket would wait on it forever.
+    """
+
+    async def send_packed_command(self, *args: Any, **kwargs: Any) -> None:
+        task = asyncio.current_task()
+        cancels = cancelling(task)
+        await super().send_packed_command(*args, **kwargs)
+        if cancelling(task) > cancels:
+            # The command's reply is still unread, so the connection can't
+            # serve another command.  redis-py closes it for the same reason
+            # when a cancel interrupts a send.
+            await self.disconnect(nowait=True)
+            raise asyncio.CancelledError()
+
+
+C = TypeVar("C", bound=AbstractConnection)
+
+
+@functools.cache
+def keeping_cancels(connection_class: type[C]) -> type[C]:
+    """A subclass of ``connection_class`` that raises any cancel its send
+    swallowed."""
+    name = f"{KeepsCancels.__name__}{connection_class.__name__}"
+    return cast("type[C]", type(name, (KeepsCancels, connection_class), {}))

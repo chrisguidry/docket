@@ -41,6 +41,7 @@ from redis.credentials import CredentialProvider
 from redis.exceptions import ConnectionError, RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from ._cancellation import keeping_cancels
 from ._redis_backends import connection_pool_factory, refuse_streaming_provider
 from ._redis_cluster_options import pubsub_options
 from ._redis_credentials import (
@@ -928,7 +929,7 @@ class RedisConnection:
         if self.is_sentinel:
             from ._redis_sentinel import sentinel_connection_pool
 
-            return sentinel_connection_pool(
+            pool = sentinel_connection_pool(
                 self.url,
                 decode_responses=decode_responses,
                 **protocol,
@@ -936,16 +937,21 @@ class RedisConnection:
                 socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
                 socket_connect_timeout=CONNECT_TIMEOUT,
             )
-        factory = connection_pool_factory(self._parsed.scheme)
-        from_url = ReauthenticatingPool.from_url if factory is None else factory
-        return from_url(
-            self.url,
-            decode_responses=decode_responses,
-            **protocol,
-            **self._credential_kwargs,
-            socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
-            socket_connect_timeout=CONNECT_TIMEOUT,
-        )
+        else:
+            factory = connection_pool_factory(self._parsed.scheme)
+            from_url = ReauthenticatingPool.from_url if factory is None else factory
+            pool = from_url(
+                self.url,
+                decode_responses=decode_responses,
+                **protocol,
+                **self._credential_kwargs,
+                socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
+                socket_connect_timeout=CONNECT_TIMEOUT,
+            )
+        # A socket_timeout in the URL replaces docket's None, and then redis-py
+        # sends through asyncio.wait_for, which can lose a cancel.
+        pool.connection_class = keeping_cancels(pool.connection_class)
+        return pool
 
     @asynccontextmanager
     async def client(self) -> AsyncGenerator[RedisClient, None]:
