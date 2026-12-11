@@ -21,6 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..docket import Docket
     from ..execution import Execution
 
+from .._exception_text import exception_message
 from ..execution import Disposition, ExecutionState
 from ..instrumentation import TASKS_PERPETUATED, TASKS_SUPERSEDED
 
@@ -224,6 +225,6 @@ class Perpetual(CompletionHandler["Perpetual"]):
         else:
             await execution._mark_as_terminal(
                 ExecutionState.FAILED,
-                error=f"{type(exception).__name__}: {exception}",
+                error=f"{type(exception).__name__}: {exception_message(exception)}",
                 publish=False,
             )

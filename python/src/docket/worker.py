@@ -69,6 +69,7 @@ from .docket import (
     RedisMessageID,
     RedisReadGroupResponse,
 )
+from ._exception_text import exception_message, record_exception
 from .execution import TaskFunction, compact_signature, pickle_exception
 from .instrumentation import (
     PARKED_DEPTH,
@@ -1243,8 +1244,8 @@ class Worker:
                 # A requested retry is ERROR only when no handler takes it
                 requested_retry = _is_requested_retry(e)
                 if not requested_retry:
-                    span.record_exception(e)
-                    span.set_status(Status(StatusCode.ERROR, str(e)))
+                    record_exception(span, e)
+                    span.set_status(Status(StatusCode.ERROR, exception_message(e)))
 
                 outcome = TaskOutcome(
                     duration=timedelta(seconds=duration),
@@ -1264,8 +1265,8 @@ class Worker:
                         span.set_status(Status(StatusCode.OK))
                 else:
                     if requested_retry:
-                        span.record_exception(e)
-                        span.set_status(Status(StatusCode.ERROR, str(e)))
+                        record_exception(span, e)
+                        span.set_status(Status(StatusCode.ERROR, exception_message(e)))
 
                     # Not retried - check for completion handler (e.g., Perpetual)
                     completion_handler = get_single_dependency_of_type(
@@ -1303,7 +1304,7 @@ class Worker:
                             )
 
                         # Mark execution as failed with error message
-                        error_msg = f"{type(e).__name__}: {str(e)}"
+                        error_msg = f"{type(e).__name__}: {exception_message(e)}"
                         await execution.mark_as_failed(error_msg, result_key=result_key)
             finally:
                 TASKS_RUNNING.add(-1, counter_labels)

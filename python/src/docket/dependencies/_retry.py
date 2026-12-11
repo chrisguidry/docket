@@ -18,6 +18,7 @@ from ._base import (
 if TYPE_CHECKING:  # pragma: no cover
     from ..execution import Execution
 
+from .._exception_text import exception_message
 from ..execution import Disposition, ExecutionState
 from ..instrumentation import TASKS_RETRIED, TASKS_SUPERSEDED
 
@@ -157,7 +158,7 @@ class Retry(FailureHandler["Retry"]):
             exception = outcome.exception
             await execution._mark_as_terminal(
                 ExecutionState.FAILED,
-                error=f"{type(exception).__name__}: {exception}",
+                error=f"{type(exception).__name__}: {exception_message(exception)}",
                 publish=False,
             )
             return True
