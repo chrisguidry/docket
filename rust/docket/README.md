@@ -151,16 +151,20 @@ names the slot's primary, the read waits at most one more second for a better
 one, and then uses the reply that covers the most slots.  The first read asks
 only the URL's address, and does not wait.  When no read succeeds, or the
 primary does not answer, the subscription opens on the URL's address.  Each new
-`result()` and `subscribe()` also checks that the slot still has the same
-primary, unless another one confirmed that within the last second, and opens
-again on the new primary if it does not.  Connections for commands open from
-the URL's address, or from the remembered nodes when the URL's address does not
-lead to the cluster.  So a running worker recovers when the URL's node leaves
-the cluster, whether that node stops or runs on without any slots, and when
-every node behind a managed service's discovery endpoint is replaced and the old
-ones stop.  It does not recover when the URL's node and every remembered node
-are gone.  A process that has never opened a subscription has no remembered
-nodes, so it opens every new connection from the URL's address.
+`subscribe()`, and each `result()` that waits for its run to end, also checks
+that the slot still has the same primary, unless another one confirmed that
+within the last second, and opens again on the new primary if it does not.  A
+`result()` reads the run's state and output while its subscription opens, and
+when the run has already ended, it returns that outcome and drops the
+subscription, so it neither checks the primary nor fails when subscriptions
+fail.  Connections for commands open from the URL's address, or from the
+remembered nodes when the URL's address does not lead to the cluster.  So a
+running worker recovers when the URL's node leaves the cluster, whether that
+node stops or runs on without any slots, and when every node behind a managed
+service's discovery endpoint is replaced and the old ones stop.  It does not
+recover when the URL's node and every remembered node are gone.  A process that
+has never opened a subscription has no remembered nodes, so it opens every new
+connection from the URL's address.
 
 Each heartbeat of a worker, every 2 seconds by default, checks the slot's
 primary too.  When the worker's cancellation listener is not subscribed on that

@@ -337,6 +337,37 @@ async fn a_healthy_subscription_causes_no_read() {
     assert_eq!(cluster.owner(&docket).count("SUBSCRIBE"), 2);
 }
 
+/// A `result()` of a run that has ended drops the subscription it opened
+/// alongside its read, and that drop says nothing about the nodes, so the
+/// next subscription reads no topology.
+#[tokio::test]
+async fn the_result_of_an_ended_run_causes_no_read() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    docket.register(|_ctx, args: Echo| async move { Ok::<_, std::io::Error>(args.text) });
+    let finished = docket.add(Echo::new("done")).await.unwrap();
+    within(10, worker(&docket).run_until_finished())
+        .await
+        .unwrap();
+    let execution = docket.add(Noop).await.unwrap();
+    let reads = || {
+        let others = cluster.bystanders(&docket).chain([&cluster.url]);
+        others.map(|node| node.count("CLUSTER")).sum::<usize>()
+    };
+    drop(execution.subscribe().await.unwrap());
+    // The SUBSCRIBE waits, so the read finds the end first.
+    cluster.owner(&docket).hold("SUBSCRIBE");
+    assert_eq!(within(10, finished.result()).await.unwrap(), "done");
+    cluster.owner(&docket).release();
+    let before = reads();
+
+    let _events = execution.subscribe().await.unwrap();
+
+    assert_eq!(reads(), before);
+}
+
 /// The owner gets a third of the connection timeout, 3.3 seconds, which is
 /// longer than this caller waits.
 #[tokio::test]

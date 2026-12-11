@@ -219,8 +219,32 @@ async fn a_run_whose_state_is_not_text_reads_as_an_error() {
     assert!(!error.is_redis_unavailable());
     let error = within(5, execution.result()).await.unwrap_err();
     assert_eq!(error.to_string(), unreadable);
+    let error = within(5, execution.subscribe()).await.err().unwrap();
+    assert_eq!(error.to_string(), unreadable);
     let error = docket.execution("garbled").await.unwrap_err();
     assert_eq!(error.to_string(), unreadable);
+}
+
+/// A completed run whose stored result is not UTF-8 text, as a pickled
+/// result that pydocket stores is, has a result that cannot be read.
+#[tokio::test]
+async fn a_completed_run_whose_result_is_not_text_reads_as_an_error() {
+    let docket = docket().await;
+    let execution = echo_with_a_normal_task(&docket).await;
+    within(10, worker(&docket).run_until_finished())
+        .await
+        .unwrap();
+    let mut redis = docket.redis().await.unwrap();
+    let results = docket_key(&docket, &format!("results:{}", execution.key()));
+    let () = redis.set(results, PICKLED).await.unwrap();
+
+    let error = within(5, execution.result()).await.unwrap_err();
+
+    assert!(matches!(error, docket::Error::Redis(_)), "{error}");
+    assert!(
+        error.to_string().contains("Cannot convert from UTF-8"),
+        "{error}"
+    );
 }
 
 /// A runs hash whose `error` field, left by an earlier run, is not UTF-8 text

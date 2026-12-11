@@ -1,6 +1,7 @@
 //! Opens a subscription on whatever kind of server a backend has.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use redis::aio::PubSub;
 use redis::{Client, ErrorKind, RedisError, RedisResult};
@@ -17,19 +18,40 @@ enum Opened {
 
 /// An open that has not finished.  Dropping it expires the topology that the
 /// open used, whether the open failed or its caller stopped waiting: a
-/// caller's own timeout can be shorter than the time a lost node gets.
+/// caller's own timeout can be shorter than the time a lost node gets.  A
+/// caller that stopped waiting because it no longer needs the subscription
+/// says so with [`Unneeded`], and then the drop expires nothing.
 struct Attempt {
     /// `None` on anything but a cluster, and once the subscription is open.
     topology: Option<Arc<Topology>>,
     /// What the choice of node rests on.
     route: Route,
+    unneeded: Unneeded,
 }
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        if let Some(topology) = &self.topology {
+        if let Some(topology) = &self.topology
+            && !self.unneeded.is_set()
+        {
             topology.expire(self.route.reads);
         }
+    }
+}
+
+/// Set by a caller before it drops an open whose subscription it no longer
+/// needs, so that the drop says nothing about the node the open was waiting
+/// on.
+#[derive(Clone, Default)]
+pub(crate) struct Unneeded(Arc<AtomicBool>);
+
+impl Unneeded {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -49,23 +71,40 @@ impl Backend {
     /// On a cluster, a subscription that doesn't open, or that Redis drops
     /// later, makes the next one read the cluster's topology again.
     pub async fn subscribe(&self, topics: Topics) -> RedisResult<Subscription> {
-        self.subscribe_with(topics, true).await
+        self.subscribe_with(topics, true, Unneeded::default()).await
+    }
+
+    /// Subscribes to `topics` as [`Backend::subscribe`] does, for a caller
+    /// that sets `unneeded` before it drops the open.
+    pub async fn subscribe_unless(
+        &self,
+        topics: Topics,
+        unneeded: Unneeded,
+    ) -> RedisResult<Subscription> {
+        self.subscribe_with(topics, true, unneeded).await
     }
 
     /// Subscribes to `topics` as [`Backend::subscribe`] does, but on a cluster
     /// only on the slot's owner: when it doesn't open, this fails, rather than
     /// open on the URL's address.
     pub async fn subscribe_on_owner(&self, topics: Topics) -> RedisResult<Subscription> {
-        self.subscribe_with(topics, false).await
+        self.subscribe_with(topics, false, Unneeded::default())
+            .await
     }
 
-    async fn subscribe_with(&self, topics: Topics, fallback: bool) -> RedisResult<Subscription> {
+    async fn subscribe_with(
+        &self,
+        topics: Topics,
+        fallback: bool,
+        unneeded: Unneeded,
+    ) -> RedisResult<Subscription> {
         let mut attempt = Attempt {
             topology: match &self.kind {
                 Kind::Cluster { topology, .. } => Some(Arc::clone(topology)),
                 _ => None,
             },
             route: Route::default(),
+            unneeded,
         };
         // Boxed because it is large, and an application's future that waits
         // for a result holds it.

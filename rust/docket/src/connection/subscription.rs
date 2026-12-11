@@ -38,6 +38,7 @@ use super::topology::Topology;
 use super::{Checked, Settings, credentials};
 
 mod open;
+pub(crate) use open::Unneeded;
 #[cfg(test)]
 mod tests;
 
