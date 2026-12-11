@@ -37,6 +37,7 @@ from uncalled_for.introspection import (
 )
 
 from . import _unpickling as unpickling
+from ._exception_text import exception_message
 from ._execution_arguments import bind_task_arguments, shown_arguments
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
 from ._execution_result import read_outcome
@@ -94,7 +95,7 @@ def pickle_exception(exception: BaseException) -> bytes:
         return cloudpickle.dumps(
             UnpicklableException(
                 type(exception).__name__,
-                str(exception),
+                exception_message(exception),
                 "".join(traceback.format_exception(exception)),
             )
         )
