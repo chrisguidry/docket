@@ -689,7 +689,8 @@ class Worker:
             for task in completed_tasks:
                 message_id = active_tasks.pop(task)
                 execution = task_executions.pop(task)
-                self._tasks_by_key.pop(execution.key, None)
+                if self._tasks_by_key.get(execution.key) is task:
+                    del self._tasks_by_key[execution.key]
                 cancelled_by_docket = task in self._cancelled_by_docket
                 self._cancelled_by_docket.discard(task)
                 if task.cancelled():
