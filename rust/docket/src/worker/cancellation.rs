@@ -187,3 +187,32 @@ async fn forget_waiter(docket: &crate::Docket, key: &str) -> Result<()> {
         .cancel(&format!("{}{key}", crate::behaviors::SAFEGUARD_PREFIX))
         .await
 }
+
+#[cfg(all(test, feature = "memory"))]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{overlap, subscribe};
+    use crate::Docket;
+    use crate::worker::Worker;
+    use crate::worker::session::Shared;
+
+    /// A cluster test can't control whether the old primary's late message
+    /// arrives before or after the new subscription is confirmed, so this
+    /// test delivers one to the old subscription during the overlap.
+    #[tokio::test]
+    async fn the_old_subscription_stops_a_task_during_the_overlap() {
+        let docket = Docket::connect("overlap", "memory://cancellation-overlap")
+            .await
+            .unwrap();
+        let settings = Worker::new(docket.clone()).settings;
+        let worker = Shared::new(docket.clone(), settings, docket.limit_runs(&HashMap::new()));
+        let active = worker.start("1-0", "the-task");
+        let old = subscribe(&worker).await.unwrap();
+
+        docket.cancel("the-task").await.unwrap();
+        overlap(&worker, old).await;
+
+        assert!(active.cancel.is_cancelled());
+    }
+}

@@ -264,17 +264,10 @@ async fn a_worker_stops_when_its_shutdown_completes() {
         .unwrap();
 }
 
-/// A port that nothing listens on.  The servers listen on every address,
-/// and the tests reach them on the loopback one.
-#[cfg(feature = "memory")]
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
+/// The servers listen on every address, and the tests reach them on the
+/// loopback one.  The tests ask for port 0, so that the system picks each
+/// server's port as the server binds it: a port picked before then can be
+/// taken by then, even by the other server.
 #[cfg(feature = "memory")]
 async fn get(port: u16) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -291,24 +284,24 @@ async fn get(port: u16) -> String {
 #[cfg(feature = "memory")]
 #[tokio::test]
 async fn serves_a_healthcheck_and_the_metrics_it_installed() {
-    let (healthcheck, metrics) = (free_port(), free_port());
     let args = parse(&[
         "--url",
         "memory://cli-servers",
         "--healthcheck-port",
-        &healthcheck.to_string(),
+        "0",
         "--metrics-port",
-        &metrics.to_string(),
+        "0",
     ]);
     let _docket = args.docket().await.unwrap();
-    let _servers = args.servers().await.unwrap();
+    let servers = args.servers().await.unwrap();
+    let (healthcheck, metrics) = (servers.healthcheck_port, servers.metrics_port);
     opentelemetry::global::meter("cli-test")
         .u64_counter("cli_scrapes")
         .build()
         .add(1, &[]);
 
-    let health = get(healthcheck).await;
-    let page = get(metrics).await;
+    let health = get(healthcheck.unwrap()).await;
+    let page = get(metrics.unwrap()).await;
 
     assert!(health.contains("Content-Type: text/plain\r\n"), "{health}");
     assert!(health.ends_with("\r\n\r\nOK"), "{health}");
@@ -322,14 +315,14 @@ async fn serves_a_healthcheck_and_the_metrics_it_installed() {
 #[cfg(feature = "memory")]
 #[tokio::test]
 async fn the_servers_stop_when_they_drop() {
-    let healthcheck = free_port();
     let args = parse(&[
         "--url",
         "memory://cli-servers-drop",
         "--healthcheck-port",
-        &healthcheck.to_string(),
+        "0",
     ]);
     let servers = args.servers().await.unwrap();
+    let healthcheck = servers.healthcheck_port.unwrap();
     assert!(get(healthcheck).await.ends_with("OK"));
 
     drop(servers);
@@ -355,9 +348,9 @@ async fn runs_a_worker_with_its_servers() {
         "memory://cli-run-servers",
         "--until-finished",
         "--healthcheck-port",
-        &free_port().to_string(),
+        "0",
         "--metrics-port",
-        &free_port().to_string(),
+        "0",
     ]);
     let docket = args.docket().await.unwrap();
     args.run(&docket).await.unwrap();
