@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import functools
 from typing import Any, Container, Iterable
 
 from redis.asyncio.cluster import ClusterNode
+from redis.asyncio.connection import Connection
 from redis.cluster import REDIS_CLUSTER_HASH_SLOTS
-from redis.exceptions import ConnectionError, RedisError
+from redis.exceptions import ConnectionError, RedisError, TimeoutError
 from redis.utils import str_if_bytes
 
 # The hosts in a CLUSTER SLOTS reply that mean the host that sent it
@@ -41,8 +43,44 @@ def primaries_in(slots: Slots) -> dict[int, str]:
     return {slot: nodes[0].name for slot, nodes in slots.items()}
 
 
+class ReadsWithin(Connection):
+    """A connection that waits at most ``read_limit`` seconds for each reply.
+
+    redis-py's own ``socket_timeout`` would set the same limit, but redis-py
+    also bounds each write by it with ``asyncio.wait_for``.  On Python 3.11,
+    ``wait_for`` drops a cancel that arrives as the write finishes
+    (python/cpython#86296), and a worker stops on SIGTERM by cancelling its
+    task: a worker that lost that cancel during a topology read would keep
+    retrying instead of stopping.  ``asyncio.timeout`` keeps the cancel.
+    """
+
+    def __init__(self, *, read_limit: float | None = None, **options: Any) -> None:
+        super().__init__(**options)
+        self.read_limit = read_limit
+
+    async def read_response(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            async with asyncio.timeout(self.read_limit):
+                return await super().read_response(*args, **kwargs)
+        except builtins.TimeoutError as error:
+            # The error redis-py raises when its socket_timeout runs out, which
+            # every caller of a topology read already handles.
+            raise TimeoutError(f"Timeout reading from {self._host_error()}") from error
+
+
+@functools.cache
+def reading_within(connection_class: type[Connection]) -> type[ReadsWithin]:
+    """``connection_class``, waiting at most ``read_limit`` seconds for each
+    reply."""
+    name = f"{ReadsWithin.__name__}{connection_class.__name__}"
+    return type(name, (ReadsWithin, connection_class), {})
+
+
 class TopologyNode(ClusterNode):
     """A node to ask for the topology.
+
+    It waits at most ``limit`` seconds to connect, and as long again for each
+    reply.
 
     It puts its own host in place of each host that means "the one you asked".
     No redis-py version does that for a wildcard address, and older ones don't
@@ -52,6 +90,24 @@ class TopologyNode(ClusterNode):
     can read the topology again later from the same nodes, and a credential
     rotation doesn't reach them.
     """
+
+    def __init__(
+        self,
+        host: str,
+        port: str | int,
+        *,
+        limit: float | None = None,
+        connection_class: type[Connection] = Connection,
+        **options: Any,
+    ) -> None:
+        options = {
+            **options,
+            "read_limit": limit,
+            "socket_timeout": None,
+            "socket_connect_timeout": limit,
+        }
+        connection_class = reading_within(connection_class)
+        super().__init__(host, port, connection_class=connection_class, **options)
 
     async def execute_command(self, *args: Any, **kwargs: Any) -> Any:
         try:
