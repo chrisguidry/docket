@@ -33,6 +33,7 @@ pub(crate) struct Delivery {
     pub message: crate::execution::Message,
     pub redelivered: bool,
     pub redelivery_timeout: std::time::Duration,
+    pub scheduling_resolution: std::time::Duration,
 }
 
 pub(crate) struct Run {

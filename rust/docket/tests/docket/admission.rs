@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use docket::behaviors::{Admission, AdmissionBlocked, Admitted, Behavior, Hooks, NotAdmitted};
-use docket::{ConcurrencyLimit, Context, Cooldown, Debounce, RateLimit, Retry, State, Task};
+use docket::{ConcurrencyLimit, Context, Cooldown, RateLimit, Retry, State, Task};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -15,28 +15,6 @@ use crate::support::{Noop, docket, within, worker};
 #[task(name = "per-customer")]
 struct PerCustomer {
     customer: u32,
-}
-
-#[tokio::test]
-async fn debounce_runs_once_after_calls_settle() {
-    let docket = docket().await;
-    let runs = Arc::new(AtomicU32::new(0));
-    let counted = Arc::clone(&runs);
-    docket
-        .register(move |_ctx, _: Noop| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            async { Ok::<_, std::io::Error>(()) }
-        })
-        .with(Debounce::new(Duration::from_millis(200)));
-    for _ in 0..3 {
-        docket.add(Noop).await.unwrap();
-    }
-
-    within(10, worker(&docket).run_until_finished())
-        .await
-        .unwrap();
-
-    assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

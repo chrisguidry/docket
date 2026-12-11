@@ -53,6 +53,26 @@ impl<T: Task> Behavior<T> for Debounce {
     }
 }
 
+/// How long a debounce's keys last after each call: ten settles, unless ten
+/// settles are shorter than the winner's trip through the queue.
+///
+/// The winner comes back after its settle, once a worker moves it from the
+/// queue, which takes up to one pass of a worker's scheduler.  Every worker
+/// moves due tasks, so the admitting worker's own resolution bounds that
+/// pass.  If the keys expired before the winner came back, it would win
+/// again and reschedule itself without ever running.  Ten settles cover that
+/// trip whenever nine settles reach one pass, and then the keys last exactly
+/// ten settles.  Only below that do they last the settle plus four passes,
+/// which leaves room for a busy worker.
+pub(crate) fn ttl_ms(settle_ms: i64, scheduling_resolution: Duration) -> i64 {
+    let resolution_ms = i64::try_from(scheduling_resolution.as_millis()).unwrap_or(i64::MAX);
+    if settle_ms.saturating_mul(9) >= resolution_ms {
+        settle_ms.saturating_mul(10)
+    } else {
+        settle_ms.saturating_add(resolution_ms.saturating_mul(4))
+    }
+}
+
 const PROCEED: i64 = 1;
 const RESCHEDULE: i64 = 2;
 
@@ -70,7 +90,7 @@ impl Admission for Debounce {
             execution_key: ctx.key().to_owned(),
             settle_ms,
             now_ms: millis(ctx.docket().now()),
-            ttl_ms: settle_ms.saturating_mul(10),
+            ttl_ms: ttl_ms(settle_ms, ctx.delivery().scheduling_resolution),
         }
         .call();
         match super::run_script::<(i64, i64)>(ctx.docket(), &call).await {
