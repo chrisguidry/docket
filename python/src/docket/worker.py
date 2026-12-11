@@ -690,6 +690,8 @@ class Worker:
             for task in completed_tasks:
                 message_id = active_tasks.pop(task)
                 execution = task_executions.pop(task)
+                # A replacement or a perpetual task's next run may hold this
+                # key's entry by now, and docket.cancel() finds that run by it.
                 if self._tasks_by_key.get(execution.key) is task:
                     del self._tasks_by_key[execution.key]
                 cancelled_by_docket = task in self._cancelled_by_docket

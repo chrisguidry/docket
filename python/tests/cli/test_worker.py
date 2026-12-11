@@ -131,6 +131,7 @@ async def test_reload_rejects_until_finished() -> None:
     assert "--reload cannot be used with --until-finished" in result.output
 
 
+@pytest.mark.timeout(150)
 async def test_reload_imports_updated_tasks(tmp_path: Path) -> None:
     module = tmp_path / "dev_tasks.py"
     module.write_text("async def before(): pass\ntasks = [before]\n")
@@ -158,8 +159,11 @@ async def test_reload_imports_updated_tasks(tmp_path: Path) -> None:
     stdout = proc.stdout
     output: list[str] = []
 
+    # Each wait spans starting Python and importing docket in a new process,
+    # which takes up to 13 seconds with a fifth of a CPU, so these waits and
+    # the test's own timeout leave room for a slow runner.
     async def wait_for_log(message: str) -> None:
-        async with asyncio.timeout(8):
+        async with asyncio.timeout(45):
             while True:
                 line = await stdout.readline()
                 assert line, "".join(output)
@@ -180,7 +184,7 @@ async def test_reload_imports_updated_tasks(tmp_path: Path) -> None:
         await wait_for_log("* edited()")
     finally:
         proc.send_signal(signal.SIGINT)
-        remainder, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+        remainder, _ = await asyncio.wait_for(proc.communicate(), timeout=45)
 
     logs = "".join(output) + remainder.decode()
     assert proc.returncode == 0, logs

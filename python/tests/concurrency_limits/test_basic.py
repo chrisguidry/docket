@@ -10,6 +10,7 @@ from docket import (
 )
 
 from tests.concurrency_limits.overlap import assert_no_overlaps, assert_some_overlap
+from tests.conftest import wait_until
 
 
 async def test_basic_concurrency_limit(docket: Docket, worker: Worker):
@@ -43,36 +44,34 @@ async def test_basic_concurrency_limit(docket: Docket, worker: Worker):
 
 async def test_per_task_concurrency_limit(docket: Docket, worker: Worker):
     """Test concurrency limit without argument_name limits the task itself."""
-    execution_intervals: list[tuple[float, float]] = []
+    running = 0
+    most_running = 0
+    finished = 0
+    slot_holders_may_finish = asyncio.Event()
 
     async def limited_task(
         task_id: int,
         concurrency: ConcurrencyLimit = ConcurrencyLimit(max_concurrent=2),
     ):
-        start = time.monotonic()
-        await asyncio.sleep(0.05)
-        end = time.monotonic()
-        execution_intervals.append((start, end))
+        nonlocal running, most_running, finished
+        running += 1
+        most_running = max(most_running, running)
+        await slot_holders_may_finish.wait()
+        running -= 1
+        finished += 1
 
-    # Schedule 4 tasks
     for i in range(4):
         await docket.add(limited_task)(task_id=i)
 
-    await worker.run_until_finished()
+    # The first two runs hold their slots until the test sees both running,
+    # so only the limit keeps the other two from starting alongside them.
+    run = asyncio.create_task(worker.run_until_finished())
+    await wait_until(lambda: running >= 2, description="two runs holding slots")
+    slot_holders_may_finish.set()
+    await asyncio.wait_for(run, timeout=10)
 
-    assert len(execution_intervals) == 4
-
-    # With max_concurrent=2, we should see overlapping pairs but not all 4 at once
-    # Sort by start time
-    intervals = sorted(execution_intervals)
-
-    # First two should overlap (started together)
-    assert_some_overlap([intervals[0], intervals[1]], "first batch tasks")
-
-    # Third task should start after one of the first two finishes
-    # (it can't start until a slot is free)
-    first_batch_end = min(intervals[0][1], intervals[1][1])
-    assert intervals[2][0] >= first_batch_end - 0.01  # small tolerance
+    assert finished == 4
+    assert most_running == 2
 
 
 async def test_concurrency_limit_single_argument(docket: Docket, worker: Worker):
