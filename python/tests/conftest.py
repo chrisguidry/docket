@@ -18,7 +18,7 @@ import pytest
 from docket import Docket, Worker
 from docket._redis import RedisConnection
 from docket.strikelist import StrikeList
-from tests._cluster_processes import clusters_container
+from tests._cluster_processes import clusters_container, spare_clusters
 from tests._container import (
     ACL_ENABLED,
     ACLCredentials,
@@ -256,8 +256,9 @@ def redis_server(
 @pytest.fixture(scope="session", autouse=True)
 def remove_clusters_container() -> Generator[None, None, None]:
     """Remove the container that own_cluster's clusters run in, if any test
-    started one."""
+    started one, once the spare clusters starting there have stopped."""
     yield
+    spare_clusters.close()
     clusters_container.remove()
 
 

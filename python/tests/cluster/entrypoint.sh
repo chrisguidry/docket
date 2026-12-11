@@ -16,7 +16,10 @@ done
 CLUSTER_DIR=${CLUSTER_DIR:-/data}
 
 # Generate Redis configs at runtime.  Every node announces 127.0.0.1, which
-# a node with no peers would not learn otherwise.
+# a node with no peers would not learn otherwise.  A primary sends a new
+# replica its data as soon as the replica asks, instead of waiting five
+# seconds for other replicas to ask too, which every cluster with replicas
+# would wait out before its tests could start.
 for port in "${PORTS[@]}"; do
     mkdir -p "$CLUSTER_DIR/$port"
     cat > "$CLUSTER_DIR/$port/node.conf" << EOF2
@@ -28,6 +31,7 @@ cluster-enabled yes
 cluster-config-file nodes.conf
 cluster-node-timeout 5000
 cluster-announce-ip 127.0.0.1
+repl-diskless-sync-delay 0
 EOF2
 done
 

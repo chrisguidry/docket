@@ -18,7 +18,7 @@ from redis.backoff import NoBackoff
 from redis.crc import key_slot
 from redis.exceptions import ConnectionError, ResponseError, TimeoutError
 
-from tests._cluster_processes import ClusterProcesses
+from tests._cluster_processes import spare_clusters
 from tests._container import ACL_ENABLED, CLUSTER_ENABLED, wait_for_cluster
 
 needs_own_cluster = pytest.mark.skipif(
@@ -88,6 +88,20 @@ class Node:
 
         await wait_for(cluster_is_ok, timeout=30, description="cluster_state:ok")
 
+    async def cluster_view(self) -> frozenset[tuple[str, ...]]:
+        """Each node that this node is connected to, or is, with its role, its
+        primary, its config epoch, and its slots.  It leaves out a node in a
+        handshake, or one that it takes to be down."""
+        view: set[tuple[str, ...]] = set()
+        nodes = (await self.client.execute_command("CLUSTER", "NODES")).decode()
+        for line in nodes.splitlines():
+            node_id, _, flags, primary, _, _, epoch, link, *slots = line.split()
+            flags = set(flags.split(",")) - {"myself"}
+            if link != "connected" or flags & {"handshake", "fail?", "fail", "noaddr"}:
+                continue
+            view.add((node_id, *sorted(flags), primary, epoch, *slots))
+        return frozenset(view)
+
     async def topology_reads(self) -> int:
         """How many times clients have sent this node CLUSTER SLOTS."""
         stats = await self.client.info("commandstats")
@@ -138,9 +152,11 @@ class Cluster:
 @asynccontextmanager
 async def own_cluster(nodes: int, replicas: int) -> AsyncGenerator[Cluster, None]:
     """A cluster of new processes, in a container that this test process's
-    clusters share.  With one replica per primary, the primaries are the first
+    clusters share.  It is a spare cluster when one of its shape has already
+    started, and a new one otherwise.  With one replica per primary, the primaries are the first
     half of its nodes."""
-    processes = ClusterProcesses(nodes, replicas)
+    starting = spare_clusters.take(nodes, replicas)
+    processes = starting.processes
     cluster_nodes: list[Node] = []
     primaries = nodes // (replicas + 1)
 
@@ -157,11 +173,18 @@ async def own_cluster(nodes: int, replicas: int) -> AsyncGenerator[Cluster, None
                 return False
         return True
 
+    async def every_node_agrees() -> bool:
+        views = {await node.cluster_view() for node in cluster_nodes}
+        return len(views) == 1 and len(views.pop()) == len(cluster_nodes)
+
     try:
-        ports = await asyncio.to_thread(processes.start)
+        ports = await asyncio.wrap_future(starting.ports)
         cluster_nodes.extend(Node(port) for port in ports)
         await asyncio.to_thread(wait_for_cluster, ports[0])
         await wait_for(replicas_in_sync, timeout=60, description="replicas to sync")
+        # Until then, a failover can reach a node that knows the old primary
+        # gave up its slots and not yet that the new one took them.
+        await wait_for(every_node_agrees, timeout=30, description="every node to agree")
         await all_serve(cluster_nodes)
         yield Cluster(cluster_nodes, pause, stop)
     finally:
@@ -169,7 +192,7 @@ async def own_cluster(nodes: int, replicas: int) -> AsyncGenerator[Cluster, None
             for node in cluster_nodes:
                 await node.client.aclose()
         finally:
-            await asyncio.to_thread(processes.close)
+            await asyncio.to_thread(starting.close)
 
 
 class Forwarder:
