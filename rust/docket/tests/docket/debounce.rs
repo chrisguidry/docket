@@ -44,6 +44,10 @@ struct Numbered {
 }
 
 /// The first call becomes the winner, and the calls after it are dropped.
+///
+/// The worker runs one task at a time, so it admits the calls in the order
+/// they were added.  With more, the three admissions race, and whichever
+/// reaches Redis first wins.
 #[tokio::test]
 async fn a_burst_runs_once_as_its_first_call() {
     let docket = docket().await;
@@ -59,7 +63,7 @@ async fn a_burst_runs_once_as_its_first_call() {
         docket.add(Numbered { n }).await.unwrap();
     }
 
-    within(10, worker(&docket).run_until_finished())
+    within(10, worker(&docket).concurrency(1).run_until_finished())
         .await
         .unwrap();
 

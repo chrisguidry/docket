@@ -176,8 +176,13 @@ async def test_a_short_settle_fires_on_a_worker_with_default_intervals(
     assert results == ["executed"]
 
 
-async def test_a_burst_runs_once_as_its_first_call(docket: Docket, worker: Worker):
-    """The first call becomes the winner, and the calls after it are dropped."""
+async def test_a_burst_runs_once_as_its_first_call(docket: Docket):
+    """The first call becomes the winner, and the calls after it are dropped.
+
+    The worker runs one task at a time, so it admits the calls in the order
+    they were added.  With more, the three admissions race, and whichever
+    reaches Redis first wins.
+    """
     ran: list[int] = []
 
     async def debounced_task(
@@ -188,7 +193,13 @@ async def test_a_burst_runs_once_as_its_first_call(docket: Docket, worker: Worke
     for n in (1, 2, 3):
         await docket.add(debounced_task)(n)
 
-    await worker.run_until_finished()
+    async with Worker(
+        docket,
+        concurrency=1,
+        minimum_check_interval=timedelta(milliseconds=5),
+        scheduling_resolution=timedelta(milliseconds=5),
+    ) as worker:
+        await worker.run_until_finished()
 
     assert ran == [1]
 
