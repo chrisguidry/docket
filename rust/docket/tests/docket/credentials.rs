@@ -15,7 +15,7 @@ use crate::support::{Echo, proxy, url, within, worker};
 
 /// Gives one set of credentials and keeps the stream open, the way a
 /// provider for tokens that never expire would.
-struct Fixed(BasicAuth);
+pub struct Fixed(BasicAuth);
 
 impl StreamingCredentialsProvider for Fixed {
     fn subscribe(
@@ -28,7 +28,7 @@ impl StreamingCredentialsProvider for Fixed {
 /// The test URL without its credentials, and a provider that gives them.
 /// Without credentials in the URL, the provider gives the default user,
 /// which takes any password on a server with none.
-fn split(url: &str) -> (String, Fixed) {
+pub fn split(url: &str) -> (String, Fixed) {
     let (scheme, rest) = url.split_once("://").unwrap();
     match rest.split_once('@') {
         Some((userinfo, host)) => {
@@ -351,33 +351,6 @@ async fn a_worker_with_refused_credentials_retries_until_the_server_takes_them()
 
     let execution = docket.add(Echo::new("late")).await.unwrap();
     assert_eq!(within(10, execution.result()).await.unwrap(), "late");
-    running.abort();
-}
-
-/// A server without HELLO repeats its arguments in the error, and those are
-/// the provider's credentials.
-#[rstest::rstest]
-#[case::redis_7_and_later("'3' 'AUTH' 'bob' 'hunter2' ")]
-#[case::redis_6("`3`, `AUTH`, `bob`, `hunter2`, ")]
-#[tokio::test]
-async fn the_cancel_listener_logs_no_credentials_that_redis_repeats(#[case] arguments: &str) {
-    let (logs, _guard) = Logs::capture();
-    let Some(proxy) = proxy().await else { return };
-    let (url, provider) = split(&proxy.url());
-    let error = format!("ERR unknown command 'HELLO', with args beginning with: {arguments}");
-    proxy.always_fail_with("HELLO", &error);
-    let docket = Docket::builder(format!("docket-test-{}", uuid::Uuid::now_v7()), url)
-        .credentials_provider(provider)
-        .connect()
-        .await
-        .unwrap();
-
-    let running = tokio::spawn(worker(&docket).run_forever());
-
-    logs.wait_for("Redis error in cancellation listener, reconnecting... error=")
-        .await;
-    assert!(logs.contains("unknown command 'HELLO'"));
-    assert!(!logs.contains("hunter2"));
     running.abort();
 }
 

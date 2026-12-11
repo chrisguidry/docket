@@ -334,7 +334,10 @@ async fn most_complete(
                 let most = best.as_ref().map_or(0, |best| best.covered);
                 best = Some(known).filter(|known| known.covered > most).or(best);
             }
-            Err(error) => tracing::debug!(%error, "a cluster node gave no topology"),
+            Err(error) => {
+                let error = super::without_repeated_arguments(error);
+                tracing::debug!(%error, "a cluster node gave no topology");
+            }
         }
     }
     best

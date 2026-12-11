@@ -67,7 +67,7 @@ async fn subscribe_on_owner(worker: &Shared) -> Result<Subscription, String> {
     let docket = &worker.docket;
     let topics = Topics::Pattern(docket.keys().cancel_pattern());
     let subscribed = docket.backend().subscribe_on_owner(topics).await;
-    subscribed.map_err(|error| reason(&error.to_string()).to_owned())
+    subscribed.map_err(|error| error.to_string())
 }
 
 /// Stops the tasks that `pubsub` names, until Redis drops it or a heartbeat
@@ -138,17 +138,9 @@ async fn cancel(worker: &Shared, message: &Msg) {
     }
 }
 
-/// `error` without the arguments that Redis repeats when it does not know a
-/// command, because those of HELLO are the credentials.
-fn reason(error: &str) -> &str {
-    let error = error.split(", with args beginning with").next();
-    error.unwrap_or_default()
-}
-
 /// Counts and logs a lost subscription, then waits before the next one.
 async fn reconnect(worker: &Shared, error: &str) {
     worker.disrupted();
-    let error = reason(error);
     tracing::warn!(%error, "Redis error in cancellation listener, reconnecting...");
     tokio::time::sleep(RETRY_DELAY).await;
 }
