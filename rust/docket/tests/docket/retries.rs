@@ -157,6 +157,43 @@ fn explode() -> Result<(), std::io::Error> {
     panic!("the handler blew up")
 }
 
+/// An error whose `Display` fails, by returning an error or by panicking, as
+/// a buggy one can.
+#[derive(Debug)]
+struct Unprintable {
+    panics: bool,
+}
+
+impl std::fmt::Display for Unprintable {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        assert!(!self.panics, "the error's Display blew up");
+        Err(std::fmt::Error)
+    }
+}
+
+impl std::error::Error for Unprintable {}
+
+/// The run fails with the text that pydocket stores for an exception whose
+/// `__str__` raises, and the worker goes on.
+#[rstest::rstest]
+#[case::returns_an_error(false)]
+#[case::panics(true)]
+#[tokio::test]
+async fn a_handler_error_that_cannot_be_displayed_fails_the_task(#[case] panics: bool) {
+    let docket = docket().await;
+    docket.register(move |_ctx, _: Noop| async move { Err::<(), _>(Unprintable { panics }) });
+    let execution = docket.add(Noop).await.unwrap();
+
+    let finished = within(10, worker(&docket).run_until_finished()).await;
+
+    let status = execution.status().await.unwrap().unwrap();
+    assert_eq!(
+        (status.state, status.error.as_deref()),
+        (State::Failed, Some("<exception str() failed>"))
+    );
+    finished.unwrap();
+}
+
 #[tokio::test]
 async fn retry_waits_its_delay_between_attempts() {
     let docket = docket().await;
@@ -346,4 +383,26 @@ async fn a_retry_runs_again_after_a_replacement_that_already_finished() {
         .map(|(round, attempt)| (round.as_str(), *attempt))
         .collect();
     assert_eq!(rounds, [("first", 1), ("replacement", 1), ("first", 2)]);
+}
+
+/// A handler that is a plain function returning `std::future::ready(...)`,
+/// as `failing` above is, does its work when the worker calls it, before the
+/// future exists.
+#[tokio::test]
+async fn a_handler_that_panics_before_its_future_fails_the_task() {
+    let docket = docket().await;
+    docket.register(|_ctx, _: Noop| std::future::ready(explode()));
+    let execution = docket.add(Noop).await.unwrap();
+
+    let finished = within(10, worker(&docket).run_until_finished()).await;
+
+    let status = execution.status().await.unwrap().unwrap();
+    assert_eq!(
+        (status.state, status.error.as_deref()),
+        (
+            State::Failed,
+            Some("the task's handler panicked: the handler blew up")
+        )
+    );
+    finished.unwrap();
 }
