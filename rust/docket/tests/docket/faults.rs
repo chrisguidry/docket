@@ -242,6 +242,38 @@ async fn a_docket_that_keeps_nothing_reports_a_refused_delete() {
     assert!(error.to_string().contains("injected failure"), "{error}");
 }
 
+/// A run that ends while `result()` waits on its events has its result read
+/// after the terminal event, and that read can fail.
+#[tokio::test]
+async fn a_waiting_result_reports_a_failed_read_of_the_result() {
+    let Some(proxy) = proxy().await else { return };
+    let docket = docket_through(&proxy).await;
+    docket.register(|_ctx, args: Echo| async move { Ok::<_, std::io::Error>(args.text) });
+    let execution = docket
+        .add(Echo::new("later"))
+        .after(Duration::from_millis(200))
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(async move { execution.result().await });
+    // The wait reads the run's state and progress as it subscribes, and both
+    // again once Redis confirms the subscription, so a fourth read means that
+    // it is open.
+    within(10, async {
+        while proxy.count("HGETALL") < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    proxy.fail("GET", 1);
+    within(10, worker(&docket).run_until_finished())
+        .await
+        .unwrap();
+
+    let error = within(10, waiting).await.unwrap().unwrap_err();
+    assert!(error.to_string().contains("injected failure"), "{error}");
+}
+
 #[tokio::test]
 async fn a_waiting_result_subscribes_again_when_its_subscription_drops() {
     let Some(proxy) = proxy().await else { return };
@@ -253,11 +285,13 @@ async fn a_waiting_result_subscribes_again_when_its_subscription_drops() {
         .await
         .unwrap();
     let waiting = tokio::spawn(async move { execution.result().await });
-    // The wait reads the run's state once Redis confirms the subscription.
+    // The wait reads the run's state and progress as it subscribes, and both
+    // again once Redis confirms the subscription, so a fourth read means that
+    // it is open.
     // Dropping the connection while the SUBSCRIBE waits for its reply fails
     // the subscribe itself, which is not what this test is about.
     within(10, async {
-        while proxy.count("HGETALL") == 0 {
+        while proxy.count("HGETALL") < 4 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

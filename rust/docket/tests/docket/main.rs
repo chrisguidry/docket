@@ -27,6 +27,7 @@ mod context;
 mod credentials;
 mod cron;
 mod direct_calls;
+mod ended_runs;
 mod events;
 mod faults;
 mod logs;

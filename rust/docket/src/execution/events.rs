@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::{State, Status, progress, runs_text};
 use crate::Timestamp;
-use crate::connection::{Topics, with_slots};
+use crate::connection::{Topics, Unneeded, with_slots};
 use crate::docket::Docket;
 use crate::error::{Error, Result};
 
@@ -95,14 +95,19 @@ impl Stream for Events {
 /// What Redis holds about a run: its state, and its progress.
 type Saved = (HashMap<Vec<u8>, Vec<u8>>, HashMap<String, String>);
 
-pub(super) async fn subscribe(docket: &Docket, key: &str) -> Result<Events> {
+/// Follows the run of `key`.  A caller that can drop this before it finishes,
+/// because it no longer needs the events, sets `unneeded` first.
+pub(super) async fn subscribe(docket: &Docket, key: &str, unneeded: &Unneeded) -> Result<Events> {
     let keys = docket.keys();
     let topics = Topics::Channels(vec![keys.state(key), keys.progress(key)]);
     // At most two rounds: the second follows a slot that moved, and doesn't
     // check again.
     let mut check = true;
     let (pubsub, (runs, progress)) = loop {
-        let pubsub = docket.backend().subscribe(topics.clone()).await?;
+        let opening = docket
+            .backend()
+            .subscribe_unless(topics.clone(), unneeded.clone());
+        let pubsub = opening.await?;
         // Reading after the subscription is confirmed means no change can fall
         // between the read and the first message.
         let mut read = redis::pipe();

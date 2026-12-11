@@ -7,13 +7,17 @@ mod progress;
 mod tests;
 
 use std::collections::HashMap;
+use std::future::{Future, poll_fn};
 use std::marker::PhantomData;
+use std::pin::pin;
 
 use futures::StreamExt;
+use futures::future::maybe_done;
 use redis::{AsyncCommands, Value};
 use serde::de::DeserializeOwned;
 
 use crate::Timestamp;
+use crate::connection::Unneeded;
 use crate::docket::Docket;
 use crate::error::{Error, Result};
 use crate::wire::parse_iso;
@@ -277,7 +281,7 @@ impl<O> Execution<O> {
     /// an event.  A run whose record cannot be read returns
     /// [`Error::Undecodable`].
     pub async fn subscribe(&self) -> Result<Events> {
-        events::subscribe(&self.docket, &self.key).await
+        events::subscribe(&self.docket, &self.key, &Unneeded::default()).await
     }
 }
 
@@ -286,6 +290,11 @@ impl<O: DeserializeOwned> Execution<O> {
     /// returns [`Error::TaskFailed`], a cancelled one
     /// [`Error::TaskCancelled`], and one whose record cannot be read
     /// [`Error::Undecodable`].  Bound the wait with `tokio::time::timeout`.
+    ///
+    /// A task that has already ended returns after one round trip, without
+    /// waiting for a subscription, so it returns its outcome even while
+    /// subscriptions fail.  Otherwise this waits on the run's events, as
+    /// [`Execution::subscribe`] does.
     pub async fn result(&self) -> Result<O> {
         output(&self.docket, &self.key)
             .await
@@ -303,27 +312,99 @@ async fn status(docket: &Docket, key: &str) -> Result<Option<Status>> {
 
 /// Waits for the run of `key` to end, and returns its output.
 async fn output(docket: &Docket, key: &str) -> Result<serde_json::Value> {
-    // A subscription starts with the state as it is now, and the terminal
-    // event carries the state and its error, so the events alone decide.
-    // When Redis drops the subscription, the stream ends, and a new
-    // subscription reads the state afresh, so no change falls between them.
+    // Boxed, so that a result that waits holds none of the first round trip.
+    let mut events = match Box::pin(first(docket, key)).await {
+        First::Ended(status, stored) => {
+            return outcome(docket, key, status.state, status.error, Some(stored)).await;
+        }
+        First::Opened(opened) => opened?,
+    };
+    // The events alone decide from here: the terminal event carries the
+    // state and its error.  When Redis drops the subscription, the stream
+    // ends, and a new subscription reads the state afresh, so no change
+    // falls between them.
     loop {
-        let mut events = events::subscribe(docket, key).await?;
         while let Some(event) = events.next().await {
             if let Event::State(event) = event?
                 && event.state.is_terminal()
             {
-                return outcome(docket, key, event.state, event.error).await;
+                return outcome(docket, key, event.state, event.error, None).await;
             }
         }
+        events = events::subscribe(docket, key, &Unneeded::default()).await?;
     }
 }
 
+/// What the first round trip of a wait found.
+enum First {
+    /// The run had ended, with this status and this reply to the read of its
+    /// stored result.
+    Ended(Status, Value),
+    /// The run had not ended, and its subscription opened, or failed to.
+    Opened(Result<Events>),
+}
+
+/// Reads the state and output of the run of `key` while its subscription
+/// opens.
+async fn first(docket: &Docket, key: &str) -> First {
+    // A subscription's first event is the state as it is when the
+    // subscription opens, so a run that has already ended needs none: one
+    // round trip reads its state and the output it stored before it ended.
+    // The subscription opens at the same time, so a run that has not ended
+    // waits no longer than it would without the read, and one that has ended
+    // drops the subscription, whether it opened, failed, or is still opening.
+    let unneeded = Unneeded::default();
+    let mut opening = pin!(maybe_done(events::subscribe(docket, key, &unneeded)));
+    let mut reading = pin!(ended(docket, key));
+    let ended = poll_fn(|cx| {
+        let ended = reading.as_mut().poll(cx);
+        if ended.is_pending() {
+            // Done, the open keeps what it returned for later.
+            let _ = opening.as_mut().poll(cx);
+        }
+        ended
+    })
+    .await;
+    if let Some((status, stored)) = ended {
+        unneeded.set();
+        return First::Ended(status, stored);
+    }
+    opening.as_mut().await;
+    let opened = opening.as_mut().take_output();
+    First::Opened(opened.expect("the open has finished"))
+}
+
+/// The status of the run of `key`, and the reply to a read of its stored
+/// result, when the run has ended.  The reply can be an error, which matters
+/// only to a completed run.  A read that fails, or a state or progress record
+/// that can't be read, decides nothing, so that the subscription's own read
+/// reports it.
+async fn ended(docket: &Docket, key: &str) -> Option<(Status, Value)> {
+    let keys = docket.keys();
+    let (runs, progress, stored): (Value, Value, Value) = redis::pipe()
+        .hgetall(keys.runs(key))
+        .hgetall(keys.progress(key))
+        .get(keys.result(key))
+        .ignore_errors()
+        .query_async(&mut docket.handle())
+        .await
+        .ok()?;
+    // The subscription's read fails on a progress record it can't decode.
+    redis::from_redis_value::<HashMap<String, String>>(progress).ok()?;
+    let runs = redis::from_redis_value::<HashMap<Vec<u8>, Vec<u8>>>(runs).ok();
+    let text = runs.and_then(|runs| runs_text(runs).ok());
+    let status = text.and_then(|text| Status::from_hash(&text))?;
+    status.state.is_terminal().then_some((status, stored))
+}
+
+/// The output of a run that ended in `state`, from its `stored` result, or
+/// from a read when the caller has none.
 async fn outcome(
     docket: &Docket,
     key: &str,
     state: State,
     error: Option<String>,
+    stored: Option<Value>,
 ) -> Result<serde_json::Value> {
     match state {
         State::Cancelled => Err(Error::TaskCancelled {
@@ -334,7 +415,12 @@ async fn outcome(
             message: error.unwrap_or_else(|| "the task failed".to_owned()),
         }),
         _ => {
-            let stored: Option<String> = docket.handle().get(docket.keys().result(key)).await?;
+            let stored: Option<String> = match stored {
+                Some(stored) => stored.extract_error().and_then(|stored| {
+                    redis::from_redis_value(stored).map_err(redis::RedisError::from)
+                })?,
+                None => docket.handle().get(docket.keys().result(key)).await?,
+            };
             match stored {
                 Some(stored) => Ok(serde_json::from_str::<StoredResult>(&stored)?.ok),
                 None => Ok(serde_json::Value::Null),
