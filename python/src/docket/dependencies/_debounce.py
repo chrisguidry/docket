@@ -15,11 +15,36 @@ from typing import Any, Self
 
 from .._lua import Arg, Key, redis_script
 from .._redis import RedisClient
-from ._base import AdmissionBlocked, Dependency, current_docket, current_execution
+from ._base import (
+    AdmissionBlocked,
+    Dependency,
+    current_docket,
+    current_execution,
+    current_worker,
+)
 
 _ACTION_PROCEED = 1
 _ACTION_RESCHEDULE = 2
 _ACTION_DROP = 3
+
+
+def _ttl_ms(settle_ms: int, scheduling_resolution: timedelta) -> int:
+    """How long a debounce's keys last after each call: ten settles, unless
+    ten settles are shorter than the winner's trip through the queue.
+
+    The winner comes back after its settle, once a worker moves it from the
+    queue, which takes up to one pass of a worker's scheduler.  Every worker
+    moves due tasks, so the admitting worker's own resolution bounds that pass.
+    If the keys expired before the winner came back, it would win again and
+    reschedule itself without ever running.  Ten settles cover that trip
+    whenever nine settles reach one pass, and then the keys last exactly ten
+    settles.  Only below that do they last the settle plus four passes, which
+    leaves room for a busy worker.
+    """
+    resolution_ms = int(scheduling_resolution.total_seconds() * 1000)
+    if 9 * settle_ms >= resolution_ms:
+        return settle_ms * 10
+    return settle_ms + 4 * resolution_ms
 
 
 @redis_script
@@ -87,7 +112,7 @@ class Debounce(Dependency["Debounce"]):
 
         settle_ms = int(self.settle.total_seconds() * 1000)
         now_ms = int(time.time() * 1000)
-        ttl_ms = settle_ms * 10
+        ttl_ms = _ttl_ms(settle_ms, current_worker.get().scheduling_resolution)
 
         async with docket.redis() as redis:
             result = await _debounce(

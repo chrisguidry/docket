@@ -70,6 +70,7 @@ pub struct ContextBuilder {
     worker: String,
     behaviors: Vec<Box<dyn Any + Send + Sync>>,
     pub(crate) redelivery_timeout: Duration,
+    pub(crate) scheduling_resolution: Duration,
     /// The generation that the run's message carries.
     pub(crate) generation: i64,
     /// Whether the run's delivery is a redelivery.
@@ -101,6 +102,7 @@ impl ContextBuilder {
             worker: "test-worker".to_owned(),
             behaviors: Vec::new(),
             redelivery_timeout: Duration::from_mins(5),
+            scheduling_resolution: Duration::from_millis(250),
             generation: 1,
             redelivered: false,
             message_id: "0-1".to_owned(),
@@ -179,6 +181,7 @@ impl ContextBuilder {
                 message,
                 redelivered: self.redelivered,
                 redelivery_timeout: self.redelivery_timeout,
+                scheduling_resolution: self.scheduling_resolution,
             },
         })
     }

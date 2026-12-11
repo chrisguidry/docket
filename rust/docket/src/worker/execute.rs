@@ -373,6 +373,7 @@ fn context(worker: &Shared, delivery: &Delivery, registered: &Registered) -> Con
             message: message.clone(),
             redelivered: delivery.redelivered,
             redelivery_timeout: worker.settings.redelivery_timeout,
+            scheduling_resolution: worker.settings.scheduling_resolution,
         },
     })
 }

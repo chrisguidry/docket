@@ -10,6 +10,8 @@ use super::{
 };
 use crate::context::Context;
 use crate::docket::Docket;
+use crate::scripts;
+use crate::wire::millis;
 
 #[derive(Serialize, Deserialize, docket_rs_macros::Task)]
 #[task(name = "noop", crate = crate)]
@@ -138,6 +140,52 @@ async fn debounce_holds_the_first_call_drops_rivals_and_then_runs_it() {
     assert_eq!(rival.reason(), "a newer call is settling");
     assert!(!rival.reschedule);
     assert!(settled.is_ok());
+}
+
+/// Once a scope's keys expire it remembers nothing, so a call under the old
+/// winner's key is a new call and waits out its settle.
+#[tokio::test]
+async fn debounce_treats_a_reused_key_as_new_once_its_keys_expire() {
+    let docket = memory().await;
+    let call = || {
+        scripts::Debounce {
+            winner_key: "winner:{scope}".to_owned(),
+            seen_key: "last_seen:{scope}".to_owned(),
+            execution_key: "customer-1".to_owned(),
+            settle_ms: 10,
+            now_ms: millis(docket.now()),
+            ttl_ms: 100,
+        }
+        .call()
+    };
+
+    let _: (i64, i64) = super::run_script(&docket, &call()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let reused: (i64, i64) = super::run_script(&docket, &call()).await.unwrap();
+
+    assert_eq!(reused, (2, 10));
+}
+
+/// Nine settles reach a 250 ms pass from 28 ms up, and a 1 s pass from
+/// 112 ms up.
+#[rstest]
+#[case(25, 250, 1025)]
+#[case(27, 250, 1027)]
+#[case(28, 250, 280)]
+#[case(200, 250, 2000)]
+#[case(5000, 250, 50000)]
+#[case(111, 1000, 4111)]
+#[case(112, 1000, 1120)]
+#[case(200, 1000, 2000)]
+#[case(i64::MAX, 250, i64::MAX)]
+#[case(1, u64::MAX, i64::MAX)]
+fn debounce_keys_last_ten_settles_unless_that_is_shorter_than_a_pass(
+    #[case] settle_ms: i64,
+    #[case] resolution_ms: u64,
+    #[case] expected: i64,
+) {
+    let resolution = Duration::from_millis(resolution_ms);
+    assert_eq!(super::debounce::ttl_ms(settle_ms, resolution), expected);
 }
 
 #[rstest]
