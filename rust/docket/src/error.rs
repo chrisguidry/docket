@@ -4,7 +4,7 @@
 pub enum Error {
     /// Redis refused a command or could not be reached.
     #[error(transparent)]
-    Redis(#[from] redis::RedisError),
+    Redis(redis::RedisError),
 
     /// A docket URL that docket cannot connect to.
     #[error("{url} is not a docket URL: {reason}")]
@@ -54,6 +54,12 @@ pub enum Error {
 
 /// A `Result` whose error is docket's [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl From<redis::RedisError> for Error {
+    fn from(error: redis::RedisError) -> Self {
+        Self::Redis(crate::connection::without_repeated_arguments(error))
+    }
+}
 
 impl Error {
     pub(crate) fn url(url: &str, reason: impl Into<String>) -> Self {

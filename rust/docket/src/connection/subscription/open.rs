@@ -8,7 +8,7 @@ use redis::{Client, ErrorKind, RedisError, RedisResult};
 
 use super::{Owner, Resp3, Subscription, Topics};
 use crate::connection::topology::{Route, Topology};
-use crate::connection::{Backend, Kind, within};
+use crate::connection::{Backend, Kind, within, without_repeated_arguments};
 
 /// A connection for a subscription, before it subscribes.
 enum Opened {
@@ -109,7 +109,7 @@ impl Backend {
         // Boxed because it is large, and an application's future that waits
         // for a result holds it.
         let opening = Box::pin(self.open_subscription(&topics, &mut attempt.route, fallback));
-        let mut subscription = opening.await?;
+        let mut subscription = opening.await.map_err(without_repeated_arguments)?;
         let Some(topology) = attempt.topology.take() else {
             return Ok(subscription);
         };
