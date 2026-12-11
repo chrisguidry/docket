@@ -1,0 +1,18 @@
+name: Pull Docker Hub images through a mirror
+description: >-
+  Points the runner's Docker daemon at Google's Docker Hub mirror, so a test
+  job's redis and valkey pulls don't depend on Docker Hub's token service.
+  Docker falls back to Docker Hub for any image the mirror doesn't serve.
+runs:
+  using: composite
+  steps:
+    - name: Pull Docker Hub images through mirror.gcr.io
+      shell: bash
+      run: |
+        config=/etc/docker/daemon.json
+        current=$(sudo cat "$config" 2>/dev/null || echo '{}')
+        echo "$current" \
+          | jq '.["registry-mirrors"] = ["https://mirror.gcr.io"]' \
+          | sudo tee "$config" > /dev/null
+        sudo systemctl restart docker
+        docker info --format '{{.RegistryConfig.Mirrors}}'
