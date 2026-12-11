@@ -2,12 +2,10 @@
 nothing else."""
 
 import asyncio
-import random
 import runpy
 import socket
 from collections.abc import Callable, Generator
-from contextlib import closing, nullcontext
-from uuid import uuid4
+from contextlib import ExitStack, closing, nullcontext
 
 import pytest
 from docker import DockerClient
@@ -19,6 +17,7 @@ from tests._cluster_processes import (
     ClusterCommandFailed,
     ClusterProcesses,
     HostNetworkUnavailable,
+    bind,
     clusters_container,
     connect,
     reserved_ports,
@@ -196,22 +195,24 @@ async def test_cancelling_a_start_leaves_no_nodes():
     assert node_processes() == 0
 
 
+def reservation_is_held(port: int) -> bool:
+    """Whether something holds ``port``'s reservation, its data port + 3000.
+    No node ever listens there, so no closed connection lingers on it."""
+    with ExitStack() as sockets:
+        try:
+            bind(port + 3000, sockets)
+        except OSError:
+            return True
+    return False
+
+
 def test_a_stopped_clusters_ports_are_reserved_until_it_is_closed():
-    """Each choice of ports here has the same seed, so it tries the same ports in
-    the same order."""
-    seed = uuid4().int
     with closing(ClusterProcesses(nodes=1, replicas=0)) as cluster:
-        random.seed(seed)
-        ports = cluster.start()
+        [port] = cluster.start()
         cluster.stop()
+        while_open = reservation_is_held(port)
 
-        random.seed(seed)
-        with reserved_ports(1) as while_open:
-            assert while_open != ports
-
-    random.seed(seed)
-    with reserved_ports(1) as after_close:
-        assert after_close == ports
+    assert (while_open, reservation_is_held(port)) == (True, False)
 
 
 def test_a_node_that_this_process_cannot_reach_points_to_host_networking():
