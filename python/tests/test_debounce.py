@@ -176,23 +176,6 @@ async def test_a_short_settle_fires_on_a_worker_with_default_intervals(
     assert results == ["executed"]
 
 
-async def test_a_burst_runs_once_as_its_first_call(docket: Docket, worker: Worker):
-    """The first call becomes the winner, and the calls after it are dropped."""
-    ran: list[int] = []
-
-    async def debounced_task(
-        n: int, debounce: Debounce = Debounce(timedelta(milliseconds=50))
-    ):
-        ran.append(n)
-
-    for n in (1, 2, 3):
-        await docket.add(debounced_task)(n)
-
-    await worker.run_until_finished()
-
-    assert ran == [1]
-
-
 async def rescheduled(docket: Docket, key: str) -> None:
     """Waits until the debounce has put the call under ``key`` back on the
     queue to wait out its settle."""
@@ -202,6 +185,27 @@ async def rescheduled(docket: Docket, key: str) -> None:
             return await redis.zscore(docket.queue_key, key) is not None
 
     await wait_until(on_the_queue, description=f"{key} to be rescheduled")
+
+
+async def test_a_burst_runs_once_as_its_first_call(docket: Docket, worker: Worker):
+    """The first call becomes the winner, and the calls after it are dropped.
+    The later calls are added once the first is waiting out its settle,
+    because a worker admits the calls it reads in one batch concurrently."""
+    ran: list[int] = []
+
+    async def debounced_task(
+        n: int, debounce: Debounce = Debounce(timedelta(seconds=1))
+    ):
+        ran.append(n)
+
+    await docket.add(debounced_task, key="first")(1)
+    running = asyncio.create_task(worker.run_until_finished())
+    await rescheduled(docket, "first")
+    await docket.add(debounced_task)(2)
+    await docket.add(debounced_task)(3)
+    await running
+
+    assert ran == [1]
 
 
 async def test_a_call_after_a_cancelled_winner_and_a_quiet_spell_runs(

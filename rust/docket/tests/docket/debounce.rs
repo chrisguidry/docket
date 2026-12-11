@@ -43,29 +43,6 @@ struct Numbered {
     n: u32,
 }
 
-/// The first call becomes the winner, and the calls after it are dropped.
-#[tokio::test]
-async fn a_burst_runs_once_as_its_first_call() {
-    let docket = docket().await;
-    let ran = Arc::new(Mutex::new(Vec::new()));
-    let record = Arc::clone(&ran);
-    docket
-        .register(move |_ctx, task: Numbered| {
-            record.lock().unwrap().push(task.n);
-            async { Ok::<_, std::io::Error>(()) }
-        })
-        .with(Debounce::new(Duration::from_millis(50)));
-    for n in 1..=3 {
-        docket.add(Numbered { n }).await.unwrap();
-    }
-
-    within(10, worker(&docket).run_until_finished())
-        .await
-        .unwrap();
-
-    assert_eq!(*ran.lock().unwrap(), vec![1]);
-}
-
 /// A worker moves due tasks every 250 ms by default, so a call that waits
 /// 25 ms to settle comes back up to 250 ms later, after ten settles have
 /// passed.  Its keys have to last until it does.
@@ -82,16 +59,48 @@ async fn a_short_settle_runs_on_a_worker_with_default_intervals() {
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
-/// Cancels `execution` once the debounce has rescheduled it to wait out its
-/// settle, and lets the worker finish.
-async fn cancel_once_rescheduled(docket: &Docket, execution: &Execution<()>) {
-    let running = tokio::spawn(worker(docket).run_until_finished());
+/// Waits until the debounce has put `execution` back on the queue to wait
+/// out its settle.
+async fn rescheduled<T>(execution: &Execution<T>) {
     within(10, async {
         while execution.status().await.unwrap().unwrap().state != State::Scheduled {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await;
+}
+
+/// The first call becomes the winner, and the calls after it are dropped.
+/// The later calls are added once the first is waiting out its settle,
+/// because a worker admits the calls it reads in one batch concurrently.
+#[tokio::test]
+async fn a_burst_runs_once_as_its_first_call() {
+    let docket = docket().await;
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&ran);
+    docket
+        .register(move |_ctx, task: Numbered| {
+            record.lock().unwrap().push(task.n);
+            async { Ok::<_, std::io::Error>(()) }
+        })
+        .with(Debounce::new(Duration::from_secs(1)));
+
+    let first = docket.add(Numbered { n: 1 }).await.unwrap();
+    let running = tokio::spawn(worker(&docket).run_until_finished());
+    rescheduled(&first).await;
+    for n in 2..=3 {
+        docket.add(Numbered { n }).await.unwrap();
+    }
+    within(10, running).await.unwrap().unwrap();
+
+    assert_eq!(*ran.lock().unwrap(), vec![1]);
+}
+
+/// Cancels `execution` once the debounce has rescheduled it to wait out its
+/// settle, and lets the worker finish.
+async fn cancel_once_rescheduled(docket: &Docket, execution: &Execution<()>) {
+    let running = tokio::spawn(worker(docket).run_until_finished());
+    rescheduled(execution).await;
     docket.cancel(execution.key()).await.unwrap();
     within(10, running).await.unwrap().unwrap();
 }
