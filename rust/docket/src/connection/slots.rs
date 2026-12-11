@@ -64,7 +64,22 @@ impl Node {
 /// Moves the slot of `key`, with any keys in it, from the node that owns it
 /// to another node.
 pub(crate) async fn move_slot(cluster_url: &str, key: &str) {
-    let _moving = MOVING.lock().await;
+    start_moving(cluster_url, key).await.finish().await;
+}
+
+/// A slot in the middle of a move: the source answers for the keys it still
+/// has and sends `ASK` for the rest, and the target takes the moved ones.
+pub(crate) struct Moving {
+    _one_at_a_time: tokio::sync::MutexGuard<'static, ()>,
+    slot: u16,
+    nodes: Vec<Node>,
+    target: usize,
+    from: MultiplexedConnection,
+}
+
+/// Starts moving the slot of `key` to another node, and moves no keys yet.
+pub(crate) async fn start_moving(cluster_url: &str, key: &str) -> Moving {
+    let moving = MOVING.lock().await;
     let seed = cluster_url.replacen("redis+cluster://", "redis://", 1);
     let mut seed = Client::open(seed)
         .unwrap()
@@ -83,36 +98,38 @@ pub(crate) async fn move_slot(cluster_url: &str, key: &str) {
         .await
         .unwrap();
     let nodes: Vec<Node> = listing.lines().map(Node::parse).collect();
-    let source = nodes.iter().find(|node| node.owns(slot)).unwrap();
-    let target = nodes.iter().find(|node| !node.owns(slot)).unwrap();
-    let mut from = source.connect().await;
-    let mut to = target.connect().await;
-
-    let setslot = |state: &str, node: &Node| {
-        let mut command = cmd("CLUSTER");
-        command.arg("SETSLOT").arg(slot).arg(state).arg(&node.id);
-        command
-    };
-    let () = setslot("IMPORTING", source)
+    let source = nodes.iter().position(|node| node.owns(slot)).unwrap();
+    let target = nodes.iter().position(|node| !node.owns(slot)).unwrap();
+    let mut from = nodes[source].connect().await;
+    let mut to = nodes[target].connect().await;
+    let () = setslot(slot, "IMPORTING", &nodes[source])
         .query_async(&mut to)
         .await
         .unwrap();
-    let () = setslot("MIGRATING", target)
+    let () = setslot(slot, "MIGRATING", &nodes[target])
         .query_async(&mut from)
         .await
         .unwrap();
-    let (host, port) = target.address.rsplit_once(':').unwrap();
-    loop {
-        let keys: Vec<String> = cmd("CLUSTER")
-            .arg("GETKEYSINSLOT")
-            .arg(slot)
-            .arg(100)
-            .query_async(&mut from)
-            .await
-            .unwrap();
-        if keys.is_empty() {
-            break;
-        }
+    Moving {
+        _one_at_a_time: moving,
+        slot,
+        nodes,
+        target,
+        from,
+    }
+}
+
+fn setslot(slot: u16, state: &str, node: &Node) -> redis::Cmd {
+    let mut command = cmd("CLUSTER");
+    command.arg("SETSLOT").arg(slot).arg(state).arg(&node.id);
+    command
+}
+
+impl Moving {
+    /// Moves `keys` to the target.
+    pub(crate) async fn migrate(&mut self, keys: &[String]) {
+        let target = &self.nodes[self.target];
+        let (host, port) = target.address.rsplit_once(':').unwrap();
         let () = cmd("MIGRATE")
             .arg(host)
             .arg(port)
@@ -120,17 +137,36 @@ pub(crate) async fn move_slot(cluster_url: &str, key: &str) {
             .arg(0)
             .arg(5000)
             .arg("KEYS")
-            .arg(&keys)
-            .query_async(&mut from)
+            .arg(keys)
+            .query_async(&mut self.from)
             .await
             .unwrap();
     }
-    // The target learns that it owns the slot before anyone else, so that
-    // a redirect never points at a node that refuses the slot.
-    for node in std::iter::once(target).chain(nodes.iter().filter(|node| node.id != target.id)) {
-        let () = setslot("NODE", target)
-            .query_async(&mut node.connect().await)
-            .await
-            .unwrap();
+
+    /// Moves the rest of the slot's keys and gives the slot to the target.
+    pub(crate) async fn finish(mut self) {
+        loop {
+            let keys: Vec<String> = cmd("CLUSTER")
+                .arg("GETKEYSINSLOT")
+                .arg(self.slot)
+                .arg(100)
+                .query_async(&mut self.from)
+                .await
+                .unwrap();
+            if keys.is_empty() {
+                break;
+            }
+            self.migrate(&keys).await;
+        }
+        // The target learns that it owns the slot before anyone else, so that
+        // a redirect never points at a node that refuses the slot.
+        let target = &self.nodes[self.target];
+        let others = self.nodes.iter().filter(|node| node.id != target.id);
+        for node in std::iter::once(target).chain(others) {
+            let () = setslot(self.slot, "NODE", target)
+                .query_async(&mut node.connect().await)
+                .await
+                .unwrap();
+        }
     }
 }

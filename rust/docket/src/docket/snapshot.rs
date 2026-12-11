@@ -15,6 +15,9 @@ use crate::scripts;
 use crate::telemetry;
 use crate::wire::{iso, parse_iso, seconds};
 
+#[cfg(test)]
+mod tests;
+
 /// How many stream entries a snapshot reads.
 const SNAPSHOT_LIMIT: usize = 1000;
 
@@ -98,13 +101,15 @@ impl Docket {
             StreamPendingCountReply,
             StreamRangeReply,
             Vec<String>,
-        ) = redis::pipe()
-            .xlen(keys.stream())
-            .zcard(keys.queue())
-            .xpending_count(keys.stream(), WORKER_GROUP, "-", "+", SNAPSHOT_LIMIT)
-            .xrange_count(keys.stream(), "-", "+", SNAPSHOT_LIMIT)
-            .zrange(keys.queue(), 0, -1)
-            .query_async(&mut connection)
+        ) = self
+            .read(
+                redis::pipe()
+                    .xlen(keys.stream())
+                    .zcard(keys.queue())
+                    .xpending_count(keys.stream(), WORKER_GROUP, "-", "+", SNAPSHOT_LIMIT)
+                    .xrange_count(keys.stream(), "-", "+", SNAPSHOT_LIMIT)
+                    .zrange(keys.queue(), 0, -1),
+            )
             .await?;
 
         let running_by_id: HashMap<String, String> = pending
@@ -137,7 +142,7 @@ impl Docket {
             for task in &running {
                 started.hget(keys.runs(&task.key), "started_at");
             }
-            let started: Vec<Option<String>> = started.query_async(&mut connection).await?;
+            let started: Vec<Option<String>> = self.read(&started).await?;
             for (task, started) in running.iter_mut().zip(started) {
                 task.started = started.as_deref().and_then(parse_iso);
             }
@@ -150,6 +155,41 @@ impl Docket {
             running,
             workers: self.workers().await?,
         })
+    }
+
+    /// The replies to `pipeline`, a pipeline of reads, as `T`.
+    async fn read<T: redis::FromRedisValue>(&self, pipeline: &redis::Pipeline) -> Result<T> {
+        self.replies(pipeline).await.and_then(|replies| {
+            let replies = redis::from_redis_value(redis::Value::Array(replies));
+            replies
+                .map_err(redis::RedisError::from)
+                .map_err(crate::Error::from)
+        })
+    }
+
+    /// The replies to `pipeline`, a pipeline of reads.  A cluster client sends
+    /// a pipeline to one node, and while the docket's slot moves, the keys in
+    /// it can be on two nodes: the old one answers for the keys it still has,
+    /// and redirects the rest.  Then each read goes again on its own, which
+    /// the cluster client follows to the node that has its key.
+    async fn replies(&self, pipeline: &redis::Pipeline) -> Result<Vec<redis::Value>> {
+        let moving = |error: &redis::RedisError| {
+            matches!(
+                error.retry_method(),
+                redis::RetryMethod::AskRedirect | redis::RetryMethod::MovedRedirect
+            )
+        };
+        match pipeline.query_async(&mut self.handle()).await {
+            Err(error) if moving(&error) => {}
+            replies => return replies.map_err(crate::Error::from),
+        }
+        let replies = pipeline.cmd_iter().map(|command| {
+            let mut connection = self.handle();
+            async move { command.query_async(&mut connection).await }
+        });
+        futures::future::try_join_all(replies)
+            .await
+            .map_err(crate::Error::from)
     }
 
     /// The run of the task with this key, or `None` when the docket knows
