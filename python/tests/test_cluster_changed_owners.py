@@ -302,8 +302,14 @@ async def cut_off(nodes: list[Node], old: Node) -> None:
     new = next(node for node in others if node.port == port)
     [(slot, _)] = await old.slot_ranges()
 
-    for node in others:
-        await old.client.execute_command("CLUSTER", "FORGET", await node.node_id())
+    # Redis puts the IDs of the nodes it has forgotten in each ping it sends,
+    # and a node that receives them forgets those nodes for a minute.  One
+    # transaction forgets every other node before ``old`` pings any of them.
+    other_ids = [await node.node_id() for node in others]
+    async with old.client.pipeline(transaction=True) as pipeline:
+        for node_id in other_ids:
+            pipeline.execute_command("CLUSTER", "FORGET", node_id)
+        await pipeline.execute()
     await new.client.execute_command("CLUSTER", "FAILOVER", "TAKEOVER")
 
     async def taken_over() -> bool:
