@@ -64,7 +64,7 @@ async def test_the_run_fails_and_the_worker_runs_the_next_task(docket: Docket):
 
     await execution.sync()
     assert execution.state == ExecutionState.FAILED
-    assert execution.error == "Unprintable: <its __str__ raised>"
+    assert execution.error == "Unprintable: <exception str() failed>"
     assert ran == ["next"]
     assert await pending_count(docket) == 0
 
@@ -87,7 +87,7 @@ async def test_retry_runs_the_task_again(docket: Docket):
 
     await execution.sync()
     assert execution.state == ExecutionState.FAILED
-    assert execution.error == "Unprintable: <its __str__ raised>"
+    assert execution.error == "Unprintable: <exception str() failed>"
     assert await pending_count(docket) == 0
 
 
@@ -96,4 +96,4 @@ def test_an_exception_that_also_cannot_be_pickled_is_stored_as_text():
 
     assert isinstance(stored, UnpicklableException)
     assert stored.exception_type == "UnprintableAndUnpicklable"
-    assert stored.message == "<its __str__ raised>"
+    assert stored.message == "<exception str() failed>"
