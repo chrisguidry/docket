@@ -26,9 +26,15 @@ repository can create a tag, so the release must come from an admin's account.
 
 ## Versions
 
+pydocket and docket-rs share one version number, starting at 0.34.0, and
+release together: each release has a `python/vX.Y.Z` tag and a
+`rust/vX.Y.Z` tag with the same X.Y.Z.  A matching number tells users that
+the two share a data model and behave the same, so a fleet can mix them.
+
 The developer picks the bump.  A release with only fixes takes a patch version.  A
 release that adds features or breaks an API takes a minor version, because
-both packages are still 0.x.
+both packages are still 0.x.  The bump applies to both packages, even when
+only one of them changed.
 
 **pydocket** takes its version from the tag.  hatch-vcs runs
 `git describe --match python/v* --match [0-9]*`, so a `rust/v` tag on the

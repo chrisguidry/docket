@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "docket-conformance-agent"
-version = "0.7.1"
+version = "0.34.0"
 dependencies = [
  "clap",
  "docket-rs",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "docket-rs"
-version = "0.7.1"
+version = "0.34.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "docket-rs-macros"
-version = "0.7.1"
+version = "0.34.0"
 dependencies = [
  "proc-macro2",
  "quote",
