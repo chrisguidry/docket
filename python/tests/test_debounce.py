@@ -318,8 +318,8 @@ async def test_a_call_reusing_a_winners_key_after_its_keys_expire_waits_its_sett
         async def call() -> list[int]:
             return await _debounce(
                 redis,
-                winner_key="winner:{scope}",
-                seen_key="last_seen:{scope}",
+                winner_key=f"{docket.name}:debounce:reused:{{reused}}:winner",
+                seen_key=f"{docket.name}:debounce:reused:{{reused}}:last_seen",
                 execution_key="customer-1",
                 settle_ms=10,
                 now_ms=int(time.time() * 1000),
