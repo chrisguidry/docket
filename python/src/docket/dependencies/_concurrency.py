@@ -19,6 +19,7 @@ from uncalled_for import current_frame
 from .._cancellation import CANCEL_MSG_CLEANUP, cancel_task
 from .._lua import Arg, Args, Key, redis_script
 from .._redis import RedisClient
+from .._subscription import Message
 from ..execution import Disposition, Execution, ExecutionState
 from ..instrumentation import message_setter
 from ._base import (
@@ -52,6 +53,11 @@ PARKED = 2
 # How long the cancel subscriber waits after a Redis error before it subscribes
 # again, the same as the worker's cancellation listener.
 RESUBSCRIBE_DELAY: float = 1.0
+
+# How long the cancel subscriber waits for a message before it reads again.  A
+# read that ends without one lets a subscription on a cluster move to the
+# slot's new primary, so this is also how often it looks for one.
+CANCEL_READ_TIMEOUT: float = 1.0
 
 
 @redis_script
@@ -168,6 +174,18 @@ async def parked_depth(docket: Docket, redis: RedisClient, cursor: int) -> int:
         cursor=cursor,
         batch=PARKED_DEPTH_BATCH,
     )
+
+
+def _cancelled_task_key(message: Message | None) -> str | None:
+    """The task key that a cancel message names.  Docket publishes task keys,
+    so a message that is not text names no task."""
+    data = message["data"] if message else None
+    if isinstance(data, str):  # pragma: no cover - a client that decodes replies
+        return data
+    try:
+        return data.decode() if isinstance(data, bytes) else None
+    except UnicodeDecodeError:
+        return None
 
 
 class ConcurrencyBlocked(AdmissionBlocked):
@@ -482,24 +500,21 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
         in state ``scheduled`` and names that waiter entry, which ensures
         cancelled tasks never run regardless of whether we observe the
         publish.  After a Redis error it subscribes again, so one dropped
-        connection doesn't end the cleanup for the life of the worker.
+        connection doesn't end the cleanup for the life of the worker.  It
+        reads with a timeout, so on a cluster it moves to a new primary for
+        the docket's slot as the worker's cancellation listener does.
         """
         pattern = f"{docket.prefix}:cancel:*"
         try:
             while True:
                 try:
                     async with docket._subscription(patterns=[pattern]) as subscription:
-                        async for message in subscription.listen():  # pragma: no branch
-                            data = message.get("data")
-                            if isinstance(data, bytes):
-                                task_key = data.decode()
-                            elif isinstance(data, str):  # pragma: no cover
-                                task_key = data
-                            else:  # pragma: no cover
-                                continue
-                            if not task_key:  # pragma: no cover
-                                continue
-                            await cls._cleanup_cancelled_waiter(docket, task_key)
+                        while True:
+                            message = await subscription.get_message(
+                                timeout=CANCEL_READ_TIMEOUT
+                            )
+                            if task_key := _cancelled_task_key(message):
+                                await cls._cleanup_cancelled_waiter(docket, task_key)
                 except RedisError:
                     # The subscriber lives as long as the worker, so a dropped
                     # connection or a rejected AUTH must not end it.

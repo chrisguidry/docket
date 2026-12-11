@@ -42,6 +42,12 @@ impl Logs {
             .any(|line| line.contains(text))
     }
 
+    /// How many lines contain `text`.
+    pub fn count(&self, text: &str) -> usize {
+        let lines = self.0.lock().unwrap();
+        lines.iter().filter(|line| line.contains(text)).count()
+    }
+
     /// Waits until a line contains `text`.
     pub async fn wait_for(&self, text: &str) {
         within(20, async {

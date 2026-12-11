@@ -8,22 +8,27 @@ legs.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator
+from typing import Any
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from redis.crc import key_slot
-from redis.exceptions import ConnectionError
+from redis.exceptions import ConnectionError, ResponseError
 
 from docket import Docket
 from docket._redis import RedisClient, RedisConnection
+from docket._redis_cluster import DocketRedisCluster
+from docket._subscription import Subscription
 from tests._own_cluster import (
     Cluster,
     Node,
     all_serve,
     docket_name_on,
     fail_over,
+    forget,
     needs_own_cluster,
     own_cluster,
     wait_for,
@@ -42,14 +47,6 @@ async def break_a_subscription(
             for node in nodes:
                 await node.client.client_kill_filter(_type="pubsub")
             await broken.get_message(timeout=5)
-
-
-async def forget(nodes: list[Node], left: Node) -> None:
-    """Make the other nodes forget ``left``, which goes on running."""
-    left_id = await left.node_id()
-    for node in nodes:
-        if node is not left:
-            await node.client.execute_command("CLUSTER", "FORGET", left_id)
 
 
 @asynccontextmanager
@@ -101,6 +98,198 @@ async def test_a_publish_completes_after_a_failover_when_the_old_primary_goes_si
 
         async with asyncio.timeout(10):
             await connection.publish(channel, "hello")
+
+
+@asynccontextmanager
+async def subscribed_before_a_failover() -> AsyncGenerator[
+    tuple[Subscription, str, Cluster, Node], None
+]:
+    """A subscription on a primary that has since become a replica, after a
+    command found the new primary.  Also the channel, the cluster, and the new
+    primary.  The second of the cluster's nodes is on another shard."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        [(slot, _)] = await old.slot_ranges()
+        channel = f"{{{docket_name_on([(slot, slot + 1000)])}}}:c"
+        async with (
+            RedisConnection(f"redis+cluster://localhost:{stays.port}") as connection,
+            connection.client() as redis,
+            connection.subscription(channels=[channel]) as subscription,
+        ):
+            await fail_over(cluster.nodes, old)
+            await redis.set(f"{channel}:k", "after")
+            port = await stays.primary_port_for_slot(slot)
+            new = next(node for node in cluster.nodes if node.port == port)
+            yield subscription, channel, cluster, new
+
+
+async def subscribers(node: Node, channel: str) -> int:
+    [(_, count)] = await node.client.pubsub_numsub(channel)
+    return count
+
+
+async def test_no_message_is_missed_while_a_subscription_moves():
+    async with subscribed_before_a_failover() as (subscription, channel, cluster, new):
+        sent = [str(number).encode() for number in range(400)]
+
+        async def publish() -> None:
+            for message in sent:
+                await cluster.nodes[1].client.publish(channel, message)
+                await asyncio.sleep(0.005)
+
+        publishing = asyncio.create_task(publish())
+        received: set[bytes] = set()
+        async with asyncio.timeout(20):
+            while not received.issuperset(sent):
+                # Short enough to end between two messages
+                if message := await subscription.get_message(timeout=0.002):
+                    received.add(message["data"])
+        await publishing
+
+        assert await subscribers(new, channel) == 1
+        assert await subscribers(cluster.nodes[0], channel) == 0
+
+
+async def test_a_subscription_stays_until_the_new_primary_answers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # A move that failed tries again after this many seconds.
+    monkeypatch.setattr("docket._redis_cluster.CONNECT_TIMEOUT", 1.0)
+    async with subscribed_before_a_failover() as (subscription, channel, cluster, new):
+        await new.client.execute_command("CLIENT", "PAUSE", 2_000, "ALL")
+
+        # The read after this one finds the message that came during the try.
+        await subscription.get_message(timeout=0.1)
+        await cluster.nodes[1].client.publish(channel, "hello")
+        assert await subscription.get_message(timeout=5)
+
+        async def moved() -> bool:
+            await subscription.get_message(timeout=0.1)
+            return await subscribers(new, channel) == 1
+
+        await wait_for(moved, timeout=30, description="the subscription to move")
+
+
+async def read_for(subscription: Subscription, seconds: float) -> None:
+    end = asyncio.get_running_loop().time() + seconds
+    while asyncio.get_running_loop().time() < end:
+        await subscription.get_message(timeout=0.1)
+
+
+async def test_a_subscription_stays_while_the_new_primary_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    # A move that failed tries again after this many seconds.
+    monkeypatch.setattr("docket._redis_cluster.CONNECT_TIMEOUT", 1.0)
+    caplog.set_level(logging.INFO, logger="docket._redis_cluster")
+    async with subscribed_before_a_failover() as (subscription, channel, cluster, new):
+        await new.client.execute_command("ACL", "SETUSER", "default", "-subscribe")
+        await read_for(subscription, 2.5)
+        await cluster.nodes[1].client.publish(channel, "hello")
+        assert await subscription.get_message(timeout=5)
+
+        await new.client.execute_command("ACL", "SETUSER", "default", "+subscribe")
+
+        async def moved() -> bool:
+            await subscription.get_message(timeout=0.1)
+            return await subscribers(new, channel) == 1
+
+        await wait_for(moved, timeout=30, description="the subscription to move")
+
+    logged = [(log.levelname, log.getMessage()) for log in caplog.records]
+    assert [level for level, message in logged if "move" in message] == [
+        "WARNING",
+        "INFO",
+    ]
+
+
+async def test_a_failed_move_leaves_out_the_arguments_that_redis_repeats(
+    caplog: pytest.LogCaptureFixture,
+):
+    """A server without HELLO repeats its arguments in the error, and with a
+    credential provider those are the username and password."""
+    async with subscribed_before_a_failover() as (subscription, *_):
+
+        @asynccontextmanager
+        async def refused(channel: str | None) -> AsyncGenerator[Any, None]:
+            raise ResponseError(
+                "unknown command 'HELLO', with args beginning with: "
+                "'3' 'AUTH' 'bob' 'secret' "
+            )
+            yield
+
+        subscription._open_pubsub = refused  # ty: ignore[missing-attribute]
+        await subscription.get_message(timeout=0.1)
+
+    [warning] = [
+        log.getMessage() for log in caplog.records if "move" in log.getMessage()
+    ]
+    assert warning.endswith(": unknown command 'HELLO'")
+
+
+async def test_a_move_reads_the_old_node_until_the_overlap_ends(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A read can end at once with None after it takes a health-check pong,
+    and a message can reach the old node after that."""
+    async with subscribed_before_a_failover() as (subscription, channel, _, new):
+        old = subscription._pubsub
+        late = {"type": "message", "pattern": None, "channel": channel.encode()}
+        replies: list[dict[str, Any] | None] = [None, {**late, "data": b"late"}]
+        get_message = old.get_message
+
+        async def pong_then_late(*args: Any, **kwargs: Any) -> Any:
+            # Only while the move reads the old node
+            if subscription._pubsub is not old and replies:
+                return replies.pop(0)
+            return await get_message(*args, **kwargs)
+
+        monkeypatch.setattr(old, "get_message", pong_then_late)
+        assert await subscription.get_message(timeout=0.1) is None
+        assert await subscribers(new, channel) == 1
+
+        message = await subscription.get_message(timeout=1)
+        assert message is not None and message["data"] == b"late"
+
+
+async def test_a_listener_with_no_known_owner_moves(monkeypatch: pytest.MonkeyPatch):
+    """The slot's owner left and the first topology read fails, so the
+    subscription opens at the URL's address.  A command then finds the new
+    owner."""
+    read_pubsub_topology = DocketRedisCluster.read_pubsub_topology
+    reads = 0
+
+    async def fails_first(cluster: DocketRedisCluster, channel: str) -> None:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise ConnectionError("The first topology read fails")
+        await read_pubsub_topology(cluster, channel)
+
+    monkeypatch.setattr(DocketRedisCluster, "read_pubsub_topology", fails_first)
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, url_node = cluster.nodes[:2]
+        [(slot, _)] = await old.slot_ranges()
+        channel = f"{{{docket_name_on([(slot, slot + 1000)])}}}:c"
+        async with (
+            RedisConnection(f"redis+cluster://localhost:{url_node.port}") as connection,
+            connection.client() as redis,
+        ):
+            await fail_over(cluster.nodes, old)
+            await old.shut_down()
+            port = await url_node.primary_port_for_slot(slot)
+            new = next(node for node in cluster.nodes if node.port == port)
+
+            async with connection.subscription(channels=[channel]) as subscription:
+                assert await subscribers(url_node, channel) == 1
+                await redis.set(f"{channel}:k", "after")
+
+                async def moved() -> bool:
+                    await subscription.get_message(timeout=0.1)
+                    return await subscribers(new, channel) == 1
+
+                await wait_for(moved, timeout=30, description="the listener to move")
+                assert await subscribers(url_node, channel) == 0
 
 
 async def cut_off(nodes: list[Node], old: Node) -> None:

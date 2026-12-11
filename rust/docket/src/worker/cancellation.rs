@@ -4,12 +4,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
+use futures::future::OptionFuture;
+use redis::{Msg, RedisResult};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 use super::session::Shared;
-use crate::connection::Topics;
+use crate::connection::{Subscription, Topics};
 use crate::error::Result;
+
+/// How long the listener keeps reading its old subscription after the new one
+/// is open.  The cluster bus brings a message to the old primary after the new
+/// one has handled it, so a cancel published as the listener moves can reach
+/// only the old subscription, and after the new one is confirmed.
+const OVERLAP: Duration = Duration::from_millis(100);
+
+/// What the listener logs when it could not move to a new primary.
+const NOT_MOVED: &str = "The cancellation listener could not move to the docket's new primary";
 
 /// How long the listener waits to subscribe again after Redis drops it.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -25,43 +36,119 @@ pub(super) async fn start(worker: &Arc<Shared>, infrastructure: &mut JoinSet<()>
 }
 
 async fn listen(worker: Arc<Shared>, mut subscribed: Option<oneshot::Sender<()>>) {
-    let docket = &worker.docket;
     loop {
-        let pubsub = docket
-            .backend()
-            .subscribe(Topics::Pattern(docket.keys().cancel_pattern()))
-            .await;
+        let pubsub = subscribe(&worker).await;
         if let Some(subscribed) = subscribed.take() {
             let _ = subscribed.send(());
         }
-        let pubsub = match pubsub {
+        let mut pubsub = match pubsub {
             Ok(pubsub) => pubsub,
             Err(error) => {
                 reconnect(&worker, &error.to_string()).await;
                 continue;
             }
         };
-        // Docket publishes the task's key, so a message that is not text
-        // names no task.
-        let mut keys =
-            pubsub.filter_map(|message| std::future::ready(message.get_payload::<String>().ok()));
-        while let Some(key) = keys.next().await {
-            worker.cancel_key(&key);
-            if let Err(error) = forget_waiter(docket, &key).await {
-                tracing::warn!(%error, %key, "cleaning up a cancelled waiter failed");
-            }
+        while let Some(next) = hear(&worker, pubsub).await {
+            tracing::info!("The cancellation listener moved to the docket's new primary");
+            pubsub = next;
         }
         reconnect(&worker, "the subscription ended").await;
     }
 }
 
-/// Counts and logs a lost subscription, then waits before the next one.  The
-/// log leaves out the arguments that Redis repeats when it does not know a
+async fn subscribe(worker: &Shared) -> RedisResult<Subscription> {
+    let docket = &worker.docket;
+    let topics = Topics::Pattern(docket.keys().cancel_pattern());
+    docket.backend().subscribe(topics).await
+}
+
+/// Subscribes on the primary of the docket's slot, or says why it could not.
+async fn subscribe_on_owner(worker: &Shared) -> Result<Subscription, String> {
+    let docket = &worker.docket;
+    let topics = Topics::Pattern(docket.keys().cancel_pattern());
+    let subscribed = docket.backend().subscribe_on_owner(topics).await;
+    subscribed.map_err(|error| reason(&error.to_string()).to_owned())
+}
+
+/// Stops the tasks that `pubsub` names, until Redis drops it or a heartbeat
+/// finds that the subscription is not on the docket's primary: the slot has a
+/// new one, or the subscription opened on the URL's address.  Then this
+/// returns a subscription on the primary, because the old node can leave the
+/// cluster and run on, and it relays nothing from then on.
+///
+/// The old subscription is in use until the new one is open, and for
+/// [`OVERLAP`] after.  If the new one doesn't open on the primary, the next
+/// heartbeat tries again, and only the first try for each primary warns.
+async fn hear(worker: &Shared, mut pubsub: Subscription) -> Option<Subscription> {
+    let mut slots = worker.slots.subscribe();
+    let mut opening = None;
+    let mut warned = None;
+    loop {
+        tokio::select! {
+            biased;
+            message = pubsub.next() => cancel(worker, &message?).await,
+            Some((owner, next)) = OptionFuture::from(opening.as_mut()) => {
+                opening = None;
+                match next {
+                    Ok(next) => {
+                        overlap(worker, pubsub).await;
+                        return Some(next);
+                    }
+                    Err(error) if warned.as_ref() != Some(&owner) => {
+                        tracing::warn!(%error, %owner, NOT_MOVED);
+                        warned = Some(owner);
+                    }
+                    Err(_) => {}
+                }
+            }
+            Ok(()) = slots.changed(), if opening.is_none() => {
+                let reply = slots.borrow_and_update().clone();
+                if let Some(owner) = pubsub.left_owner(reply) {
+                    opening = Some(Box::pin(async { (owner, subscribe_on_owner(worker).await) }));
+                }
+            }
+        }
+    }
+}
+
+/// Stops the tasks that `old` names until [`OVERLAP`] has passed, while the
+/// new subscription keeps its messages for later.  A cancel that both deliver
+/// is handled twice, and the second changes nothing.
+async fn overlap(worker: &Shared, mut old: Subscription) {
+    let end = tokio::time::sleep(OVERLAP);
+    tokio::pin!(end);
+    loop {
+        tokio::select! {
+            biased;
+            Some(message) = old.next() => cancel(worker, &message).await,
+            () = &mut end => return,
+        }
+    }
+}
+
+/// Stops the task that `message` names.  Docket publishes the task's key, so a
+/// message that is not text names no task.
+async fn cancel(worker: &Shared, message: &Msg) {
+    let Ok(key) = message.get_payload::<String>() else {
+        return;
+    };
+    worker.cancel_key(&key);
+    if let Err(error) = forget_waiter(&worker.docket, &key).await {
+        tracing::warn!(%error, %key, "cleaning up a cancelled waiter failed");
+    }
+}
+
+/// `error` without the arguments that Redis repeats when it does not know a
 /// command, because those of HELLO are the credentials.
+fn reason(error: &str) -> &str {
+    let error = error.split(", with args beginning with").next();
+    error.unwrap_or_default()
+}
+
+/// Counts and logs a lost subscription, then waits before the next one.
 async fn reconnect(worker: &Shared, error: &str) {
     worker.disrupted();
-    let error = error.split(", with args beginning with").next();
-    let error = error.unwrap_or_default();
+    let error = reason(error);
     tracing::warn!(%error, "Redis error in cancellation listener, reconnecting...");
     tokio::time::sleep(RETRY_DELAY).await;
 }

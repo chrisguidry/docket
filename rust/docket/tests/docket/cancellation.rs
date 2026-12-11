@@ -9,6 +9,7 @@ use redis::AsyncCommands;
 use redis::streams::StreamRangeReply;
 use tokio::sync::Notify;
 
+use crate::cluster::running;
 use crate::logs::Logs;
 use crate::support::proxy::Proxy;
 use crate::support::{Echo, Noop, docket, docket_through, proxy, within, worker};
@@ -156,6 +157,21 @@ async fn a_worker_logs_a_parked_task_it_could_not_take_out_of_line(#[case] arm: 
 
     within(20, run).await.unwrap().unwrap();
     assert!(logs.contains("injected failure"));
+}
+
+#[tokio::test]
+async fn the_cancel_listener_skips_a_message_that_is_not_text() {
+    let docket = docket().await;
+    let (execution, run) = running(&docket).await;
+
+    let mut redis = docket.redis().await.unwrap();
+    let channel = docket_key(&docket, "cancel:unknown");
+    let _: () = redis.publish(channel, PICKLED).await.unwrap();
+    docket.cancel(execution.key()).await.unwrap();
+
+    within(10, run).await.unwrap().unwrap();
+    let status = execution.status().await.unwrap().unwrap();
+    assert_eq!(status.state, State::Cancelled);
 }
 
 #[tokio::test]

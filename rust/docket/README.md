@@ -162,12 +162,20 @@ ones stop.  It does not recover when the URL's node and every remembered node
 are gone.  A process that has never opened a subscription has no remembered
 nodes, so it opens every new connection from the URL's address.
 
-A subscription that is already open does not move when another node takes over
-the slot.  If the old primary is then removed from the cluster but keeps
-running, a `result()` that is already waiting and a worker's cancellation
-listener hear nothing more until that node stops or closes their connections.
-The same is true of a `result()` or `subscribe()` that opens on the old primary
-within a second of the last check that confirmed it.
+Each heartbeat of a worker, every 2 seconds by default, checks the slot's
+primary too.  When the worker's cancellation listener is not subscribed on that
+primary, because another node has taken over the slot or because the listener
+opened on the URL's address, it subscribes there.  It keeps reading its old
+subscription until a tenth of a second after the new one is open, because the
+cluster bus can bring a cancel to the old node later than to the new one.  If
+the old primary is removed from the cluster but keeps running, the worker
+misses only the cancels sent between the removal and that move.
+
+A `result()` or `subscribe()` that is already open does not move.  If it is open
+on a primary that is removed from the cluster but keeps running, it hears
+nothing more until that node stops or closes the connection.  The same is
+true of one that opens on the old primary within a second of the last check
+that confirmed it.
 
 Every connection docket-rs opens to a Redis server gives up on a connect after
 10 seconds, and uses TCP keepalive to find a Redis that vanished without

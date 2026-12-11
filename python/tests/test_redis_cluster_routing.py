@@ -141,16 +141,16 @@ async def test_pubsub_uses_whichever_learned_about_a_slot_last(
     monkeypatch.setattr("docket._redis_cluster.read_slots", answer)
     slot = cluster.keyslot("{docket}:c")
     own = cluster.nodes_manager.slots_cache = {slot: [ClusterNode("127.0.0.1", 1)]}
-    assert cluster.pubsub_primary("{docket}:c") == ClusterNode("127.0.0.1", 1)
+    assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 1)
 
     await cluster.read_pubsub_topology("{docket}:c")
-    assert cluster.pubsub_primary("{docket}:c") == ClusterNode("127.0.0.1", 2)
+    assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 2)
 
     own[slot][0] = ClusterNode("127.0.0.1", 3)
-    assert cluster.pubsub_primary("{docket}:c") == ClusterNode("127.0.0.1", 3)
+    assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 3)
 
     await cluster.read_pubsub_topology("{docket}:c")
-    assert cluster.pubsub_primary("{docket}:c") == ClusterNode("127.0.0.1", 2)
+    assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 2)
 
 
 async def test_the_client_does_not_ask_a_node_that_only_a_partial_reply_named(

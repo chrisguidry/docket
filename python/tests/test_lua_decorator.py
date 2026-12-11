@@ -125,6 +125,14 @@ async def _count_argv(
 
 
 @redis_script
+async def _load_misses_echo(
+    redis: RedisClient,
+    *,
+    key: Key[str],
+) -> bytes: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
+
+
+@redis_script
 async def _noscript_echo(
     redis: RedisClient,
     *,
@@ -327,6 +335,23 @@ async def test_noscript_path_recovers_after_script_flush(  # pragma: no cover
 
         second = await _noscript_echo(redis, key=_k(docket, "k"))
         assert second == b"hello"
+
+
+async def test_a_script_runs_when_its_load_misses_the_node(
+    docket: Docket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """redis-py loads a missing script on the nodes it takes for primaries,
+    which before redis-py 7.2 can leave out a cluster's new primary."""
+    async with docket.redis() as redis:
+
+        async def misses(self: RedisClient, script: str) -> str:
+            return _load_misses_echo.sha
+
+        monkeypatch.setattr(type(redis), "script_load", misses)
+
+        assert (
+            await _load_misses_echo(redis, key=_k(docket, "k")) == b"loaded elsewhere"
+        )
 
 
 def test_a_header_that_decodes_differently_is_rejected() -> None:

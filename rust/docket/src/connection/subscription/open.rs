@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use redis::aio::PubSub;
-use redis::{Client, RedisResult};
+use redis::{Client, ErrorKind, RedisError, RedisResult};
 
 use super::{Owner, Resp3, Subscription, Topics};
 use crate::connection::topology::{Route, Topology};
@@ -49,6 +49,17 @@ impl Backend {
     /// On a cluster, a subscription that doesn't open, or that Redis drops
     /// later, makes the next one read the cluster's topology again.
     pub async fn subscribe(&self, topics: Topics) -> RedisResult<Subscription> {
+        self.subscribe_with(topics, true).await
+    }
+
+    /// Subscribes to `topics` as [`Backend::subscribe`] does, but on a cluster
+    /// only on the slot's owner: when it doesn't open, this fails, rather than
+    /// open on the URL's address.
+    pub async fn subscribe_on_owner(&self, topics: Topics) -> RedisResult<Subscription> {
+        self.subscribe_with(topics, false).await
+    }
+
+    async fn subscribe_with(&self, topics: Topics, fallback: bool) -> RedisResult<Subscription> {
         let mut attempt = Attempt {
             topology: match &self.kind {
                 Kind::Cluster { topology, .. } => Some(Arc::clone(topology)),
@@ -58,15 +69,16 @@ impl Backend {
         };
         // Boxed because it is large, and an application's future that waits
         // for a result holds it.
-        let opening = Box::pin(self.open_subscription(&topics, &mut attempt.route));
+        let opening = Box::pin(self.open_subscription(&topics, &mut attempt.route, fallback));
         let mut subscription = opening.await?;
         let Some(topology) = attempt.topology.take() else {
             return Ok(subscription);
         };
-        subscription.owner = attempt.route.owner_id.take().map(|id| Owner {
+        subscription.owner = Some(Owner {
             topology: Arc::clone(&topology),
-            id,
+            id: attempt.route.owner_id.take(),
             key: topics.key().to_owned(),
+            reached: attempt.route.owner.is_some(),
         });
         let reads = attempt.route.reads;
         Ok(subscription.on_end(move || topology.expire(reads)))
@@ -76,10 +88,11 @@ impl Backend {
         &self,
         topics: &Topics,
         route: &mut Route,
+        fallback: bool,
     ) -> RedisResult<Subscription> {
         let opened = within(
             Some(self.settings.connection_timeout),
-            self.connect_for_subscription(topics, route),
+            self.connect_for_subscription(topics, route, fallback),
         )
         .await?;
         match opened {
@@ -94,11 +107,13 @@ impl Backend {
     }
 
     /// Opens a connection for a subscription.  On a cluster, `route` becomes
-    /// what the choice of node rests on.
+    /// what the choice of node rests on, and the URL's address stands in for
+    /// an owner that doesn't open only with `fallback`.
     async fn connect_for_subscription(
         &self,
         topics: &Topics,
         route: &mut Route,
+        fallback: bool,
     ) -> RedisResult<Opened> {
         match &self.kind {
             Kind::Standalone(client) => self.open_at(client).await,
@@ -106,7 +121,7 @@ impl Backend {
                 *route = topology
                     .route(topics.key(), self.credentials.as_ref())
                     .await;
-                self.open_on_route(topology, route).await
+                self.open_on_route(topology, route, fallback).await
             }
             Kind::Sentinel(client) => {
                 let client = client.lock().await.async_get_client().await?;
@@ -121,16 +136,32 @@ impl Backend {
 
     /// Opens a connection for a subscription to the slot's owner, or to the
     /// URL's address when the owner is unknown or doesn't open within its
-    /// share of the connection timeout.
-    async fn open_on_route(&self, topology: &Topology, route: &Route) -> RedisResult<Opened> {
-        if let Some(owner) = &route.owner {
-            let opened = within(Some(topology.share()), self.open_at(owner)).await;
-            if opened.is_ok() {
-                return opened;
+    /// share of the connection timeout.  Then `route` has no owner.  Without
+    /// `fallback`, an owner that is unknown or doesn't open is an error.
+    async fn open_on_route(
+        &self,
+        topology: &Topology,
+        route: &mut Route,
+        fallback: bool,
+    ) -> RedisResult<Opened> {
+        let mut failure = RedisError::from((
+            ErrorKind::ClusterConnectionNotFound,
+            "no node is known to own the slot",
+        ));
+        if let Some(owner) = route.owner.take() {
+            match within(Some(topology.share()), self.open_at(&owner)).await {
+                Ok(opened) => {
+                    route.owner = Some(owner);
+                    return Ok(opened);
+                }
+                Err(error) => failure = error,
             }
             topology.expire(route.reads);
         }
-        self.open_at(topology.url()).await
+        if fallback {
+            return self.open_at(topology.url()).await;
+        }
+        Err(failure)
     }
 
     /// Opens a connection for a subscription to `client`: RESP3 with a

@@ -7,6 +7,7 @@ because they shut nodes down.  They run only on the cluster legs.
 """
 
 import asyncio
+import logging
 
 import pytest
 from redis.asyncio import Redis
@@ -243,6 +244,48 @@ async def test_subscribes_at_the_urls_address_while_the_slots_owner_never_answer
             async with asyncio.timeout(3 * node_limit):
                 async with connection.subscription(channels=[channel]) as subscription:
                     await assert_hears(subscription, url_node, channel)
+
+
+async def test_a_listener_on_the_urls_node_moves_when_the_owner_returns(
+    node_limit: float, caplog: pytest.LogCaptureFixture
+):
+    """The owner doesn't answer when the subscription opens, and every topology
+    read still names it, so the subscription opens at the URL's address."""
+    caplog.set_level(logging.INFO, logger="docket._redis_cluster")
+    async with own_cluster(nodes=3, replicas=0) as cluster:
+        url_node, owner, _ = cluster.nodes
+        channel = f"{{{docket_name_on(await owner.slot_ranges())}}}:c"
+        url = f"redis+cluster://localhost:{url_node.port}"
+        async with RedisConnection(url) as connection:
+            pause = 2 * node_limit
+            await owner.client.execute_command(
+                "CLIENT", "PAUSE", int(pause * 1000), "ALL"
+            )
+            async with connection.subscription(channels=[channel]) as subscription:
+                assert await subscribers(url_node, channel) == 1
+
+                async def moved() -> bool:
+                    await subscription.get_message(timeout=0.1)
+                    return await subscribers(owner, channel) == 1
+
+                await wait_for(moved, timeout=30, description="the listener to move")
+                await read_for(subscription, 2 * node_limit)
+                assert await subscribers(url_node, channel) == 0
+                await assert_hears(subscription, url_node, channel)
+
+    moves = [log for log in caplog.records if "moved to" in log.getMessage()]
+    assert len(moves) == 1
+
+
+async def subscribers(node: Node, channel: str) -> int:
+    [(_, count)] = await node.client.pubsub_numsub(channel)
+    return count
+
+
+async def read_for(subscription: Subscription, seconds: float) -> None:
+    end = asyncio.get_running_loop().time() + seconds
+    while asyncio.get_running_loop().time() < end:
+        await subscription.get_message(timeout=0.1)
 
 
 async def test_subscribes_at_the_urls_address_when_no_topology_can_be_read():

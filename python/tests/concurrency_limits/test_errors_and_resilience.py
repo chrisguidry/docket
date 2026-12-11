@@ -292,3 +292,39 @@ async def test_the_cancel_subscriber_subscribes_again_after_a_redis_error(
 
         release_holder.set()
         await asyncio.wait_for(worker_task, timeout=5)
+
+
+async def test_the_cancel_subscriber_skips_a_message_that_is_not_text(
+    docket: Docket, worker: Worker
+):
+    """Only the subscriber removes the waiter entry while the holder has the
+    slot, so the entry leaves only if the subscriber hears the later cancel."""
+    holder_entered = asyncio.Event()
+    release_holder = asyncio.Event()
+
+    async def holder(
+        customer_id: int,
+        concurrency: ConcurrencyLimit = ConcurrencyLimit(
+            "customer_id", max_concurrent=1
+        ),
+    ):
+        holder_entered.set()
+        await asyncio.wait_for(release_holder.wait(), timeout=10)
+
+    await docket.add(holder)(customer_id=1)
+    worker_task = asyncio.create_task(worker.run_until_finished())
+    await asyncio.wait_for(holder_entered.wait(), timeout=5)
+
+    parked = await docket.add(holder)(customer_id=1)
+    waiters_stream = f"{docket.prefix}:concurrency:customer_id:1:waiters"
+    await wait_for_xlen(docket, waiters_stream, 1)
+
+    # What a pickled payload starts with, which no task key does.  The bytes
+    # reach Redis as they are.  A cluster client before redis-py 8.0 has no
+    # publish(), so this goes the way docket publishes.
+    await docket._publish(docket.key("cancel:unknown"), b"\x80\x04\x95")  # ty: ignore[invalid-argument-type]
+    await docket.cancel(parked.key)
+    await wait_for_xlen(docket, waiters_stream, 0)
+
+    release_holder.set()
+    await asyncio.wait_for(worker_task, timeout=5)

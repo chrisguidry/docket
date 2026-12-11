@@ -6,6 +6,7 @@ use redis::RedisResult;
 
 use super::session::Shared;
 use crate::behaviors::{PARKED_DEPTH_BATCH, parked_depth};
+use crate::connection::with_slots;
 use crate::wire::seconds;
 
 pub(super) async fn beat(worker: Arc<Shared>) {
@@ -59,12 +60,17 @@ async fn once(worker: &Shared, parked_cursor: i64) -> crate::Result<()> {
 
     // The depths ride on the heartbeat, so each worker reports them as
     // often as it reports that it is alive.
-    let (stream, due, future): (u64, u64, u64) = redis::pipe()
+    let mut depths = redis::pipe();
+    depths
         .xlen(keys.stream())
         .zcount(keys.queue(), 0, now)
-        .zcount(keys.queue(), now, "+inf")
-        .query_async(&mut connection)
-        .await?;
+        .zcount(keys.queue(), now, "+inf");
+    let ask = docket.backend().is_cluster();
+    let ((stream, due, future), slots): ((u64, u64, u64), _) =
+        with_slots(depths, &mut connection, ask).await?;
+    if let Some(slots) = slots {
+        worker.slots.send_replace(slots);
+    }
     let metrics = &docket.telemetry().metrics;
     let labels = docket.labels();
     metrics.queue_depth.record(stream + due, &labels);

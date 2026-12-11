@@ -10,9 +10,12 @@ script gains:
 
 * SHA1 computed once at decoration time and reused forever -- no
   per-call ``register_script`` hash work.
-* A single ``EVALSHA`` round-trip, with one layer of ``NOSCRIPT``
-  fallback for the in-process ``memory://`` backend whose script cache
-  lives per ``BurnerRedis`` instance.
+* A single ``EVALSHA`` round-trip while the server has the script.  On
+  ``NOSCRIPT``, redis-py loads the script and sends ``EVALSHA`` again,
+  which covers a server whose cache was flushed or a ``memory://``
+  backend whose cache lives in one ``BurnerRedis`` instance.  If that
+  fails too, the script runs with ``EVAL``, which carries the source to
+  the node that owns the keys.
 * Encoding rules (``bool`` -> ``"1"``/``"0"``, numbers -> ``str``, dicts
   flattened, lists/tuples spread) centralised here instead of repeated
   at every call site.
@@ -82,6 +85,7 @@ from typing import (
 )
 
 from redis.commands.core import AsyncScript
+from redis.exceptions import NoScriptError
 
 from ._redis import Pipeline, RedisClient
 
@@ -305,7 +309,14 @@ class RedisScript(Generic[_P, _R]):
         self, redis: RedisClient, /, *args: _P.args, **kwargs: _P.kwargs
     ) -> _R:
         keys, argv = self._keys_and_argv(args, kwargs)
-        return await self._script(keys=keys, args=argv, client=redis)  # ty: ignore[invalid-argument-type]
+        try:
+            return await self._script(keys=keys, args=argv, client=redis)  # ty: ignore[invalid-argument-type]
+        except NoScriptError:
+            # redis-py loads the script on the nodes it takes for primaries and
+            # tries again.  Before redis-py 7.2, a cluster client can take a
+            # new primary for a replica after a failover, and then every try
+            # fails.  EVAL carries the source to the node that owns the keys.
+            return await redis.eval(self.lua, len(keys), *keys, *argv)
 
     def enqueue(
         self, pipeline: Pipeline, /, *args: _P.args, **kwargs: _P.kwargs

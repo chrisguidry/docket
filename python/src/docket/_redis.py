@@ -538,6 +538,9 @@ class RedisClient(Protocol):
         count: int | None = None,
         _type: str | None = None,
     ) -> AsyncIterator[bytes]: ...
+    async def eval(
+        self, script: str, numkeys: int, *keys_and_args: KeyT | EncodableT
+    ) -> Any: ...
     async def evalsha(
         self, sha: str, numkeys: int, *keys_and_args: KeyT | EncodableT
     ) -> Any: ...
@@ -559,6 +562,13 @@ class RedisClient(Protocol):
 
 class MemoryRedisClient(RedisClient, AsyncCloseable, Protocol):
     """Protocol for the in-process Redis client used by memory:// URLs."""
+
+
+def without_repeated_arguments(error: BaseException) -> str:
+    """``error``'s message without the arguments that Redis repeats when it
+    doesn't know a command.  A server without HELLO repeats HELLO's, and with
+    a credential provider those are the username and password."""
+    return str(error).split(", with args beginning with")[0]
 
 
 def redis_is_unavailable(error: BaseException) -> bool:

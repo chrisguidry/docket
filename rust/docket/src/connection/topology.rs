@@ -30,8 +30,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::stream::{FuturesUnordered, StreamExt};
+use redis::aio::ConnectionLike;
 use redis::cluster_routing::Slot;
-use redis::{Client, ErrorKind, RedisError, RedisResult, Value, cmd};
+use redis::{
+    Client, ErrorKind, FromRedisValue, Pipeline, RedisError, RedisResult, Value, cmd,
+    from_redis_value,
+};
 use tokio::time::timeout_at;
 
 use super::credentials::{self, Checked};
@@ -63,9 +67,10 @@ const RECENT: Duration = Duration::from_secs(1);
 /// [`Topology::moved`], counts for the others that open on that owner.
 ///
 /// Without it, every `result()` would cost the owner a `CLUSTER SLOTS`.  It
-/// gives up little: a subscription that opens this soon after a confirmed one
-/// is in the same position as that one, which is already open and doesn't move
-/// when the slot does.
+/// gives up little: a `result()` that opens this soon after a confirmed one is
+/// in the same position as that one, which is already open and doesn't move
+/// when the slot does.  A worker's cancellation listener moves, so it checks
+/// every reply.
 const CONFIRMED: Duration = Duration::from_secs(1);
 
 pub(crate) struct Topology {
@@ -185,34 +190,33 @@ impl Topology {
         }
     }
 
-    /// Whether `key`'s slot belongs to another node than `owner_id`, by
-    /// `reply`, the `CLUSTER SLOTS` reply of the node that serves `key`.
+    /// The ID of `key`'s owner when it is another node than `owner_id`, or
+    /// any node when `owner_id` is `None`, by `reply`, the `CLUSTER SLOTS`
+    /// reply of the node that serves `key`.
     ///
     /// If so, the next subscription uses `reply`, even a partial one.  A read
     /// could end with the old owner's reply again, because a node that left the
     /// cluster can give a complete reply that is out of date.  If `reply` names
     /// `owner_id`, that counts as a check for [`Topology::confirmed`].
-    pub fn moved(&self, key: &str, owner_id: &str, reply: Value) -> bool {
+    pub fn moved(&self, key: &str, owner_id: Option<&str>, reply: Value) -> Option<String> {
         let slot = Slot::for_key(key);
         let ranges = ranges(reply).unwrap_or_default();
-        let Some((owner, id)) =
-            primary_of(&ranges, slot).and_then(|owner| Some((owner, owner.id.as_deref()?)))
-        else {
-            return false;
-        };
-        if id == owner_id {
+        let owner = primary_of(&ranges, slot)?;
+        let id = owner.id.as_deref()?;
+        if owner_id == Some(id) {
             self.state().confirmed = Some(Confirmed {
                 slot,
-                owner_id: owner_id.to_owned(),
+                owner_id: id.to_owned(),
                 at: Instant::now(),
             });
-            return false;
+            return None;
         }
+        let id = id.to_owned();
         // redis-rs doesn't say which node answered.  A reply that leaves out
         // the hosts comes from nodes that share one, which is the URL's.
         let known = Known::new(&self.url, slot, owner, &ranges);
         self.state().finish(Some(known));
-        true
+        Some(id)
     }
 
     /// Whether [`Topology::moved`] found within the last [`CONFIRMED`] that
@@ -334,6 +338,27 @@ async fn most_complete(
         }
     }
     best
+}
+
+/// Sends `pipeline`, whose commands are on one docket's keys, and when `ask`,
+/// `CLUSTER SLOTS` after them, so that the node which serves the keys answers
+/// it.  Returns their replies, and the reply for [`Topology::moved`], which can
+/// be an error: a node that refuses `CLUSTER SLOTS` fails nothing.
+pub(crate) async fn with_slots<T: FromRedisValue>(
+    mut pipeline: Pipeline,
+    connection: &mut impl ConnectionLike,
+    ask: bool,
+) -> RedisResult<(T, Option<Value>)> {
+    if ask {
+        pipeline.cmd("CLUSTER").arg("SLOTS");
+    }
+    let replies = pipeline.ignore_errors();
+    let mut replies: Vec<Value> = replies.query_async(connection).await?;
+    let slots = if ask { replies.pop() } else { None };
+    let replies: RedisResult<Vec<Value>> = replies.into_iter().map(Value::extract_error).collect();
+    let replies = replies
+        .and_then(|replies| from_redis_value(Value::Array(replies)).map_err(RedisError::from))?;
+    Ok((replies, slots))
 }
 
 /// Asks `node` for the topology, over a connection that closes afterwards.

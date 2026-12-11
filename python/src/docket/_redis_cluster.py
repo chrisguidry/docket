@@ -37,7 +37,12 @@ from redis.exceptions import (
     TimeoutError,
 )
 
-from ._redis import CONNECT_TIMEOUT, PubSubClient, close_resource
+from ._redis import (
+    CONNECT_TIMEOUT,
+    PubSubClient,
+    close_resource,
+    without_repeated_arguments,
+)
 from ._redis_cluster_topology import (
     Slots,
     TopologyNode,
@@ -46,7 +51,7 @@ from ._redis_cluster_topology import (
     read_slots,
 )
 from ._redis_credentials import Rotation, WithoutPubSubReauth
-from ._subscription import Subscription, ping
+from ._subscription import PUBLISHED, Message, Subscription, ping
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -66,6 +71,13 @@ SHARES = 3
 # How long, in seconds, a finished topology read counts for other subscriptions
 # that the same event broke
 RECENT_READ = 1.0
+
+# How long, in seconds, a subscription that moved to another node goes on
+# reading from the old one.  A cluster relays each PUBLISH to every node over
+# the cluster bus, so a message published just before the new subscription is
+# confirmed can still reach the old node after the confirmation arrives, and
+# only the old connection receives it.
+OVERLAP = 0.1
 
 # The host of a node whose address the node that replied doesn't know
 UNKNOWN_HOST = "?"
@@ -197,10 +209,9 @@ class DocketRedisCluster(RedisCluster):
             self._own_primaries = primaries_in(self._own_slots)
             self._complete_slots = self._own_slots
 
-    def pubsub_primary(self, channel: str) -> ClusterNode | None:
-        """The primary that owns ``channel``'s hash slot, as whichever learned
-        about the slot last names it: the client or ``read_pubsub_topology``."""
-        slot = self.keyslot(channel)
+    def pubsub_primary(self, slot: int) -> ClusterNode | None:
+        """The primary that owns hash ``slot``, as whichever learned about the
+        slot last names it: the client or ``read_pubsub_topology``."""
         slots = self.pubsub_slots
         # When a command finds that a slot has moved, the client changes that
         # slot in slots_cache and doesn't replace the rest.
@@ -373,17 +384,26 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
         may be gone."""
         return self._cluster.pubsub_slots is self._outdated
 
-    def owner(self, channel: str | None) -> ClusterNode | None:
-        """The primary that owns ``channel``'s hash slot, or None when its
-        address isn't known or the topology is outdated."""
-        if channel is None:
+    def slot(self, channel: str | None) -> int | None:
+        """``channel``'s hash slot, or None when there is no channel."""
+        return None if channel is None else self._cluster.keyslot(channel)
+
+    def owner(self, slot: int | None) -> ClusterNode | None:
+        """The primary that owns hash ``slot``, or None when its address isn't
+        known or the topology is outdated."""
+        if slot is None:
             return None
         # This comes before ``outdated``, because a primary that the client has
         # found since the failed refresh makes the topology current again.
-        primary = self._cluster.pubsub_primary(channel)
+        primary = self._cluster.pubsub_primary(slot)
         if primary is None or primary.host == UNKNOWN_HOST or self.outdated:
             return None
         return primary
+
+    def node_for(self, channel: str | None) -> ClusterNode:
+        """The primary that owns ``channel``'s hash slot, or the URL's node when
+        ``channel`` is None or its owner isn't known."""
+        return self.owner(self.slot(channel)) or self._cluster.url_node
 
     def client_for(self, channel: str | None) -> Redis:
         """The client for the primary that owns ``channel``'s hash slot, or for
@@ -392,7 +412,7 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
             # A subscription that was waiting for a topology read gets here
             # after aclose(), and nothing would close a client made for it.
             raise ConnectionError("The Redis connection is closed")
-        node = self.owner(channel) or self._cluster.url_node
+        node = self.node_for(channel)
         entry = self._clients.get(node.name)
         if entry is None:
             pool = self._create_pool(node.host, int(node.port))
@@ -497,6 +517,14 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
 
     A connection error that ends an open subscription also reads the topology
     again, so the reader's next subscription goes to the slot's current owner.
+
+    While the reader reads with a timeout, an open subscription also moves when
+    the slot's owner is not the node that it is on: another primary took over
+    the slot, or it opened at the URL's address and the topology now names an
+    owner.  The old primary can leave the cluster and keep running, and then
+    its connection stays open and silent.  The subscription sends nothing to
+    find this out: it uses what the connection's other commands learned.  A
+    message can arrive twice during a move.
     """
 
     def __init__(
@@ -509,19 +537,25 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
     ) -> None:
         channels, patterns = list(channels), list(patterns)
         self._channel = next(iter(channels + patterns), None)
+        self._slot = nodes.slot(self._channel)
         self._nodes = nodes
         self._open_pubsub = open_pubsub
+        # The node that this subscription is on
+        self._node_name: str | None = None
+        self._next_move = 0.0
+        # The last owner that refused a move, so each owner warns only once
+        self._refused_by: str | None = None
         super().__init__(
             open_pubsub(self._channel), ping, channels=channels, patterns=patterns
         )
 
     async def __aenter__(self) -> Subscription:
-        owner = self._nodes.owner(self._channel)
+        owner = self._nodes.owner(self._slot)
         self._since = self._nodes.refreshes
         if not self._nodes.outdated and await self._opens_in_its_share():
             return self
         await self._nodes.refresh(self._channel, self._since)
-        new_owner = self._nodes.owner(self._channel)
+        new_owner = self._nodes.owner(self._slot)
         self._since = self._nodes.refreshes
         if new_owner not in (None, owner) and await self._opens_in_its_share():
             return self
@@ -540,11 +574,73 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
             raise
         return True
 
+    async def get_message(self, timeout: float | None) -> Message | None:
+        message = await super().get_message(timeout)
+        if message is None and timeout:
+            owner = self._nodes.owner(self._slot)
+            if owner is not None and owner.name != self._node_name:
+                await self._move(owner.name)
+        return message
+
+    async def _move(self, owner: str) -> None:
+        """Subscribe on the slot's new owner, and then close the subscription on
+        the old one.  If the new owner doesn't confirm the subscription or
+        refuses it, the old subscription stays, a read after ``CONNECT_TIMEOUT``
+        tries again, and only the first failure for each owner logs a
+        warning."""
+        loop = asyncio.get_running_loop()
+        if loop.time() < self._next_move:
+            return
+        old_stack, old_pubsub = self._stack, self._pubsub
+        self._since = self._nodes.refreshes
+        try:
+            await self._open(self._channel, within=CONNECT_TIMEOUT / SHARES)
+        except asyncio.CancelledError:
+            self._pubsub = old_pubsub
+            raise
+        except (RedisError, RedisClusterException) as error:
+            self._pubsub = old_pubsub
+            self._next_move = loop.time() + CONNECT_TIMEOUT
+            if self._refused_by != owner:
+                self._refused_by = owner
+                logger.warning(
+                    "The subscription to %s could not move to the slot's new "
+                    "primary %s: %s",
+                    self._channel,
+                    owner,
+                    without_repeated_arguments(error),
+                )
+            return
+        logger.info(
+            "The subscription to %s moved to the slot's new primary %s",
+            self._channel,
+            owner,
+        )
+        end = loop.time() + OVERLAP
+        try:
+            while (left := end - loop.time()) > 0:
+                # A read that takes a health-check pong ends at once with None,
+                # so only the deadline ends this.  A dead connection does the
+                # same on every read, so each None yields to the event loop.
+                message = await old_pubsub.get_message(timeout=left)
+                if message is None:
+                    await asyncio.sleep(0)
+                elif message["type"] in PUBLISHED:
+                    self._early.append(message)
+        except Exception:
+            logger.debug("Could not read from the old cluster node", exc_info=True)
+        finally:
+            await old_stack.aclose()
+
     async def _open(self, channel: str | None, within: float) -> Subscription:
+        # Nothing awaits between here and the open's choice of node.
+        node_name = self._nodes.node_for(channel).name
         self._opening = self._open_pubsub(channel)
         try:
             async with asyncio.timeout(within):
-                return await super().__aenter__()
+                await super().__aenter__()
+            self._node_name = node_name
+            return self
         except builtins.TimeoutError as error:
             raise TimeoutError(
                 f"The Redis Cluster node did not confirm the subscription within "
