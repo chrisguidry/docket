@@ -16,9 +16,12 @@ from datetime import timedelta
 from typing import Any, AsyncGenerator
 from unittest.mock import patch
 
-from redis.exceptions import ConnectionError
+import pytest
+from redis.exceptions import ConnectionError, ResponseError
 
 from docket import ConcurrencyLimit, Docket, Worker
+from docket._redis import RedisConnection
+from tests.conftest import wait_until
 from tests.concurrency_limits.waiters import wait_for_xlen
 
 
@@ -328,3 +331,35 @@ async def test_the_cancel_subscriber_skips_a_message_that_is_not_text(
 
     release_holder.set()
     await asyncio.wait_for(worker_task, timeout=5)
+
+
+async def test_the_cancel_subscribers_warning_leaves_out_the_arguments_that_redis_repeats(
+    docket: Docket, worker: Worker, caplog: pytest.LogCaptureFixture
+):
+    """A server without HELLO repeats its arguments in the error, and with a
+    credential provider those are the username and password.  The worker's
+    cancellation listener leaves them out of its warning; this subscriber's
+    warning has to as well."""
+    refusal = ResponseError(
+        "unknown command 'HELLO', with args beginning with: '3' 'AUTH' 'bob' 'hunter2' "
+    )
+
+    async def holder(
+        concurrency: ConcurrencyLimit = ConcurrencyLimit("holder", max_concurrent=1),
+    ): ...
+
+    docket.register(holder)
+    with (
+        patch.object(RedisConnection, "pubsub", side_effect=refusal),
+        patch("docket.dependencies._concurrency.RESUBSCRIBE_DELAY", 0.01),
+    ):
+        running = asyncio.create_task(worker.run_forever())
+        await wait_until(
+            lambda: "concurrency cancel subscriber" in caplog.text,
+            timeout=10,
+            description="the concurrency cancel subscriber to fail",
+        )
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+    assert "hunter2" not in caplog.text
