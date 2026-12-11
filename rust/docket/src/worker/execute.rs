@@ -22,7 +22,8 @@ use crate::execution::State;
 use crate::telemetry::{self, call_repr, format_duration};
 use crate::wire::iso;
 
-/// A handler whose future ended with a panic fails with this error.
+/// A handler that panicked, before or after it returned its future, fails
+/// with this error.
 #[derive(Debug, thiserror::Error)]
 #[error("the task's handler panicked: {0}")]
 struct Panicked(String);
@@ -31,6 +32,24 @@ struct Panicked(String);
 #[derive(Debug, thiserror::Error)]
 #[error("the task was cancelled")]
 struct Cancelled;
+
+/// The text stored for a run whose error's `Display` fails, which is the
+/// text pydocket stores for an exception whose `__str__` raises.
+const UNREADABLE: &str = "<exception str() failed>";
+
+/// The text of `error`.  Its `Display` is the task author's code, which can
+/// fail or panic after the task has failed, so the run still fails and the
+/// runner goes on, with [`UNREADABLE`] as the text.
+fn error_text(error: &BoxError) -> String {
+    let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut text = String::new();
+        std::fmt::write(&mut text, format_args!("{error}")).map(|()| text)
+    }));
+    written
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| UNREADABLE.to_owned())
+}
 
 /// The handler for a task with no handler of its own and no fallback: it
 /// warns and completes, as pydocket's `default_fallback_task` does, so the
@@ -228,7 +247,6 @@ async fn attempt(
                 return (cancelled(run, &span, generation, duration).await, duration);
             }
             metrics.tasks_failed.add(1, &run.labels());
-            telemetry::fail(&span, &error.to_string());
             return (
                 fail(run, registered, ctx, error, generation, duration).await,
                 duration,
@@ -270,8 +288,6 @@ async fn attempt(
         Err(error) => {
             release(releases, Released::Ran).await;
             metrics.tasks_failed.add(1, &run.labels());
-            let message = error.to_string();
-            telemetry::fail(&span, &message);
             fail(run, registered, ctx, error, generation, duration).await
         }
     };
@@ -291,7 +307,8 @@ async fn cancelled(
 }
 
 /// Ends a failed run: a retry when the failure hook asks for one, otherwise
-/// the completion hook's decision and a failed state.
+/// the completion hook's decision and a failed state.  The run's span gets
+/// the error first.
 async fn fail(
     run: &Run<'_>,
     registered: &Registered,
@@ -300,8 +317,9 @@ async fn fail(
     generation: i64,
     duration: f64,
 ) -> Result<()> {
+    let message = error_text(&error);
+    telemetry::fail(&opentelemetry::Context::current(), &message);
     let error = Arc::new(error);
-    let message = error.to_string();
     if let Some(failure) = &registered.hooks.failure
         && let AfterFailure::RetryAt(when) = failure(ctx.clone(), Arc::clone(&error)).await
     {
@@ -405,7 +423,9 @@ async fn release(mut releases: Vec<Release>, why: Released) {
 /// someone cancels it.
 async fn call(registered: &Registered, ctx: &Context, active: &Active) -> Outcome {
     let args = ctx.delivery().message.args.clone();
-    let task = (registered.handler)(ctx.clone(), &args);
+    // The handler runs on the first poll, inside `catch_unwind`, because a
+    // handler can do its work, and panic, before it returns its future.
+    let task = async { (registered.handler)(ctx.clone(), &args).await };
     let task = AssertUnwindSafe(task).catch_unwind().map(|outcome| {
         outcome.unwrap_or_else(|panic| {
             let message = panic
