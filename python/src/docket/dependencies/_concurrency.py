@@ -18,7 +18,7 @@ from uncalled_for import current_frame
 
 from .._cancellation import CANCEL_MSG_CLEANUP, cancel_task
 from .._lua import Arg, Args, Key, redis_script
-from .._redis import RedisClient
+from .._redis import RedisClient, without_repeated_arguments
 from .._subscription import Message
 from ..execution import Disposition, Execution, ExecutionState
 from ..instrumentation import message_setter
@@ -515,13 +515,15 @@ class ConcurrencyLimit(Dependency["ConcurrencyLimit"]):
                             )
                             if task_key := _cancelled_task_key(message):
                                 await cls._cleanup_cancelled_waiter(docket, task_key)
-                except RedisError:
+                except RedisError as error:
                     # The subscriber lives as long as the worker, so a dropped
-                    # connection or a rejected AUTH must not end it.
+                    # connection or a rejected AUTH must not end it.  A
+                    # traceback would carry the arguments Redis repeats.
                     logger.warning(
                         "Redis error in the concurrency cancel subscriber, "
-                        "subscribing again",
-                        exc_info=True,
+                        "subscribing again (%s: %s)",
+                        type(error).__name__,
+                        without_repeated_arguments(error),
                     )
                     await asyncio.sleep(RESUBSCRIBE_DELAY)
         except asyncio.CancelledError:
