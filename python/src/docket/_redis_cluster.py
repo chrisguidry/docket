@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import inspect
 import logging
 from contextlib import AbstractAsyncContextManager, ExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -27,7 +28,12 @@ from typing import Any, AsyncGenerator, Callable, Iterable, Sequence
 
 from redis.asyncio import ConnectionPool, Redis
 from redis.asyncio.client import PubSub
-from redis.asyncio.cluster import ClusterNode, ClusterPipeline, RedisCluster
+from redis.asyncio.cluster import (
+    ClusterNode,
+    ClusterPipeline,
+    NodesManager,
+    RedisCluster,
+)
 from redis.cluster import REDIS_CLUSTER_HASH_SLOTS
 from redis.exceptions import (
     ConnectionError,
@@ -135,6 +141,46 @@ def as_outage(error: RedisClusterException) -> Exception:
     return error
 
 
+def watch_moves(manager: NodesManager, moved: Callable[[int], None]) -> None:
+    """Call ``moved`` with the slot of each MOVED reply, once ``manager`` has
+    changed that slot in ``slots_cache``.
+
+    redis-py has no hook for this.  ``NodesManager`` has ``__slots__``, so this
+    gives ``manager`` a subclass of its own class, with no slots of its own,
+    that wraps the method that applies a MOVED reply.  That method is
+    ``move_slot(error)`` from redis-py 7.2, and a coroutine from 8.0.  Before
+    7.2 it is ``_update_moved_slots()``, which applies the reply that a command
+    left in ``_moved_exception``.
+    """
+    base = type(manager)
+    if "move_slot" not in dir(base):  # pragma: no cover - redis-py 7.1 and earlier
+        update_moved_slots: Any = getattr(base, "_update_moved_slots")
+
+        def apply_moved_exception(self: Any) -> None:
+            slot = self._moved_exception.slot_id
+            update_moved_slots(self)
+            moved(slot)
+
+        methods: dict[str, Any] = {"_update_moved_slots": apply_moved_exception}
+    # redis-py 8.0 and later
+    elif inspect.iscoroutinefunction(base.move_slot):  # pragma: no cover
+
+        async def move_slot(self: Any, error: Any) -> None:
+            await base.move_slot(self, error)
+            moved(error.slot_id)
+
+        methods = {"move_slot": move_slot}
+    else:  # pragma: no cover - redis-py 7.2 to 7.4
+        move_slot_now: Any = base.move_slot
+
+        def move_slot_then_report(self: Any, error: Any) -> None:
+            move_slot_now(self, error)
+            moved(error.slot_id)
+
+        methods = {"move_slot": move_slot_then_report}
+    manager.__class__ = type(base.__name__, (base,), {"__slots__": (), **methods})
+
+
 class DocketClusterPipeline(ClusterPipeline):  # pragma: no cover - needs a cluster
     """A ``ClusterPipeline`` that reports an outage as a ``RedisError``."""
 
@@ -180,6 +226,10 @@ class DocketRedisCluster(RedisCluster):
         self._own_primaries = primaries_in(self._own_slots)
         # The newest topology that isn't from a partial reply to pub/sub
         self._complete_slots = self._own_slots
+        # One set for each read_pubsub_topology in flight, of the slots that
+        # the client has found moved since that read started
+        self._moved_during_reads: list[set[int]] = []
+        watch_moves(self.nodes_manager, self.slot_moved)
 
     async def initialize(self, *args: Any, **kwargs: Any) -> RedisCluster:
         async with self._reading, self._asking_every_known_node():
@@ -218,15 +268,32 @@ class DocketRedisCluster(RedisCluster):
     def pubsub_primary(self, slot: int) -> ClusterNode | None:
         """The primary that owns hash ``slot``, as whichever learned about the
         slot last names it: the client or ``read_pubsub_topology``."""
-        slots = self.pubsub_slots
-        # When a command finds that a slot has moved, the client changes that
-        # slot in slots_cache and doesn't replace the rest.
+        # redis-py gives a range of slots one shared list of nodes, and a MOVED
+        # reply that promotes a replica reorders that list, so a move that a
+        # command found for one slot can reach this one without a call to
+        # slot_moved for it.
+        self._take_own_slot(slot)
+        nodes = self._pubsub_slots.get(slot)
+        return nodes[0] if nodes else None
+
+    def slot_moved(self, slot: int) -> None:
+        """Take the client's primary for ``slot`` after a command found that
+        the slot moved.  A command changes that slot in slots_cache and doesn't
+        replace the rest, so ``watch_moves`` calls this after each such change.
+        Checking only when pub/sub needs the slot would miss a slot that moved
+        away and back between two checks."""
+        for moved in self._moved_during_reads:
+            moved.add(slot)
+        self._take_own_slot(slot)
+
+    def _take_own_slot(self, slot: int) -> None:
+        """Take the client's primary for ``slot`` if it changed since pub/sub
+        last looked."""
+        self._take_own_topology()
         own = self._own_slots.get(slot)
         if own and own[0].name != self._own_primaries.get(slot):
             self._own_primaries[slot] = own[0].name
-            slots = self._pubsub_slots = {**slots, slot: [*own]}
-        nodes = slots.get(slot)
-        return nodes[0] if nodes else None
+            self._pubsub_slots = {**self._pubsub_slots, slot: [*own]}
 
     async def read_pubsub_topology(self, channel: str) -> None:
         """Read the topology again for pub/sub, from a reply that names the
@@ -235,17 +302,24 @@ class DocketRedisCluster(RedisCluster):
         limit = max(CONNECT_TIMEOUT / SHARES, MINIMUM_NODE_TIMEOUT)
         known = {**self._known_nodes(), **nodes_in(self.pubsub_slots)}
         nodes = self._to_ask(known, limit).values()
-        # Taken before the read, because what the client learns during the read
-        # can be newer than the reply.
-        own_primaries = primaries_in(self._own_slots)
-        slots = await read_slots(
-            nodes,
-            self.keyslot(channel),
-            within=CONNECT_TIMEOUT,
-            listed=nodes_in(self._complete_slots),
-        )
-        self._pubsub_slots, self._own_primaries = slots, own_primaries
-        if len(slots) == REDIS_CLUSTER_HASH_SLOTS:  # pragma: no cover - needs a cluster
+        # A slot that the client finds moved during the read may have moved
+        # after the reply was taken, so the client's primary wins for it.
+        moved: set[int] = set()
+        self._moved_during_reads.append(moved)
+        try:
+            reply = await read_slots(
+                nodes,
+                self.keyslot(channel),
+                within=CONNECT_TIMEOUT,
+                listed=nodes_in(self._complete_slots),
+            )
+        finally:
+            self._moved_during_reads.remove(moved)
+        self._take_own_topology()
+        own = self._own_slots
+        slots = {**reply, **{slot: [*own[slot]] for slot in moved & own.keys()}}
+        self._pubsub_slots, self._own_primaries = slots, primaries_in(own)
+        if len(reply) == REDIS_CLUSTER_HASH_SLOTS:  # pragma: no cover - needs a cluster
             self._complete_slots = slots
 
     def _known_nodes(self) -> dict[str, ClusterNode]:

@@ -2,6 +2,7 @@
 topology, and which errors it reports as outages.  These tests need no server:
 routing happens before redis-py connects, and nothing listens on the ports."""
 
+import inspect
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -11,6 +12,7 @@ from redis.cluster import REPLICA
 from redis.crc import key_slot
 from redis.exceptions import (
     ConnectionError,
+    MovedError,
     RedisClusterException,
     RedisError,
     SlotNotCoveredError,
@@ -140,17 +142,117 @@ async def test_pubsub_uses_whichever_learned_about_a_slot_last(
     client also changes one slot when a command finds that it has moved."""
     monkeypatch.setattr("docket._redis_cluster.read_slots", answer)
     slot = cluster.keyslot("{docket}:c")
-    own = cluster.nodes_manager.slots_cache = {slot: [ClusterNode("127.0.0.1", 1)]}
+    cluster.nodes_manager.slots_cache = {slot: [ClusterNode("127.0.0.1", 1)]}
     assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 1)
 
     await cluster.read_pubsub_topology("{docket}:c")
     assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 2)
 
-    own[slot][0] = ClusterNode("127.0.0.1", 3)
+    await follow_a_moved_reply(cluster, slot, 3)
     assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 3)
 
     await cluster.read_pubsub_topology("{docket}:c")
     assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 2)
+
+
+async def follow_a_moved_reply(
+    cluster: DocketRedisCluster, slot: int, port: int
+) -> None:
+    """Apply a MOVED reply through the method of the installed redis-py's
+    ``NodesManager`` that ``watch_moves`` wraps."""
+    error = MovedError(f"{slot} 127.0.0.1:{port}")
+    manager: Any = cluster.nodes_manager
+    if "move_slot" not in dir(manager):  # pragma: no cover - redis-py 7.1 and earlier
+        manager._moved_exception = error
+        manager._update_moved_slots()
+    # redis-py 8.0 and later
+    elif inspect.iscoroutinefunction(manager.move_slot):  # pragma: no cover
+        await manager.move_slot(error)
+    else:  # pragma: no cover - redis-py 7.2 to 7.4
+        manager.move_slot(error)
+
+
+async def test_pubsub_follows_a_slot_that_commands_found_moved_away_and_back(
+    cluster: DocketRedisCluster, monkeypatch: pytest.MonkeyPatch
+):
+    """Pub/sub reads the topology while the slot is on its second primary.
+    Commands then find it there and back on the first, with no publish or
+    subscription between the two moves."""
+    monkeypatch.setattr("docket._redis_cluster.read_slots", answer)
+    slot = cluster.keyslot("{docket}:c")
+    cluster.nodes_manager.slots_cache = {slot: [ClusterNode("127.0.0.1", 1)]}
+    await cluster.read_pubsub_topology("{docket}:c")
+
+    await follow_a_moved_reply(cluster, slot, 2)
+    await follow_a_moved_reply(cluster, slot, 1)
+
+    assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 1)
+
+
+async def test_pubsub_follows_a_promotion_that_a_command_found_for_another_slot(
+    cluster: DocketRedisCluster, monkeypatch: pytest.MonkeyPatch
+):
+    """redis-py gives every slot of a range one shared list of nodes, and a
+    MOVED reply that names the slot's replica promotes it in that list, so the
+    move reaches each slot of the range at once."""
+    first = cluster.keyslot("{docket}:c")
+    second = cluster.keyslot("{other}:c")
+    manager = cluster.nodes_manager
+    replica = ClusterNode("127.0.0.1", 2, REPLICA, **manager.connection_kwargs)
+    manager.nodes_cache[replica.name] = replica
+    shared = [ClusterNode("127.0.0.1", 1), replica]
+    manager.slots_cache = {first: shared, second: shared}
+
+    async def both_on_the_primary(
+        nodes: object, slot: int, within: float, listed: object
+    ) -> Slots:
+        return {
+            first: [ClusterNode("127.0.0.1", 1)],
+            second: [ClusterNode("127.0.0.1", 1)],
+        }
+
+    monkeypatch.setattr("docket._redis_cluster.read_slots", both_on_the_primary)
+    await cluster.read_pubsub_topology("{docket}:c")
+
+    await follow_a_moved_reply(cluster, first, 2)
+
+    assert cluster.pubsub_primary(second) == replica
+
+
+async def test_a_second_command_that_finds_the_same_move_changes_nothing(
+    cluster: DocketRedisCluster,
+):
+    """Two commands sent to the old primary each get a MOVED reply, and the
+    second one's names the primary that the first one's already applied."""
+    slot = cluster.keyslot("{docket}:c")
+    cluster.nodes_manager.slots_cache = {slot: [ClusterNode("127.0.0.1", 1)]}
+    await follow_a_moved_reply(cluster, slot, 2)
+    before = cluster.pubsub_slots
+
+    await follow_a_moved_reply(cluster, slot, 2)
+
+    assert cluster.pubsub_slots is before
+
+
+async def test_pubsub_follows_a_slot_that_moved_away_and_back_during_its_read(
+    cluster: DocketRedisCluster, monkeypatch: pytest.MonkeyPatch
+):
+    """The reply names the second primary, and commands find the slot there
+    and back on the first while the read is in flight."""
+    slot = cluster.keyslot("{docket}:c")
+    cluster.nodes_manager.slots_cache = {slot: [ClusterNode("127.0.0.1", 1)]}
+
+    async def moves_during_the_read(
+        nodes: object, slot: int, within: float, listed: object
+    ) -> Slots:
+        await follow_a_moved_reply(cluster, slot, 2)
+        await follow_a_moved_reply(cluster, slot, 1)
+        return {slot: [ClusterNode("127.0.0.1", 2)]}
+
+    monkeypatch.setattr("docket._redis_cluster.read_slots", moves_during_the_read)
+    await cluster.read_pubsub_topology("{docket}:c")
+
+    assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 1)
 
 
 async def test_the_client_does_not_ask_a_node_that_only_a_partial_reply_named(

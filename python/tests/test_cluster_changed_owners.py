@@ -9,7 +9,7 @@ legs.
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -98,6 +98,46 @@ async def test_a_publish_completes_after_a_failover_when_the_old_primary_goes_si
 
         async with asyncio.timeout(10):
             await connection.publish(channel, "hello")
+
+
+async def goes_silent(cluster: Cluster, node: Node) -> None:
+    await node.client.execute_command("CLIENT", "PAUSE", 60_000, "ALL")
+
+
+async def is_removed(cluster: Cluster, node: Node) -> None:
+    await forget(cluster.nodes, node)
+
+
+@pytest.mark.parametrize("then", [goes_silent, is_removed])
+async def test_a_publish_follows_a_slot_that_moved_away_and_back(
+    then: Callable[[Cluster, Node], Awaitable[None]],
+):
+    """The slot moves from one primary to its replica and back, a broken
+    subscription reads the topology while the replica owns it, and commands
+    find both moves.  Then the replica goes silent, or the cluster forgets it."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        stays, first = cluster.nodes[:2]
+        tag = f"{{{docket_name_on(await first.slot_ranges())}}}"
+        async with (
+            RedisConnection(f"redis+cluster://localhost:{stays.port}") as connection,
+            connection.client() as redis,
+        ):
+            await redis.set(f"{tag}:k", "first")
+            await fail_over(cluster.nodes, first)
+            port = await stays.primary_port_for_slot(key_slot(tag.encode()))
+            second = next(node for node in cluster.nodes if node.port == port)
+            await break_a_subscription(connection, f"{tag}:c", cluster.nodes)
+            await redis.set(f"{tag}:k", "second")
+            await fail_over(cluster.nodes, second)
+            await redis.set(f"{tag}:k", "first again")
+            await then(cluster, second)
+
+            async with stays.client.pubsub() as listener:
+                await listener.subscribe(f"{tag}:c")
+                await listener.get_message(timeout=5)
+                async with asyncio.timeout(10):
+                    await connection.publish(f"{tag}:c", "hello")
+                assert await listener.get_message(timeout=5)
 
 
 @asynccontextmanager
