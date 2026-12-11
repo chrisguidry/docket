@@ -263,13 +263,9 @@ class DocketRedisCluster(RedisCluster):
         """The ``known`` nodes, with connections that are used only to read the
         topology and that wait ``limit`` seconds.  The client's other
         connections wait without a limit, because they block on streams."""
-        options: dict[str, Any] = {
-            **self.nodes_manager.connection_kwargs,
-            "socket_timeout": limit,
-            "socket_connect_timeout": limit,
-        }
+        options = self.nodes_manager.connection_kwargs
         return {
-            name: TopologyNode(node.host, node.port, **options)
+            name: TopologyNode(node.host, node.port, limit=limit, **options)
             for name, node in known.items()
         }
 

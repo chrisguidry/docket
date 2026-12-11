@@ -4,13 +4,17 @@ The node here is a server of the test's own, so these run without a cluster.
 """
 
 import asyncio
+import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 
 import pytest
-from redis.exceptions import RedisClusterException
+from redis.asyncio.cluster import ClusterNode
+from redis.exceptions import RedisClusterException, TimeoutError
 
 from docket import Docket
+from docket._redis_cluster import DocketRedisCluster
+from docket._redis_cluster_topology import TopologyNode
 
 
 async def read_command(reader: asyncio.StreamReader) -> str:
@@ -58,3 +62,61 @@ async def test_a_cluster_connect_ends_when_a_node_goes_silent_after_the_handshak
         docket = Docket(name=make_docket_name(), url=url)
         with pytest.raises(RedisClusterException):
             await asyncio.wait_for(docket.__aenter__(), timeout=8)
+
+
+@asynccontextmanager
+async def asked_for_the_topology(
+    port: int, limit: float
+) -> AsyncGenerator[TopologyNode, None]:
+    """The node at ``port``, as the cluster client asks it for the topology
+    when each node may take ``limit`` seconds."""
+    cluster = DocketRedisCluster(host="127.0.0.1", port=port)
+    try:
+        known = {"node": ClusterNode("127.0.0.1", port)}
+        [node] = cluster._to_ask(known, limit).values()
+        yield node
+    finally:
+        await cluster.aclose()
+
+
+def is_open(node: TopologyNode) -> bool:
+    return any(connection.is_connected for connection in node._connections)
+
+
+@pytest.mark.parametrize("command", ["CLIENT", "CLUSTER"])
+async def test_a_topology_read_ends_at_its_limit_when_a_node_goes_silent(
+    command: str,
+):
+    """Every redis-py version sends CLIENT SETINFO as it connects."""
+    async with silent_at(command) as port:
+        async with asked_for_the_topology(port, limit=0.5) as node:
+            started = time.monotonic()
+            with pytest.raises(TimeoutError, match=f"Timeout reading from .*:{port}$"):
+                await node.slots()
+            waited = time.monotonic() - started
+
+            assert 0.4 <= waited < 5
+            assert not is_open(node)
+
+
+async def steps(count: int) -> None:
+    """Let the event loop run ``count`` times."""
+    for _ in range(count):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("delay", range(40))
+async def test_a_cancel_reaches_a_topology_read_at_any_step(delay: int):
+    """A worker stops on SIGTERM by cancelling its task, so a cancel must
+    reach every read that the task waits on.  The read's handshake and its
+    command take about 30 steps of the event loop, and each case here cancels
+    the read after one more of them."""
+    async with silent_at("CLUSTER") as port:
+        async with asked_for_the_topology(port, limit=1.0) as node:
+            reading = asyncio.create_task(node.slots())
+            await steps(delay)
+            reading.cancel()
+
+            with pytest.raises(asyncio.CancelledError):
+                await reading
+            assert not is_open(node)
