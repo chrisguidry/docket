@@ -140,7 +140,15 @@ def setup_cluster_acl(ports: tuple[int, ...], creds: ACLCredentials) -> None:
                 creds.username,
                 enabled=True,
                 passwords=[f"+{creds.password}"],
-                keys=[f"{{{creds.docket_prefix}*}}:*", "{my-application}:*"],
+                # RateLimit, Cooldown, and Debounce keys have no hash tag, as
+                # docs/production.md says.
+                keys=[
+                    f"{{{creds.docket_prefix}*}}:*",
+                    f"{creds.docket_prefix}*:ratelimit:*",
+                    f"{creds.docket_prefix}*:cooldown:*",
+                    f"{creds.docket_prefix}*:debounce:*",
+                    "{my-application}:*",
+                ],
                 channels=channel_patterns,
                 commands=["+@all"],
             )
