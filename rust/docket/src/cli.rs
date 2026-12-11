@@ -372,40 +372,61 @@ impl WorkerArgs {
     /// runs its worker without [`run`](Self::run).  The servers stop when
     /// the returned [`Servers`] drops.
     pub async fn servers(&self) -> Result<Servers> {
-        let mut servers = JoinSet::new();
+        let mut servers = Servers {
+            tasks: JoinSet::new(),
+            healthcheck_port: None,
+            metrics_port: None,
+        };
         if let Some(port) = self.healthcheck_port {
-            let listener = listen(port, "the healthcheck").await?;
-            servers.spawn(crate::serving::serve(listener, "text/plain", || {
-                "OK".to_owned()
-            }));
+            let (listener, port) = listen(port, "the healthcheck").await?;
+            servers.healthcheck_port = Some(port);
+            servers
+                .tasks
+                .spawn(crate::serving::serve(listener, "text/plain", || {
+                    "OK".to_owned()
+                }));
         }
         if let Some(port) = self.metrics_port {
-            let listener = listen(port, "the metrics").await?;
+            let (listener, port) = listen(port, "the metrics").await?;
+            servers.metrics_port = Some(port);
             // For a docket that connected without `docket()`, this installs
             // the exporter now.  That docket's instruments stay bound to the
             // provider it found, so only instruments made later show here.
-            servers.spawn(exporter().serve(listener));
+            servers.tasks.spawn(exporter().serve(listener));
         }
-        Ok(Servers(servers))
+        Ok(servers)
     }
 }
 
 /// The healthcheck and metrics servers that [`WorkerArgs::servers`]
 /// started.  They stop when this drops.
 #[must_use = "the servers stop when this drops"]
-pub struct Servers(JoinSet<std::io::Result<()>>);
+pub struct Servers {
+    tasks: JoinSet<std::io::Result<()>>,
+    /// The port the healthcheck listens on, which the system picks when
+    /// `--healthcheck-port` is 0.
+    healthcheck_port: Option<u16>,
+    /// The port the metrics listen on, which the system picks when
+    /// `--metrics-port` is 0.
+    metrics_port: Option<u16>,
+}
 
 impl Drop for Servers {
     fn drop(&mut self) {
-        self.0.abort_all();
+        self.tasks.abort_all();
     }
 }
 
-/// Listens on `port` on every address, as pydocket's servers do.
-async fn listen(port: u16, server: &str) -> Result<TcpListener> {
-    TcpListener::bind(("0.0.0.0", port))
+/// Listens on `port` on every address, as pydocket's servers do, and returns
+/// the port it listens on, which the system picks when `port` is 0.
+async fn listen(port: u16, server: &str) -> Result<(TcpListener, u16)> {
+    let listener = TcpListener::bind(("0.0.0.0", port))
         .await
-        .map_err(|error| Error::Invalid(format!("cannot serve {server} on port {port}: {error}")))
+        .map_err(|error| {
+            Error::Invalid(format!("cannot serve {server} on port {port}: {error}"))
+        })?;
+    let port = listener.local_addr().map_or(port, |address| address.port());
+    Ok((listener, port))
 }
 
 /// Completes on SIGTERM or SIGINT, the signals that stop a deployed worker.
