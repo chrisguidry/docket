@@ -16,6 +16,8 @@ dev = [
     "ipython>=8.0.0",
     "loq>=0.1.0a3",
     "prek>=0.5.5",
+    # CI installs the uv version locked here, so Dependabot updates it with the rest of uv.lock.
+    "uv>=0.13.5",
     "ty>=1",
     "zensical>=0.0.32",
     "mkdocstrings>=1.0.2",

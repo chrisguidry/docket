@@ -21,6 +21,7 @@ jobs:
       - name: Install uv and set Python version
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
+          version-file: "uv.lock"
           python-version: "3.11"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -28,8 +29,16 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
+      # prek builds an environment for each hook repository the config names.
+      - name: Cache prek's hook environments
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/prek
+          key: prek-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      # prek runs from uv.lock, so Dependabot updates it with the rest of the lock.
       - name: Run prek
-        uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
+        run: uv run prek run --all-files --show-diff-on-failure
         env:
           # The Rust workflow runs rustfmt and clippy with its own toolchain.
           SKIP: rustfmt,clippy
