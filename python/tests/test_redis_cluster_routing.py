@@ -189,6 +189,36 @@ async def test_pubsub_follows_a_slot_that_commands_found_moved_away_and_back(
     assert cluster.pubsub_primary(slot) == ClusterNode("127.0.0.1", 1)
 
 
+async def test_pubsub_follows_a_promotion_that_a_command_found_for_another_slot(
+    cluster: DocketRedisCluster, monkeypatch: pytest.MonkeyPatch
+):
+    """redis-py gives every slot of a range one shared list of nodes, and a
+    MOVED reply that names the slot's replica promotes it in that list, so the
+    move reaches each slot of the range at once."""
+    first = cluster.keyslot("{docket}:c")
+    second = cluster.keyslot("{other}:c")
+    manager = cluster.nodes_manager
+    replica = ClusterNode("127.0.0.1", 2, REPLICA, **manager.connection_kwargs)
+    manager.nodes_cache[replica.name] = replica
+    shared = [ClusterNode("127.0.0.1", 1), replica]
+    manager.slots_cache = {first: shared, second: shared}
+
+    async def both_on_the_primary(
+        nodes: object, slot: int, within: float, listed: object
+    ) -> Slots:
+        return {
+            first: [ClusterNode("127.0.0.1", 1)],
+            second: [ClusterNode("127.0.0.1", 1)],
+        }
+
+    monkeypatch.setattr("docket._redis_cluster.read_slots", both_on_the_primary)
+    await cluster.read_pubsub_topology("{docket}:c")
+
+    await follow_a_moved_reply(cluster, first, 2)
+
+    assert cluster.pubsub_primary(second) == replica
+
+
 async def test_a_second_command_that_finds_the_same_move_changes_nothing(
     cluster: DocketRedisCluster,
 ):

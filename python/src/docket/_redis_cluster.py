@@ -262,17 +262,27 @@ class DocketRedisCluster(RedisCluster):
     def pubsub_primary(self, slot: int) -> ClusterNode | None:
         """The primary that owns hash ``slot``, as whichever learned about the
         slot last names it: the client or ``read_pubsub_topology``."""
-        nodes = self.pubsub_slots.get(slot)
+        # redis-py gives a range of slots one shared list of nodes, and a MOVED
+        # reply that promotes a replica reorders that list, so a move that a
+        # command found for one slot can reach this one without a call to
+        # slot_moved for it.
+        self._take_own_slot(slot)
+        nodes = self._pubsub_slots.get(slot)
         return nodes[0] if nodes else None
 
     def slot_moved(self, slot: int) -> None:
-        """Take the client's primary for ``slot`` if it changed since pub/sub
-        last looked.  A command that finds a slot moved changes that slot in
-        slots_cache and doesn't replace the rest, so ``watch_moves`` calls this
-        after each such change.  Checking only when pub/sub needs the slot
-        would miss a slot that moved away and back between two checks."""
+        """Take the client's primary for ``slot`` after a command found that
+        the slot moved.  A command changes that slot in slots_cache and doesn't
+        replace the rest, so ``watch_moves`` calls this after each such change.
+        Checking only when pub/sub needs the slot would miss a slot that moved
+        away and back between two checks."""
         for moved in self._moved_during_reads:
             moved.add(slot)
+        self._take_own_slot(slot)
+
+    def _take_own_slot(self, slot: int) -> None:
+        """Take the client's primary for ``slot`` if it changed since pub/sub
+        last looked."""
         self._take_own_topology()
         own = self._own_slots.get(slot)
         if own and own[0].name != self._own_primaries.get(slot):
