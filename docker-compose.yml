@@ -9,6 +9,10 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - REDIS_VERSION=${REDIS_VERSION:-memory}
+      # The runner measures no coverage, and /app is read-only, so a CLI
+      # subprocess that started coverage would fail to write its data file
+      # and print the error into the output the CLI tests parse.
+      - COVERAGE_PROCESS_START=
     network_mode: host
     deploy:
       resources:
