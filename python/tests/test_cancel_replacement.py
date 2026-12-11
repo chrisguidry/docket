@@ -57,10 +57,9 @@ async def test_cancel_reaches_new_run_after_old_run_exits(
             declaration: Perpetual, execution: Execution, outcome: TaskOutcome
         ) -> bool:
             handled = await original_completion(declaration, execution, outcome)
-            if execution.key == key:
-                # Rescheduling is complete, but hold the older runner in its
-                # slot until the worker has installed the successor's handle.
-                await asyncio.wait_for(second_started.wait(), timeout=5)
+            # Rescheduling is complete, but hold the older runner in its
+            # slot until the worker has installed the successor's handle.
+            await asyncio.wait_for(second_started.wait(), timeout=5)
             return handled
 
         monkeypatch.setattr(Perpetual, "on_complete", complete)
