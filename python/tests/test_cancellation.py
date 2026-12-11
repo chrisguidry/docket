@@ -344,7 +344,7 @@ async def test_cancel_running_task_with_zero_execution_ttl(zero_ttl_docket: Dock
     # Verify the task was cancelled and execution record was cleaned up
     assert cancelled.is_set()
     async with zero_ttl_docket.redis() as redis:
-        exists = await redis.exists(f"{zero_ttl_docket.name}:runs:{execution.key}")
+        exists = await redis.exists(zero_ttl_docket.key(f"runs:{execution.key}"))
     assert not exists, "execution record should be deleted with execution_ttl=0"
 
 
