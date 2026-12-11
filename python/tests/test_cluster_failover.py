@@ -226,8 +226,8 @@ async def test_the_cancellation_listener_moves_once_after_a_failover(
                 return await pattern_subscribers(others) == 1
 
             await wait_for(moved, timeout=30, description="the listener to move")
-            # Long enough for the listener to look at the owner many times
-            await asyncio.sleep(2)
+            # The listener looks at the owner after each 0.1 s read.
+            await asyncio.sleep(1)
 
             assert await pattern_subscribers(cluster.nodes) == 1
             moves = [log for log in caplog.records if "moved to" in log.getMessage()]

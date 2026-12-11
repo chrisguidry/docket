@@ -10,12 +10,13 @@ legs.
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
+from typing import Any
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from redis.crc import key_slot
-from redis.exceptions import ConnectionError
+from redis.exceptions import ConnectionError, ResponseError
 
 from docket import Docket
 from docket._redis import RedisClient, RedisConnection
@@ -149,9 +150,13 @@ async def test_no_message_is_missed_while_a_subscription_moves():
         assert await subscribers(cluster.nodes[0], channel) == 0
 
 
-async def test_a_subscription_stays_until_the_new_primary_answers():
+async def test_a_subscription_stays_until_the_new_primary_answers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # A move that failed tries again after this many seconds.
+    monkeypatch.setattr("docket._redis_cluster.CONNECT_TIMEOUT", 1.0)
     async with subscribed_before_a_failover() as (subscription, channel, cluster, new):
-        await new.client.execute_command("CLIENT", "PAUSE", 4_000, "ALL")
+        await new.client.execute_command("CLIENT", "PAUSE", 2_000, "ALL")
 
         # The read after this one finds the message that came during the try.
         await subscription.get_message(timeout=0.1)
@@ -196,6 +201,55 @@ async def test_a_subscription_stays_while_the_new_primary_refuses_it(
         "WARNING",
         "INFO",
     ]
+
+
+async def test_a_failed_move_leaves_out_the_arguments_that_redis_repeats(
+    caplog: pytest.LogCaptureFixture,
+):
+    """A server without HELLO repeats its arguments in the error, and with a
+    credential provider those are the username and password."""
+    async with subscribed_before_a_failover() as (subscription, *_):
+
+        @asynccontextmanager
+        async def refused(channel: str | None) -> AsyncGenerator[Any, None]:
+            raise ResponseError(
+                "unknown command 'HELLO', with args beginning with: "
+                "'3' 'AUTH' 'bob' 'secret' "
+            )
+            yield
+
+        subscription._open_pubsub = refused  # ty: ignore[missing-attribute]
+        await subscription.get_message(timeout=0.1)
+
+    [warning] = [
+        log.getMessage() for log in caplog.records if "move" in log.getMessage()
+    ]
+    assert warning.endswith(": unknown command 'HELLO'")
+
+
+async def test_a_move_reads_the_old_node_until_the_overlap_ends(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A read can end at once with None after it takes a health-check pong,
+    and a message can reach the old node after that."""
+    async with subscribed_before_a_failover() as (subscription, channel, _, new):
+        old = subscription._pubsub
+        late = {"type": "message", "pattern": None, "channel": channel.encode()}
+        replies: list[dict[str, Any] | None] = [None, {**late, "data": b"late"}]
+        get_message = old.get_message
+
+        async def pong_then_late(*args: Any, **kwargs: Any) -> Any:
+            # Only while the move reads the old node
+            if subscription._pubsub is not old and replies:
+                return replies.pop(0)
+            return await get_message(*args, **kwargs)
+
+        monkeypatch.setattr(old, "get_message", pong_then_late)
+        assert await subscription.get_message(timeout=0.1) is None
+        assert await subscribers(new, channel) == 1
+
+        message = await subscription.get_message(timeout=1)
+        assert message is not None and message["data"] == b"late"
 
 
 async def test_a_listener_with_no_known_owner_moves(monkeypatch: pytest.MonkeyPatch):

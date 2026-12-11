@@ -37,7 +37,12 @@ from redis.exceptions import (
     TimeoutError,
 )
 
-from ._redis import CONNECT_TIMEOUT, PubSubClient, close_resource
+from ._redis import (
+    CONNECT_TIMEOUT,
+    PubSubClient,
+    close_resource,
+    without_repeated_arguments,
+)
 from ._redis_cluster_topology import (
     Slots,
     TopologyNode,
@@ -603,7 +608,7 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
                     "primary %s: %s",
                     self._channel,
                     owner,
-                    error,
+                    without_repeated_arguments(error),
                 )
             return
         logger.info(
@@ -614,10 +619,13 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
         end = loop.time() + OVERLAP
         try:
             while (left := end - loop.time()) > 0:
+                # A read that takes a health-check pong ends at once with None,
+                # so only the deadline ends this.  A dead connection does the
+                # same on every read, so each None yields to the event loop.
                 message = await old_pubsub.get_message(timeout=left)
                 if message is None:
-                    break
-                if message["type"] in PUBLISHED:
+                    await asyncio.sleep(0)
+                elif message["type"] in PUBLISHED:
                     self._early.append(message)
         except Exception:
             logger.debug("Could not read from the old cluster node", exc_info=True)

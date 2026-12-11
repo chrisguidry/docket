@@ -257,7 +257,7 @@ async def test_a_listener_on_the_urls_node_moves_when_the_owner_returns(
         channel = f"{{{docket_name_on(await owner.slot_ranges())}}}:c"
         url = f"redis+cluster://localhost:{url_node.port}"
         async with RedisConnection(url) as connection:
-            pause = 3 * node_limit
+            pause = 2 * node_limit
             await owner.client.execute_command(
                 "CLIENT", "PAUSE", int(pause * 1000), "ALL"
             )

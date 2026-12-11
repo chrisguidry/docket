@@ -30,7 +30,7 @@ from ._deliveries import default_fallback_task, read_delivery
 from ._cancellation import CANCEL_MSG_CLEANUP, _wait_for_event, cancel_task, cancelling
 from ._lua import Arg, Key, redis_script
 from ._redelivery import RedeliverySweep, renew_leases
-from ._redis import RedisClient, redis_is_unavailable
+from ._redis import RedisClient, redis_is_unavailable, without_repeated_arguments
 from ._telemetry import suppress_instrumentation
 from redis.exceptions import LockError, RedisError, ResponseError
 from typing_extensions import Self
@@ -1454,11 +1454,10 @@ class Worker:
                 if session.stopping.is_set():
                     return  # pragma: no cover
                 REDIS_DISRUPTIONS.add(1, self.labels())
-                # A server without HELLO repeats its arguments, the credentials.
                 logger.warning(
                     "Redis error in cancellation listener, reconnecting... (%s: %s)",
                     type(error).__name__,
-                    str(error).split(", with args beginning with")[0],
+                    without_repeated_arguments(error),
                     extra=log_context,
                 )
                 if await _wait_for_event(session.stopping, 1):
