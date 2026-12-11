@@ -10,7 +10,7 @@ tasks, and runs a worker.
 
 ```toml
 [dependencies]
-docket-rs = "0.7"
+docket-rs = "0.34"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
 ```
@@ -127,7 +127,7 @@ features brings `aws-lc-rs`.  If your build has no backend, turn on
 
 ```toml
 [dependencies]
-docket-rs = { version = "0.7", features = ["tls-ring"] }
+docket-rs = { version = "0.34", features = ["tls-ring"] }
 ```
 
 With no backend, the first `rediss://` connect panics.  With two backends,
@@ -138,7 +138,7 @@ database (see Times):
 
 ```toml
 [dependencies]
-docket-rs = { version = "0.7", default-features = false, features = ["tzdb-bundle"] }
+docket-rs = { version = "0.34", default-features = false, features = ["tzdb-bundle"] }
 ```
 
 On a cluster, a subscription, such as a worker's cancellation listener, opens
@@ -234,7 +234,7 @@ last one left there:
 
 ```toml
 [dev-dependencies]
-docket-rs = { version = "0.7", features = ["memory"] }
+docket-rs = { version = "0.34", features = ["memory"] }
 ```
 
 An application that keeps keys of its own in the docket's Redis reaches them
