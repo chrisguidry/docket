@@ -31,6 +31,12 @@ from ._cancellation import CANCEL_MSG_CLEANUP, _wait_for_event, cancel_task, can
 from ._lua import Arg, Key, redis_script
 from ._redelivery import RedeliverySweep, renew_leases
 from ._redis import RedisClient, redis_is_unavailable, without_repeated_arguments
+from ._redis_streams import (
+    RedisMessage,
+    RedisMessageID,
+    RedisReadGroupResponse,
+    stream_reads,
+)
 from ._telemetry import suppress_instrumentation
 from redis.exceptions import LockError, RedisError, ResponseError
 from typing_extensions import Self
@@ -62,13 +68,7 @@ from .dependencies._resolution import (
     prepare_task_arguments,
     validate_worker_dependencies,
 )
-from .docket import (
-    Docket,
-    Execution,
-    RedisMessage,
-    RedisMessageID,
-    RedisReadGroupResponse,
-)
+from .docket import Docket, Execution
 from ._exception_text import exception_message, record_exception
 from .execution import TaskFunction, compact_signature, pickle_exception
 from .instrumentation import (
@@ -655,7 +655,7 @@ class Worker:
                     await self.docket._ensure_stream_and_group()
                     return await get_new_deliveries(redis)
                 raise  # pragma: no cover
-            return result or []
+            return stream_reads(result)
 
         async def start_task(
             message_id: RedisMessageID,

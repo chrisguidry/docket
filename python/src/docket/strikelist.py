@@ -34,7 +34,8 @@ from ._telemetry import suppress_instrumentation
 if TYPE_CHECKING:
     from .execution import Execution
 
-from ._redis import RedisClient, RedisConnection, RedisMessageID
+from ._redis import RedisClient, RedisConnection
+from ._redis_streams import RedisMessageID, stream_reads
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -583,10 +584,12 @@ class StrikeList:
             # Non-blocking for initial load (block=None), then block
             # for new messages (block=60_000). Note: block=0 means
             # "block forever" in Redis, not "non-blocking".
-            streams = await r.xread(
-                {self.strike_key: last_id},
-                count=100,
-                block=60_000 if initial_load_complete else None,
+            streams = stream_reads(
+                await r.xread(
+                    {self.strike_key: last_id},
+                    count=100,
+                    block=60_000 if initial_load_complete else None,
+                )
             )
 
         # If no messages and we haven't signaled yet, initial load is done
