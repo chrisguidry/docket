@@ -6,6 +6,7 @@ failed, so an error from ``__str__`` must not stop the worker.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import timedelta
 
 import cloudpickle
@@ -31,7 +32,11 @@ async def export() -> None:
     raise Unprintable()
 
 
-async def export_with_retries(retry: Retry = Retry(attempts=2)) -> None:
+attempts: list[int] = []
+
+
+async def export_and_count(retry: Retry = Retry(attempts=2)) -> None:
+    attempts.append(retry.attempt)
     raise Unprintable()
 
 
@@ -79,13 +84,15 @@ async def test_the_caller_gets_the_exception_the_task_raised(docket: Docket):
         await execution.get_result(timeout=timedelta(seconds=1))
 
 
-async def test_retry_runs_the_task_again(docket: Docket):
-    docket.register(export_with_retries)
-    execution = await docket.add(export_with_retries)()
+async def test_retry_runs_the_task_a_second_time(docket: Docket):
+    attempts.clear()
+    docket.register(export_and_count)
+    execution = await docket.add(export_and_count)()
 
     await run_worker(docket)
 
     await execution.sync()
+    assert attempts == [1, 2]
     assert execution.state == ExecutionState.FAILED
     assert execution.error == "Unprintable: <exception str() failed>"
     assert await pending_count(docket) == 0
@@ -97,3 +104,33 @@ def test_an_exception_that_also_cannot_be_pickled_is_stored_as_text():
     assert isinstance(stored, UnpicklableException)
     assert stored.exception_type == "UnprintableAndUnpicklable"
     assert stored.message == "<exception str() failed>"
+
+
+async def export_a_surrogate() -> None:
+    raise ValueError("bad byte \udcff from the filesystem")
+
+
+async def test_a_message_with_a_lone_surrogate_fails_the_run(
+    docket: Docket, caplog: pytest.LogCaptureFixture
+):
+    """os.fsdecode and surrogateescape put lone surrogates in ordinary text,
+    and UTF-8 cannot encode them for Redis."""
+    # pytest-xdist sends a test's captured log to the controller as UTF-8, so
+    # the worker's traceback of this failure must stay out of it.
+    caplog.set_level(logging.CRITICAL, logger="docket")
+    ran: list[str] = []
+
+    async def the_next_task() -> None:
+        ran.append("next")
+
+    docket.register(export_a_surrogate)
+    execution = await docket.add(export_a_surrogate)()
+    await docket.add(the_next_task)()
+
+    await run_worker(docket)
+
+    await execution.sync()
+    assert execution.state == ExecutionState.FAILED
+    assert execution.error == "ValueError: bad byte \\udcff from the filesystem"
+    assert ran == ["next"]
+    assert await pending_count(docket) == 0

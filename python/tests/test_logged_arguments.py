@@ -1,5 +1,6 @@
 """Which arguments a log line shows when a task takes *args or **kwargs."""
 
+import asyncio
 import logging
 from typing import Annotated, Any
 
@@ -87,3 +88,33 @@ async def test_a_positional_argument_is_never_logged_as_a_keyword_only_parameter
         await worker.run_until_finished()
 
     assert expected in caplog.text
+
+
+class UnprintableArgument:
+    def __repr__(self) -> str:
+        raise RuntimeError("no repr for you")
+
+
+ran_with: list[UnprintableArgument] = []
+
+
+async def takes_an_unprintable(argument: Annotated[UnprintableArgument, Logged()]):
+    ran_with.append(argument)
+
+
+async def test_a_logged_argument_whose_repr_raises_still_runs(
+    docket: Docket, worker: Worker, caplog: pytest.LogCaptureFixture
+):
+    """The worker formats the arguments for its own log line, so an argument
+    whose ``__repr__`` raises must not stop the task from running."""
+    ran_with.clear()
+    await docket.add(takes_an_unprintable)(UnprintableArgument())
+
+    with caplog.at_level(logging.INFO):
+        await asyncio.wait_for(worker.run_until_finished(), timeout=10)
+
+    assert len(ran_with) == 1
+    assert (
+        "takes_an_unprintable(<tests.test_logged_arguments.UnprintableArgument object at 0x"
+        in caplog.text
+    )

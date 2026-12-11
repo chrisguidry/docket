@@ -281,6 +281,10 @@ async def process_payment(
 # process_payment('12345', credit_card=..., amount=150.0, trace_id='abc-123')
 ```
 
+A logged argument appears as its `repr()`.  When its `__repr__` raises, the log
+line shows it as `object.__repr__` does, such as
+`<myapp.payments.Card object at 0x7f3a2c1b9d50>`, and the task still runs.
+
 ### Collection Length Logging
 
 For large collections, log just their size instead of contents:

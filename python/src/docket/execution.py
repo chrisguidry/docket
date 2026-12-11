@@ -37,7 +37,7 @@ from uncalled_for.introspection import (
 )
 
 from . import _unpickling as unpickling
-from ._exception_text import exception_message
+from ._exception_text import escape_surrogates, exception_message
 from ._execution_arguments import bind_task_arguments, shown_arguments
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
 from ._execution_result import read_outcome
@@ -770,6 +770,7 @@ class Execution:
         # Build the optional HSET fields
         extra_fields: list[str] = []
         if error:
+            error = escape_surrogates(error)
             extra_fields.extend(["error", error])
         if result_key is not None:
             extra_fields.extend(["result_key", result_key])

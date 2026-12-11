@@ -68,7 +68,7 @@ def shown_arguments(
         for parameter in parameters
     ]
     arguments = [
-        logged.format(argument) if logged else "..."
+        shown_argument(logged, argument) if logged else "..."
         for logged, argument in zip(logged_positions, args)
     ]
 
@@ -81,6 +81,20 @@ def shown_arguments(
     }
     for name, argument in kwargs.items():
         logged = logged_keywords.get(name)
-        arguments.append(f"{name}={logged.format(argument) if logged else '...'}")
+        shown = shown_argument(logged, argument) if logged else "..."
+        arguments.append(f"{name}={shown}")
 
     return arguments
+
+
+def shown_argument(logged: Logged, argument: Any) -> str:
+    """``logged.format(argument)``, or ``object.__repr__`` when that raises.
+
+    The argument's ``__repr__`` and ``__len__`` are the caller's code.  The worker
+    shows the call in log lines before and after the task runs, and outside the
+    task's own error handling, so a failure there would stop the worker.
+    """
+    try:
+        return logged.format(argument)
+    except Exception:
+        return object.__repr__(argument)
