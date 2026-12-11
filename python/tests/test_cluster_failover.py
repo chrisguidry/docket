@@ -253,6 +253,17 @@ async def test_worker_recovers_after_its_only_node_is_replaced_behind_its_url(
                     await recovers(second.nodes)
 
 
+async def topology_reads(node: Node, count: int) -> None:
+    """Wait until clients have asked ``node`` for the topology ``count`` more
+    times, so the worker's clients have read what ``node`` reports now."""
+    before = await node.topology_reads()
+
+    async def read() -> bool:
+        return await node.topology_reads() - before >= count
+
+    await wait_for(read, timeout=30, description=f"{count} topology reads")
+
+
 async def test_worker_recovers_after_its_node_restarts_empty_at_the_same_address(
     caplog: pytest.LogCaptureFixture,
 ):
@@ -263,8 +274,8 @@ async def test_worker_recovers_after_its_node_restarts_empty_at_the_same_address
         url = f"redis+cluster://localhost:{node.port}"
         async with running_worker(f"failover-{uuid4()}", url, caplog) as recovers:
             await node.restart_empty()
-            # Long enough for the worker to fail and reconnect several times
-            await asyncio.sleep(5)
+            # The worker's clients read the empty node's topology
+            await topology_reads(node, 3)
             await node.take_every_slot()
             await recovers(cluster.nodes)
 
@@ -285,9 +296,8 @@ async def test_worker_recovers_when_the_replacement_node_answers_before_it_owns_
                     address.target_port = replacement.port
                     await first.nodes[0].shut_down()
                     await first.stop()
-                    # Long enough for the worker to read the empty topology
-                    # several times, at one reconnection each half second.
-                    await asyncio.sleep(3)
+                    # The worker's clients read the empty topology
+                    await topology_reads(replacement, 3)
                     await replacement.take_every_slot()
                     await recovers(second.nodes)
 

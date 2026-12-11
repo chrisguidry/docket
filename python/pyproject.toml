@@ -99,6 +99,10 @@ exclude = ["conformance-agent"]
 addopts = [
     "--numprocesses=logical",
     "--maxprocesses=4",
+    # The tests that start clusters of their own take seconds each, and xdist's
+    # default scheduler can leave several of them queued on one worker while
+    # the others sit idle at the end of a run.  worksteal moves them.
+    "--dist=worksteal",
     "--cov=src/docket",
     "--cov=tests",
     "--cov-report=term-missing:skip-covered",

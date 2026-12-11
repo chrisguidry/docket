@@ -9,8 +9,9 @@ directory.
 import random
 import socket
 from collections.abc import Callable, Generator
+from concurrent.futures import Future, wait
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
-from threading import Lock
+from threading import Lock, Thread
 from uuid import uuid4
 
 from docker import DockerClient
@@ -236,3 +237,66 @@ class ClusterProcesses:
         )
         if exit_code != 0:
             raise ClusterCommandFailed(command, exit_code, output)
+
+
+class StartingCluster:
+    """A cluster whose ``start()`` runs in a thread of its own."""
+
+    def __init__(self, nodes: int, replicas: int) -> None:
+        self.processes = ClusterProcesses(nodes, replicas)
+        self.ports: Future[tuple[int, ...]] = Future()
+        Thread(target=self._start, daemon=True).start()
+
+    def _start(self) -> None:
+        # A caller that cancelled the future before this thread ran has given
+        # up on the cluster, so it never starts.
+        if not self.ports.set_running_or_notify_cancel():
+            return
+        try:
+            self.ports.set_result(self.processes.start())
+        except BaseException as error:
+            self.ports.set_exception(error)
+
+    def close(self) -> None:
+        """Wait for the start to end, then stop the cluster and end the
+        reservation of its ports."""
+        wait([self.ports])
+        self.processes.close()
+
+
+class SpareClusters:
+    """Clusters that start before a test asks for them.
+
+    A Redis Cluster node answers CLUSTERDOWN for two seconds after it starts,
+    however few nodes its cluster has.  So each time a test takes a cluster,
+    another of the same shape starts in the background, and the next test that
+    asks for that shape takes it, usually running already.  A spare is still a
+    cluster of new processes, on new ports, with an empty directory, and only
+    the test that takes it uses it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._spares: dict[tuple[int, int], StartingCluster] = {}
+        self.enabled = True
+
+    def take(self, nodes: int, replicas: int) -> StartingCluster:
+        """The spare of this shape, or a cluster that starts now if there is
+        none, and another spare in its place."""
+        with self._lock:
+            shape = (nodes, replicas)
+            taken = self._spares.pop(shape, None) or StartingCluster(*shape)
+            if self.enabled:
+                self._spares[shape] = StartingCluster(*shape)
+            return taken
+
+    def close(self) -> None:
+        """Stop every spare, once it has started."""
+        with self._lock:
+            spares = list(self._spares.values())
+            self._spares.clear()
+        for spare in spares:
+            spare.close()
+
+
+spare_clusters = SpareClusters()

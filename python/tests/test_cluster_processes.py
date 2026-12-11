@@ -22,10 +22,21 @@ from tests._cluster_processes import (
     clusters_container,
     connect,
     reserved_ports,
+    spare_clusters,
 )
 from tests._own_cluster import needs_own_cluster, own_cluster
 
 pytestmark = [needs_own_cluster, pytest.mark.timeout(180)]
+
+
+@pytest.fixture(autouse=True)
+def without_spare_clusters() -> Generator[None, None, None]:
+    """These tests count the nodes and directories in the container, so no
+    spare clusters run there while they do."""
+    spare_clusters.enabled = False
+    spare_clusters.close()
+    yield
+    spare_clusters.enabled = True
 
 
 def count_in_the_container(script: str) -> int:
