@@ -26,7 +26,6 @@ from typing import (
     Protocol,
     Sequence,
     TypeAlias,
-    TypedDict,
     TypeVar,
     Unpack,
     cast,
@@ -43,6 +42,16 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ._redis_backends import connection_pool_factory, refuse_streaming_provider
 from ._redis_cluster_options import pubsub_options
+from ._redis_streams import (
+    RedisMessage as RedisMessage,
+    RedisMessageID as RedisMessageID,
+    RedisMessages as RedisMessages,
+    RedisReadGroupResponse as RedisReadGroupResponse,
+    RedisStream as RedisStream,
+    RedisStreamID as RedisStreamID,
+    RedisStreamPendingMessage as RedisStreamPendingMessage,
+    RedisStreamReads,
+)
 from ._redis_credentials import (
     ProtocolOptions,
     ReauthenticatingPool,
@@ -82,32 +91,6 @@ EncodableT: TypeAlias = str | bytes | bytearray | memoryview | int | float
 StreamIDT: TypeAlias = str | bytes | int
 ExpiryT: TypeAlias = int | timedelta
 AbsExpiryT: TypeAlias = int | datetime
-
-
-# ---------------------------------------------------------------------------
-# Stream return-shape aliases
-#
-# docket always uses decode_responses=False, so stream-related responses are
-# fully bytes-typed.  These aliases consolidate the shapes that stream-reading
-# methods (xrange, xread, xreadgroup, xclaim, xautoclaim) return so callers
-# can annotate their receivers without restating the nesting each time.
-# ---------------------------------------------------------------------------
-
-RedisStreamID: TypeAlias = bytes
-RedisMessageID: TypeAlias = bytes
-RedisMessage: TypeAlias = dict[bytes, bytes]
-RedisMessages: TypeAlias = Sequence[tuple[RedisMessageID, RedisMessage]]
-RedisStream: TypeAlias = tuple[RedisStreamID, RedisMessages]
-RedisReadGroupResponse: TypeAlias = Sequence[RedisStream]
-
-
-class RedisStreamPendingMessage(TypedDict):
-    """One entry returned by XPENDING ... IDLE/RANGE."""
-
-    message_id: bytes
-    consumer: bytes
-    time_since_delivered: int
-    times_delivered: int
 
 
 # ---------------------------------------------------------------------------
@@ -475,7 +458,7 @@ class RedisClient(Protocol):
         streams: Mapping[KeyT, StreamIDT],
         count: int | None = None,
         block: int | None = None,
-    ) -> RedisReadGroupResponse | None: ...
+    ) -> RedisStreamReads | None: ...
     async def xreadgroup(
         self,
         groupname: KeyT,
@@ -484,7 +467,7 @@ class RedisClient(Protocol):
         count: int | None = None,
         block: int | None = None,
         noack: bool = False,
-    ) -> RedisReadGroupResponse | None: ...
+    ) -> RedisStreamReads | None: ...
     async def xrange(
         self,
         name: KeyT,

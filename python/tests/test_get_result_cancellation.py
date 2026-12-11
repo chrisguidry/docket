@@ -17,6 +17,7 @@ from docket import (
     Perpetual,
     Worker,
 )
+from docket._redis_streams import stream_reads
 from docket.execution import ProgressEvent, StateEvent
 from tests.conftest import wait_until
 
@@ -145,8 +146,7 @@ async def claim_as_a_worker_that_dies(docket: Docket) -> Execution:
             streams={docket.stream_key: ">"},
             count=1,
         )
-    assert reply
-    [(_, [(message_id, message)])] = reply
+    [(_, [(message_id, message)])] = stream_reads(reply)
     execution = await Execution.from_message(
         docket, message, message_id=message_id, sync=False
     )
