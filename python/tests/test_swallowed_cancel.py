@@ -19,19 +19,30 @@ from docket._cancellation import keeping_cancels
 class SwallowsACancel(Connection):
     """A connection whose send waits for a cancel, takes it, and returns."""
 
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**options)
+        self.waiting = asyncio.Event()
+        self.swallowed = False
+
     async def send_packed_command(self, *args: Any, **kwargs: Any) -> None:
+        self.waiting.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
-            pass
+            self.swallowed = True
+        # On Python 3.11, coverage misses the lines that callers run after a
+        # thrown cancel resumed them, here KeepsCancels raising; resuming once
+        # more in the ordinary way lets it record them.
+        await asyncio.sleep(0)
 
 
 async def test_a_cancel_that_a_send_swallows_still_cancels_the_sender():
     connection = keeping_cancels(SwallowsACancel)()
     sending = asyncio.create_task(connection.send_packed_command(b"PING"))
-    await asyncio.sleep(0)
+    await asyncio.wait_for(connection.waiting.wait(), timeout=5)
 
     sending.cancel()
     await asyncio.wait([sending])
 
+    assert connection.swallowed
     assert sending.cancelled()
