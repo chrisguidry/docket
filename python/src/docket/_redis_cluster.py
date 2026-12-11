@@ -37,6 +37,7 @@ from redis.exceptions import (
     TimeoutError,
 )
 
+from ._cancellation import keeping_cancels
 from ._redis import (
     CONNECT_TIMEOUT,
     PubSubClient,
@@ -167,6 +168,11 @@ class DocketRedisCluster(RedisCluster):
         # Otherwise redis-py replaces startup_nodes after each topology read.
         super().__init__(*args, **{**kwargs, "dynamic_startup_nodes": False})
         [self.url_node] = self.nodes_manager.startup_nodes.values()
+        # The client and its nodes manager share these options, and each node
+        # it finds later takes its connection class from them.
+        connection_class = keeping_cancels(self.connection_kwargs["connection_class"])
+        self.connection_kwargs["connection_class"] = connection_class
+        self.url_node.connection_class = connection_class
         self._has_connected = False
         self._reading = asyncio.Lock()
         self._own_slots = self._pubsub_slots = self.nodes_manager.slots_cache
