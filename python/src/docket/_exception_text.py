@@ -7,7 +7,9 @@ not take the place of the task's own failure, and must not stop the worker.
 
 from opentelemetry import trace
 
-UNREADABLE = "<its __str__ raised>"
+# The text Python's own traceback prints for such an exception, so the stored
+# error matches the logged traceback.
+UNREADABLE = "<exception str() failed>"
 
 
 def exception_message(exception: BaseException) -> str:

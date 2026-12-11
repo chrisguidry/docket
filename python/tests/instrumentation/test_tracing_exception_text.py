@@ -32,10 +32,10 @@ async def test_exception_whose_str_raises_is_recorded_on_the_span(
 
     (span,) = captured
     assert span.status.status_code == StatusCode.ERROR
-    assert span.status.description == "<its __str__ raised>"
+    assert span.status.description == "<exception str() failed>"
     assert [event.name for event in span.events] == ["exception"]
     assert span.events[0].attributes
     assert span.events[0].attributes["exception.type"] == (
         f"{Unprintable.__module__}.{Unprintable.__qualname__}"
     )
-    assert span.events[0].attributes["exception.message"] == "<its __str__ raised>"
+    assert span.events[0].attributes["exception.message"] == "<exception str() failed>"
