@@ -255,10 +255,11 @@ async fn a_waiting_result_reports_a_failed_read_of_the_result() {
         .await
         .unwrap();
     let waiting = tokio::spawn(async move { execution.result().await });
-    // The wait reads the run's state as it subscribes, and again once Redis
-    // confirms the subscription, so a second read means that it is open.
+    // The wait reads the run's state and progress as it subscribes, and both
+    // again once Redis confirms the subscription, so a fourth read means that
+    // it is open.
     within(10, async {
-        while proxy.count("HGETALL") < 2 {
+        while proxy.count("HGETALL") < 4 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -284,12 +285,13 @@ async fn a_waiting_result_subscribes_again_when_its_subscription_drops() {
         .await
         .unwrap();
     let waiting = tokio::spawn(async move { execution.result().await });
-    // The wait reads the run's state as it subscribes, and again once Redis
-    // confirms the subscription, so a second read means that it is open.
+    // The wait reads the run's state and progress as it subscribes, and both
+    // again once Redis confirms the subscription, so a fourth read means that
+    // it is open.
     // Dropping the connection while the SUBSCRIBE waits for its reply fails
     // the subscribe itself, which is not what this test is about.
     within(10, async {
-        while proxy.count("HGETALL") < 2 {
+        while proxy.count("HGETALL") < 4 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
