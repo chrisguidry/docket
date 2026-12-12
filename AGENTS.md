@@ -1,12 +1,26 @@
 # AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## Project Overview
 
-**Docket** (`pydocket` on PyPI) is a distributed background task system for Python functions with Redis-backed persistence. It enables scheduling both immediate and future work with comprehensive dependency injection, retry mechanisms, and fault tolerance.
+Docket (`pydocket` on PyPI) schedules Python functions to run in the
+background, either immediately or at a specified time. Redis persists the
+tasks, and workers handle dependency injection, retries, and redelivery.
 
-**Key Requirements**: Python 3.11+, Redis 6.2+ or Valkey 8.0+
+Use Python 3.11 or later. For the backend, use Redis 6.2+ or Valkey 8.0+.
+
+## Writing about Docket
+
+Write for a Python developer who wants to know what will happen when
+their code runs on a worker. Make it clear which work happens when the
+caller schedules a task, which happens on the worker, and what a retry
+can repeat. A short example with an observable result often explains a
+guarantee better than naming it.
+
+For example, if two callers schedule a task with the same key, which
+arguments will the worker receive? Say how long the key prevents another
+execution and what changes if the caller uses `replace` instead of `add`.
+Check the tests and the Redis scripts before making a promise about
+ordering, cancellation, or delivery.
 
 The repository is a uv workspace.  The Python package lives in `python/`,
 and the tools that work across the repository (prek, loq, codespell, the
@@ -39,21 +53,19 @@ rootless Docker cannot run these tests: its host network is not the machine's.
 Without host networking, the first such cluster fails with a message that says
 so.
 
-The project REQUIRES 100% test coverage
+The project requires 100% test coverage.
 
 ### Docker Test Runner (for reproducing CI timing issues)
 
-When debugging flaky CI tests that are hard to reproduce locally, use the Docker test
-runner with CPU limits. CI failures often stem from timing issues that only manifest
-under CPU contention - throttling to 0.2 CPU can reproduce these locally.
-
-Use docker compose from the repository root to run tests with CPU throttling, simulating slow CI environments:
+If a timing failure appears only in CI, run the tests with a CPU limit in
+Docker Compose from the repository root. Try 0.2 CPU to reproduce failures
+that depend on CPU contention.
 
 ```bash
 # Run specific tests with CPU limit (default 0.5 = half a core)
 docker compose run --rm pytest tests/path/to/test.py -v
 
-# Throttling to reproduce timing bugs (0.2 is the sweet spot)
+# Try a lower CPU limit for timing failures
 CPU_LIMIT=0.2 docker compose run --rm pytest tests/concurrency_limits/ -v --timeout=120
 
 # Different Python version
@@ -103,13 +115,11 @@ uv run prek install
 ### Keeping docs honest as you edit
 
 While editing `python/src/docket/`, `docs/*.md`, or `README.md`, follow the
-**`audit-docs`** skill at `.claude/skills/audit-docs/SKILL.md`. It is a
-*habit*, not a deliverable: when you change a function body, signature,
-Lua script, or any public contract, re-read the affected docstring and
-any narrative-docs section that mentions the API, and fix any drift in
-the same edit. The aim is to never let stale docstrings or wrong doc
-prose ride along to a PR. Only switch into the skill's standalone
-"report" mode if the user explicitly asks for an audit pass.
+`audit-docs` skill at `.claude/skills/audit-docs/SKILL.md`. When you change a
+function body, signature, Lua script, or public contract, re-read the affected
+docstring and any documentation section that mentions the API. Update them
+in the same edit. Use the skill's standalone report mode only when the user
+explicitly asks for an audit.
 
 ## Core Architecture
 
@@ -133,7 +143,7 @@ prose ride along to a PR. Only switch into the skill's standalone
 
 ### Dependencies System (`python/src/docket/dependencies/`)
 
-Rich dependency injection supporting:
+A task can request these dependencies through its parameters.
 
 - Context access: `CurrentDocket`, `CurrentWorker`, `CurrentExecution`
 - Retry strategies: `Retry`, `ExponentialRetry`
@@ -171,7 +181,7 @@ Rich dependency injection supporting:
 
 ### Testing and Examples
 
-- `python/tests/` - Comprehensive test suite
+- `python/tests/` - Test suite
 - `examples/` - Usage examples
 - `conformance/` - Runs the same scenarios, and the chaos run, against each implementation; see its README
 - `python/conformance-agent/` - pydocket's agent for the conformance driver

@@ -1,5 +1,5 @@
-Docket is a distributed background task system for Python functions with a focus
-on the scheduling of future work as seamlessly and efficiently as immediate work.
+Docket is a distributed background task system for Python functions. Use the
+same API to run a function now or schedule it for later.
 
 [![PyPI - Version](https://img.shields.io/pypi/v/pydocket)](https://pypi.org/project/pydocket/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/pydocket)](https://pypi.org/project/pydocket/)
@@ -48,17 +48,11 @@ reference](https://docket.lol/en/latest/api-reference/).
 
 ## Why `docket`?
 
-⚡️ Snappy one-way background task processing without any bloat
-
-📅 Schedule immediate or future work seamlessly with the same interface
-
-⏭️ Skip problematic tasks or parameters without redeploying
-
-🌊 Purpose-built for Redis streams
-
-🧩 Fully type-complete and type-aware for your background task functions
-
-💉 Dependency injection like FastAPI, Typer, and FastMCP for reusable resources
+- Run one-way background tasks using Redis streams.
+- Schedule immediate or future work through the same interface.
+- Skip a task entirely or only when its arguments match, without redeploying.
+- Check the arguments you pass to a task with your Python type checker.
+- Inject reusable resources as you would in FastAPI, Typer, or FastMCP.
 
 ## Installing `docket`
 

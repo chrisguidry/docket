@@ -1,22 +1,19 @@
 # Fundamentals Tests
 
-These tests serve as **living documentation** for docket's core features. They should
-be the first place a newcomer looks to understand how docket works.
+Start with these tests when you want to see how to use Docket's core features.
 
 ## Purpose
 
-The fundamentals tests demonstrate the **developer experience** of using docket. They
-show how to use each feature clearly and concisely, without getting bogged down in
-implementation details or edge cases.
-
-Think of these tests as **examples in a tutorial**, not as exhaustive test coverage.
+Write these tests as examples for someone learning the public API. Show how a
+caller uses a feature and what happens when it works. Put edge cases and
+implementation details in the other test files.
 
 ## Guidelines
 
 ### Keep tests simple and focused
 
-Each test should demonstrate **one concept**. A newcomer should be able to read a test
-and immediately understand what feature it's showing.
+Show one concept per test so a newcomer can see which behavior the test
+demonstrates.
 
 **Good:**
 
@@ -56,8 +53,8 @@ async def test_immediate_task_execution(docket: Docket, worker: Worker):
 
 ### Use real task functions, not mocks
 
-When possible, define actual async functions instead of using `AsyncMock`. This shows
-developers what their real code will look like.
+Use async task functions where possible so the test shows code a caller can
+write.
 
 **Good:**
 
@@ -89,8 +86,8 @@ async def test_retry_on_failure(docket: Docket, worker: Worker, the_task: AsyncM
 
 ### Write descriptive docstrings
 
-The docstring should explain **what behavior is being demonstrated**, not just repeat
-the test name. A newcomer should understand the feature from the docstring alone.
+Use the docstring to explain how the feature behaves. Include enough detail
+that a newcomer can understand the behavior without reading the test body.
 
 **Good:**
 
@@ -108,8 +105,8 @@ async def test_perpetual_cancel(docket: Docket, worker: Worker):
 
 ### Avoid implementation details
 
-Don't test internal Redis keys, specific timing behavior, or other implementation
-details. Focus on the public API and observable behavior.
+Assert what a caller can observe through the public API. Check internal Redis
+keys, specific timing behavior, and other implementation details elsewhere.
 
 **Good:**
 
@@ -143,8 +140,8 @@ async def test_task_keys_prevent_duplicates(docket: Docket, worker: Worker):
 
 ### Don't test edge cases here
 
-Edge cases, error conditions, and thorough coverage belong in the other test files.
-The fundamentals tests should show the **happy path**.
+Show a typical successful call here. Cover edge cases, error conditions, and
+the remaining behavior in the other test files.
 
 **Good (for fundamentals):**
 
@@ -181,10 +178,8 @@ Each file covers one feature area:
 - `test_timeouts.py` - Task timeouts
 - `test_context_injection.py` - Accessing current docket/worker/execution
 - `test_progress_state.py` - Progress tracking
-- etc.
 
 ## When in Doubt
 
-Ask yourself: "Would this test help someone learning docket for the first time?"
-
-If the answer is no, the test probably belongs in a different test file.
+If a test would help someone use Docket for the first time, it probably
+belongs here.
