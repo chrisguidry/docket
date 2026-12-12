@@ -96,6 +96,26 @@ async def test_exemption_mechanism(
     await key_leak_checker.verify_remaining_keys_have_ttl()
 
 
+async def test_the_checker_sees_the_key_that_the_exemption_tests_write(
+    docket: Docket, worker: Worker, key_leak_checker: KeyCountChecker
+) -> None:
+    """The exemption tests prove nothing unless their keys reach the checker."""
+
+    async def task_with_special_key() -> None:
+        async with docket.redis() as redis:
+            await redis.set(f"{docket.name}:special-key", "intentional")
+
+    docket.register(task_with_special_key)
+    await docket.add(task_with_special_key)()
+    await worker.run_until_finished()
+
+    with pytest.raises(AssertionError, match="Memory leak detected"):
+        await key_leak_checker.verify_remaining_keys_have_ttl()
+
+    async with docket.redis() as redis:
+        await redis.delete(f"{docket.name}:special-key")
+
+
 async def test_multiple_exemptions(
     redis_url: str,
     docket: Docket,
