@@ -55,6 +55,18 @@ class Operator(str, enum.Enum):
 LiteralOperator = Literal["==", "!=", ">", ">=", "<", "<=", "between"]
 
 
+def value_repr(value: Any) -> str:
+    """Show a strike value for logs and metrics, even when its repr raises.
+
+    The strike monitor logs every instruction it applies, so a repr that
+    raises would stop it on that entry and no later strike would apply.
+    """
+    try:
+        return repr(value)
+    except Exception:
+        return f"<unrepresentable {type(value).__name__}>"
+
+
 class StrikeInstruction(abc.ABC):
     direction: Literal["strike", "restore"]
     operator: Operator
@@ -101,7 +113,7 @@ class StrikeInstruction(abc.ABC):
         if self.parameter:
             labels["docket.parameter"] = self.parameter
             labels["docket.operator"] = self.operator
-            labels["docket.value"] = repr(self.value)
+            labels["docket.value"] = value_repr(self.value)
 
         return labels
 
@@ -113,7 +125,7 @@ class StrikeInstruction(abc.ABC):
             " "
             f"{self.operator}"
             " "
-            f"{repr(self.value) if self.parameter else '*'}"
+            f"{value_repr(self.value) if self.parameter else '*'}"
             ")"
         )
 
