@@ -53,12 +53,17 @@ impl Node {
     }
 
     async fn connect(&self) -> MultiplexedConnection {
-        Client::open(format!("redis://{}", self.address))
-            .unwrap()
-            .get_multiplexed_async_connection()
-            .await
-            .unwrap()
+        connect(&format!("redis://{}", self.address)).await
     }
+}
+
+/// Connects to one node of the cluster.
+async fn connect(url: &str) -> MultiplexedConnection {
+    Client::open(url)
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap()
 }
 
 /// Moves the slot of `key`, with any keys in it, from the node that owns it
@@ -81,11 +86,7 @@ pub(crate) struct Moving {
 pub(crate) async fn start_moving(cluster_url: &str, key: &str) -> Moving {
     let moving = MOVING.lock().await;
     let seed = cluster_url.replacen("redis+cluster://", "redis://", 1);
-    let mut seed = Client::open(seed)
-        .unwrap()
-        .get_multiplexed_async_connection()
-        .await
-        .unwrap();
+    let mut seed = connect(&seed).await;
     let slot: u16 = cmd("CLUSTER")
         .arg("KEYSLOT")
         .arg(key)
@@ -168,5 +169,29 @@ impl Moving {
                 .await
                 .unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_node_connection_waits_for_a_slow_reply() {
+        let Some(url) = cluster_url() else {
+            return;
+        };
+        let seed = url.replacen("redis+cluster://", "redis://", 1);
+        let mut connection = connect(&seed).await;
+
+        // No cluster has 100 replicas, so WAIT holds its reply for 600ms.
+        let acknowledged: i64 = cmd("WAIT")
+            .arg(100)
+            .arg(600)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+
+        assert!(acknowledged < 100);
     }
 }
