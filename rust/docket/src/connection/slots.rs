@@ -3,7 +3,8 @@
 //! connections still route by the old slot map.
 
 use redis::aio::MultiplexedConnection;
-use redis::{Client, cmd};
+use redis::{AsyncConnectionConfig, Client, cmd};
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 /// Moves one slot at a time.  Moves that overlapped left a node redirecting
@@ -57,11 +58,14 @@ impl Node {
     }
 }
 
-/// Connects to one node of the cluster.
+/// Connects to one node with a reply timeout long enough for `CLUSTER
+/// SETSLOT`, which saves the node's configuration to disk before it answers.
+/// On a busy machine that takes longer than redis-rs's default of 500ms.
 async fn connect(url: &str) -> MultiplexedConnection {
+    let config = AsyncConnectionConfig::new().set_response_timeout(Some(Duration::from_secs(10)));
     Client::open(url)
         .unwrap()
-        .get_multiplexed_async_connection()
+        .get_multiplexed_async_connection_with_config(&config)
         .await
         .unwrap()
 }
