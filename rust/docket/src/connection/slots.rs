@@ -3,7 +3,8 @@
 //! connections still route by the old slot map.
 
 use redis::aio::MultiplexedConnection;
-use redis::{Client, cmd};
+use redis::{AsyncConnectionConfig, Client, cmd};
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 /// Moves one slot at a time.  Moves that overlapped left a node redirecting
@@ -53,12 +54,20 @@ impl Node {
     }
 
     async fn connect(&self) -> MultiplexedConnection {
-        Client::open(format!("redis://{}", self.address))
-            .unwrap()
-            .get_multiplexed_async_connection()
-            .await
-            .unwrap()
+        connect(&format!("redis://{}", self.address)).await
     }
+}
+
+/// Connects to one node with a reply timeout long enough for `CLUSTER
+/// SETSLOT`, which saves the node's configuration to disk before it answers.
+/// On a busy machine that takes longer than redis-rs's default of 500ms.
+async fn connect(url: &str) -> MultiplexedConnection {
+    let config = AsyncConnectionConfig::new().set_response_timeout(Some(Duration::from_secs(10)));
+    Client::open(url)
+        .unwrap()
+        .get_multiplexed_async_connection_with_config(&config)
+        .await
+        .unwrap()
 }
 
 /// Moves the slot of `key`, with any keys in it, from the node that owns it
@@ -81,11 +90,7 @@ pub(crate) struct Moving {
 pub(crate) async fn start_moving(cluster_url: &str, key: &str) -> Moving {
     let moving = MOVING.lock().await;
     let seed = cluster_url.replacen("redis+cluster://", "redis://", 1);
-    let mut seed = Client::open(seed)
-        .unwrap()
-        .get_multiplexed_async_connection()
-        .await
-        .unwrap();
+    let mut seed = connect(&seed).await;
     let slot: u16 = cmd("CLUSTER")
         .arg("KEYSLOT")
         .arg(key)
@@ -168,5 +173,29 @@ impl Moving {
                 .await
                 .unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_node_connection_waits_for_a_slow_reply() {
+        let Some(url) = cluster_url() else {
+            return;
+        };
+        let seed = url.replacen("redis+cluster://", "redis://", 1);
+        let mut connection = connect(&seed).await;
+
+        // No cluster has 100 replicas, so WAIT holds its reply for 600ms.
+        let acknowledged: i64 = cmd("WAIT")
+            .arg(100)
+            .arg(600)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+
+        assert!(acknowledged < 100);
     }
 }
