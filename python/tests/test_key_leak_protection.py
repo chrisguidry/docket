@@ -82,12 +82,12 @@ async def test_exemption_mechanism(
     async def task_with_special_key() -> None:
         """Task that creates a key we want to exempt."""
         async with docket.redis() as redis:
-            await redis.set(f"{docket.name}:special-key", "intentional")
+            await redis.set(docket.key("special-key"), "intentional")
 
     docket.register(task_with_special_key)
 
     # Exempt this specific key
-    key_leak_checker.add_exemption(f"{docket.name}:special-key")
+    key_leak_checker.add_exemption(docket.key("special-key"))
 
     await docket.add(task_with_special_key)()
     await worker.run_until_finished()
@@ -103,7 +103,7 @@ async def test_the_checker_sees_the_key_that_the_exemption_tests_write(
 
     async def task_with_special_key() -> None:
         async with docket.redis() as redis:
-            await redis.set(f"{docket.name}:special-key", "intentional")
+            await redis.set(docket.key("special-key"), "intentional")
 
     docket.register(task_with_special_key)
     await docket.add(task_with_special_key)()
@@ -113,7 +113,7 @@ async def test_the_checker_sees_the_key_that_the_exemption_tests_write(
         await key_leak_checker.verify_remaining_keys_have_ttl()
 
     async with docket.redis() as redis:
-        await redis.delete(f"{docket.name}:special-key")
+        await redis.delete(docket.key("special-key"))
 
 
 async def test_multiple_exemptions(
@@ -127,14 +127,14 @@ async def test_multiple_exemptions(
     async def task_with_multiple_keys() -> None:
         """Task that creates multiple keys we want to exempt."""
         async with docket.redis() as redis:
-            await redis.set(f"{docket.name}:special-key-1", "intentional")
-            await redis.set(f"{docket.name}:special-key-2", "intentional")
+            await redis.set(docket.key("special-key-1"), "intentional")
+            await redis.set(docket.key("special-key-2"), "intentional")
 
     docket.register(task_with_multiple_keys)
 
     # Exempt both keys
-    key_leak_checker.add_exemption(f"{docket.name}:special-key-1")
-    key_leak_checker.add_exemption(f"{docket.name}:special-key-2")
+    key_leak_checker.add_exemption(docket.key("special-key-1"))
+    key_leak_checker.add_exemption(docket.key("special-key-2"))
 
     await docket.add(task_with_multiple_keys)()
     await worker.run_until_finished()
