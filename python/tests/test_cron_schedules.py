@@ -109,3 +109,14 @@ async def test_a_run_in_the_second_pass_of_a_repeated_hour_is_not_repeated(
 
     assert runs == 1
     await docket.cancel("nightly")
+
+
+def test_a_schedule_whose_every_match_is_skipped_stops_searching():
+    """New York skips 02:30 every second Sunday in March."""
+    zone = ZoneInfo("America/New_York")
+    with patch("docket.dependencies._cron.datetime") as clock:
+        clock.now.return_value = _instant("2026-01-01T00:00:00Z").astimezone(zone)
+        cron = Cron("0 30 2 * MAR SUN#2", automatic=False, tz=zone)
+
+    with pytest.raises(StopIteration):
+        cron.next_time()

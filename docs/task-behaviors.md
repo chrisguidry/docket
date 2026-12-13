@@ -146,7 +146,7 @@ async def hourly_sync(cron: Cron = Cron("0 * * * *")) -> None:
     await sync_external_data()
 ```
 
-Cron uses standard 5-field syntax: `minute hour day month weekday`.  A sixth field at the start sets the second.
+Cron uses the five fields `minute hour day month weekday`. A sixth field at the start sets the second. A step can start at a value, so `5/15 * * * *` matches minutes 5, 20, 35, and 50. In the weekday field, `SAT-SUN` matches the weekend and `0-SUN` matches only Sunday. A numbered weekday such as `MON#2` means the second Monday of the month and takes a single weekday.
 
 Each run's next match counts from when that run started, so a run that is still going at its next match is followed by that match's run as soon as it ends.
 
@@ -183,6 +183,10 @@ async def tokyo_report(
     # Runs at 5:30 PM JST every day
     await generate_daily_report()
 ```
+
+When clocks change, a five-field schedule with a number at the start of both the minute and hour fields runs once at a repeated time, on the first pass. If the clock skips the time, the task runs at the first instant after the jump, even if that falls on the next day. This includes lists and stepped ranges such as `0 1-23/2 * * *`.
+
+If the minute or hour starts with `*`, or the expression includes seconds, each time the clock shows a match counts. In New York, `0 30 1 * * *` runs at both occurrences of 1:30 AM when clocks go back, and `0 30 2 * * *` skips the day the clock jumps from 1:59 AM to 3:00 AM.
 
 ### Automatic Scheduling
 
