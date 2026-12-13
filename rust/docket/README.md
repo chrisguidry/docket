@@ -148,8 +148,8 @@ loses its connection.  Each read asks the remembered nodes and the URL's
 address together, and uses the first reply that covers every hash slot and
 comes from a node that the last complete reply listed.  Once any other reply
 names the slot's primary, the read waits at most one more second for a better
-one, and then uses the reply that covers the most slots.  The first read asks
-only the URL's address, and does not wait.  When no read succeeds, or the
+one, and then uses the reply that covers the most slots.  If the docket knows
+no other nodes yet, it asks only the URL's address.  When no read succeeds, or the
 primary does not answer, the subscription opens on the URL's address.  Each new
 `subscribe()`, and each `result()` that waits for its run to end, also checks
 that the slot still has the same primary, unless another one confirmed that
@@ -157,19 +157,22 @@ within the last second, and opens again on the new primary if it does not.  A
 `result()` reads the run's state and output while its subscription opens, and
 when the run has already ended, it returns that outcome and drops the
 subscription, so it neither checks the primary nor fails when subscriptions
-fail.  Connections for commands open from the URL's address, or from the
-remembered nodes when the URL's address does not lead to the cluster.  So a
-running worker recovers when the URL's node leaves the cluster, whether that
-node stops or runs on without any slots, and when every node behind a managed
-service's discovery endpoint is replaced and the old ones stop.  It does not
-recover when the URL's node and every remembered node are gone.  A process that
-has never opened a subscription has no remembered nodes, so it opens every new
-connection from the URL's address.
+fail.
 
-Each heartbeat of a worker, every 2 seconds by default, checks the slot's
-primary too.  When the worker's cancellation listener is not subscribed on that
-primary, because another node has taken over the slot or because the listener
-opened on the URL's address, it subscribes there.  It keeps reading its old
+The first connection for the docket's commands remembers peers even if the
+producer never subscribes.  If a command fails with `CLUSTERDOWN`, the next
+command opens a new connection.  It asks peers other than the last primary
+which node owns the slot, because an isolated primary may still answer at the
+URL's address.  When a complete slot map drops the old primary, the docket
+also replaces its shared command connection.  Otherwise new connections try
+the URL first and ask peers if that fails.  The docket cannot recover if
+both the URL's address and all remembered nodes are gone.
+
+A worker checks the cancellation listener's primary before it starts running
+tasks and again at each heartbeat, every 2 seconds by default.  When the
+listener is not subscribed on that primary, because another node has taken
+over the slot or because the listener opened on the URL's address, it
+subscribes there.  It keeps reading its old
 subscription until a tenth of a second after the new one is open, because the
 cluster bus can bring a cancel to the old node later than to the new one.  If
 the old primary is removed from the cluster but keeps running, the worker
@@ -194,8 +197,9 @@ reconnects.
 Opening a connection for commands to a cluster can take longer than 10 seconds
 while a node does not answer, because it connects to every node and asks one of
 them for the cluster's slots.  It gives up after 5 times the connection
-timeout, 50 seconds by default.  If it then tries the remembered nodes, that
-attempt can take as long again.  With a response timeout, that timeout limits
+timeout, 50 seconds by default.  Finding a primary through remembered peers
+can take one connection timeout.  Opening the connection through that primary
+gets its own five timeouts.  With a response timeout, that timeout limits
 each of these commands instead, except for `docket.redis()`, which never has
 one.
 

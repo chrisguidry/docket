@@ -127,8 +127,8 @@ blocking reads — worker polling, the strike-stream monitor, and execution
 state/progress streams — aren't cut short by redis-py 8's 5-second default. If
 you set `socket_timeout` in the URL it takes precedence, so keep it comfortably
 above your longest blocking read (the strike monitor blocks for 60 seconds) or
-leave it unset. Docket then relies on TCP keepalive to notice a server that
-stops answering. redis-py turns keepalive on by default from 8.0, and Sentinel
+leave it unset. TCP keepalive can detect a lost connection even during a
+blocking read. redis-py turns keepalive on by default from 8.0, and Sentinel
 URLs always turn it on; with an older redis-py and a plain URL, add
 `socket_keepalive=true`.
 
@@ -170,9 +170,25 @@ The options in the URL's query string (see [Redis Connection Pools](#redis-conne
 
 A worker recovers from a failover or a node replacement without a restart, as long as the address in the URL or one of the nodes it knows still leads to the cluster. While no node has a complete topology, such as when a replacement node does not own its slots yet, the worker waits and retries as it does when Redis is unreachable. The first connection is different: if the URL or its credentials are wrong, or the cluster takes more than 50 seconds to answer, entering the `Docket` raises.
 
-A worker learns about new nodes only when a connection fails or a node redirects it. If the address in the URL and every node the worker knows are gone by then, it cannot find the cluster and needs a restart. That can happen when the URL names a single node and the nodes are replaced one by one, with the docket's own primary last. If that primary is failed over before it is removed, it redirects the worker to the new one. To avoid the limit, use an address that outlives the nodes, such as a managed service's configuration endpoint or a DNS name that resolves to the current nodes.
+If a Redis process freezes, its TCP connections can stay open. With the default
+`socket_timeout`, Docket for Python checks with peers when an individual
+command goes unanswered for 10 seconds beyond its requested stream block.
+If a complete slot map shows that the node no longer owns any slots, the
+command raises `RedisError`. A write may already have taken effect. Docket
+leaves it to the caller to decide whether to try again. The worker reconnects
+and resumes taking work. This check does not run for pipelines or when you
+set a socket timeout in the URL.
 
-When another node takes over the docket's shard, a worker's cancellation listener moves to it within a few seconds. Docket for Python learns of the change from the worker's other commands, and Docket for Rust from the worker's heartbeat. The old subscription stays open until the new one is confirmed. A listener that subscribed at the address in the URL, because the primary did not answer, moves to the primary once the primary answers. Docket for Python moves it only if the worker read the cluster's topology when the listener subscribed, or if a later command is redirected to another node; until then it stays at the address in the URL. In Docket for Python, the subscriber that removes cancelled tasks from a `ConcurrencyLimit`'s waiting list moves as well. A `get_result()` (`result()` in Docket for Rust) or a `subscribe()` that is already waiting does not move. If the old primary is then removed from the cluster but keeps running, that call hears nothing more until the node stops or closes the connection. Shut a node down when you remove it from the cluster.
+During a slot migration Docket for Python sends `ASKING` and the redirected
+command on one connection. If Redis refuses the command with `TRYAGAIN`, the
+client retries for a limited time. A migration that lasts longer can still
+make an `add()` fail. With redis-py before 8, a transactional pipeline through
+`docket.redis()` can also fail once after an idle connection drops. Later
+commands can still use the docket.
+
+If the address in the URL and every node the worker knows are gone when it reconnects, it cannot find the cluster and needs a restart. That can happen when the URL names a single node and the nodes are replaced one by one, with the docket's own primary last. If that primary is failed over before it is removed, it redirects the worker to the new one. To avoid the limit, use an address that outlives the nodes, such as a managed service's configuration endpoint or a DNS name that resolves to the current nodes.
+
+When another node takes over the docket's shard, a worker's cancellation listener moves to it within a few seconds. Docket for Python learns of the change from the worker's other commands, and Docket for Rust checks the owner at startup and on each heartbeat. The old subscription stays open until the new one is confirmed. A listener that subscribed at the address in the URL, because the primary did not answer, moves to the primary once the primary answers. Docket for Python moves it only if the worker read the cluster's topology when the listener subscribed, or if a later command is redirected to another node; until then it stays at the address in the URL. In Docket for Python, the subscriber that removes cancelled tasks from a `ConcurrencyLimit`'s waiting list moves as well. A `get_result()` (`result()` in Docket for Rust) or a `subscribe()` that is already waiting does not move. If the old primary is then removed from the cluster but keeps running, that call hears nothing more until the node stops or closes the connection. Shut a node down when you remove it from the cluster.
 
 **Note:** All Docket data for a single docket name will be stored on the same cluster shard. This ensures atomicity for Lua scripts and simplifies data management, but means individual dockets don't benefit from cluster data distribution.
 

@@ -12,12 +12,14 @@ from __future__ import annotations
 import asyncio
 import builtins
 import functools
-from typing import Any, Container, Iterable
+import inspect
+from collections.abc import Callable, Container, Iterable
+from typing import Any
 
-from redis.asyncio.cluster import ClusterNode
+from redis.asyncio.cluster import ClusterNode, NodesManager
 from redis.asyncio.connection import Connection
 from redis.cluster import REDIS_CLUSTER_HASH_SLOTS
-from redis.exceptions import ConnectionError, RedisError, TimeoutError
+from redis.exceptions import ConnectionError, MovedError, RedisError, TimeoutError
 from redis.utils import str_if_bytes
 
 # The hosts in a CLUSTER SLOTS reply that mean the host that sent it
@@ -97,9 +99,11 @@ class TopologyNode(ClusterNode):
         port: str | int,
         *,
         limit: float | None = None,
+        require_complete: bool = False,
         connection_class: type[Connection] = Connection,
         **options: Any,
     ) -> None:
+        self.require_complete = require_complete
         options = {
             **options,
             "read_limit": limit,
@@ -114,6 +118,20 @@ class TopologyNode(ClusterNode):
             reply = await super().execute_command(*args, **kwargs)
         finally:
             await self.disconnect()
+        if args[0] != "CLUSTER SLOTS":
+            return reply
+        # A cut-off primary still lists its own slots. If redis-py asks it
+        # first, it merges that partial reply with a healthy peer's answer
+        # and fails when they disagree. Skip it when the client requires
+        # full coverage. Pub/sub can still use partial replies.
+        if (
+            self.require_complete
+            and sum(last - first + 1 for first, last, *_ in reply)
+            != REDIS_CLUSTER_HASH_SLOTS
+        ):
+            raise ConnectionError(
+                f"{self.name} returned an incomplete cluster topology"
+            )
         for _first, _last, *nodes in reply:
             for node in nodes:
                 if str_if_bytes(node[0]) in ANSWERING_HOST:
@@ -197,3 +215,48 @@ async def _close(nodes: list[TopologyNode], asking: list[asyncio.Task[Any]]) -> 
         task.cancel()
     await asyncio.gather(*asking, return_exceptions=True)
     await asyncio.gather(*(node.disconnect() for node in nodes), return_exceptions=True)
+
+
+def watch_moves(manager: NodesManager, moved: Callable[[int], None]) -> None:
+    """Call ``moved`` with the slot of each MOVED reply, once ``manager`` has
+    changed that slot in ``slots_cache``.
+
+    redis-py has no hook for this.  ``NodesManager`` has ``__slots__``, so this
+    gives ``manager`` a subclass of its own class, with no slots of its own,
+    that wraps the method that applies a MOVED reply.  That method is
+    ``move_slot(error)`` from redis-py 7.2, and a coroutine from 8.0.  Before
+    7.2 it is ``_update_moved_slots()``, which applies the reply that a command
+    left in ``_moved_exception``.
+    """
+    base = type(manager)
+    if "move_slot" not in dir(base):  # pragma: no cover - redis-py 7.1 and earlier
+        update_moved_slots: Any = getattr(base, "_update_moved_slots")
+
+        def apply_moved_exception(self: Any) -> None:
+            # redis-py 6 stores a failed MULTI's connection error here too.
+            # It describes no move and would poison every later slot lookup.
+            if not isinstance(self._moved_exception, MovedError):
+                self._moved_exception = None
+                return
+            slot = self._moved_exception.slot_id
+            update_moved_slots(self)
+            moved(slot)
+
+        methods: dict[str, Any] = {"_update_moved_slots": apply_moved_exception}
+    # redis-py 8.0 and later
+    elif inspect.iscoroutinefunction(base.move_slot):  # pragma: no cover
+
+        async def move_slot(self: Any, error: Any) -> None:
+            await base.move_slot(self, error)
+            moved(error.slot_id)
+
+        methods = {"move_slot": move_slot}
+    else:  # pragma: no cover - redis-py 7.2 to 7.4
+        move_slot_now: Any = base.move_slot
+
+        def move_slot_then_report(self: Any, error: Any) -> None:
+            move_slot_now(self, error)
+            moved(error.slot_id)
+
+        methods = {"move_slot": move_slot_then_report}
+    manager.__class__ = type(base.__name__, (base,), {"__slots__": (), **methods})

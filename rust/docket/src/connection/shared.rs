@@ -4,24 +4,34 @@
 use std::sync::Arc;
 
 use redis::aio::ConnectionLike;
+use redis::cluster_routing::Slot;
 use redis::{Cmd, Pipeline, RedisFuture, RedisResult, Value};
 use tokio::sync::Mutex;
 
-use super::{Backend, Connection, without_repeated_arguments};
+use super::{Backend, Connection, Kind, without_repeated_arguments};
+
+#[derive(Default)]
+struct Current {
+    connection: Option<Arc<Connection>>,
+    cluster_down: bool,
+    removals: u64,
+}
 
 /// The connection that a docket shares among its callers.  It opens the
 /// connection on first use, and opens a new one after Redis drops it, so a
 /// producer survives a Redis restart without help.
 pub(crate) struct Shared {
     backend: Arc<Backend>,
-    current: Mutex<Option<Connection>>,
+    current: Mutex<Current>,
+    slot: Slot,
 }
 
 impl Shared {
-    pub fn new(backend: Arc<Backend>) -> Self {
+    pub fn new(backend: Arc<Backend>, key: &str) -> Self {
         Self {
             backend,
-            current: Mutex::new(None),
+            current: Mutex::default(),
+            slot: Slot::for_key(key),
         }
     }
 
@@ -43,18 +53,25 @@ impl Shared {
         Ok(self.handle())
     }
 
-    async fn connection(&self) -> RedisResult<Connection> {
+    async fn connection(&self) -> RedisResult<Arc<Connection>> {
         let mut current = self.current.lock().await;
-        if let Some(connection) = current.as_ref() {
-            return Ok(connection.clone());
+        let removals = match &self.backend.kind {
+            Kind::Cluster { topology, .. } => topology.removals(),
+            _ => 0,
+        };
+        if let Some(connection) = current.connection.as_ref()
+            && current.removals == removals
+        {
+            return Ok(Arc::clone(connection));
         }
-        let connection = self.backend.connect().await?;
-        *current = Some(connection.clone());
+        let mut connection = self.backend.connect_after(current.cluster_down).await?;
+        if let Kind::Cluster { topology, .. } = &self.backend.kind {
+            topology.remember(self.slot, &mut connection).await;
+        }
+        current.removals = removals;
+        let connection = Arc::new(connection);
+        current.connection = Some(Arc::clone(&connection));
         Ok(connection)
-    }
-
-    async fn forget(&self) {
-        *self.current.lock().await = None;
     }
 }
 
@@ -66,9 +83,8 @@ pub(crate) struct Handle {
 }
 
 impl Handle {
-    /// Forgets the shared connection when a command fails because the
-    /// connection is gone, so that the next command opens a new one.
-    async fn check<T>(&self, result: RedisResult<T>) -> RedisResult<T> {
+    /// Forgets an unusable connection so the next command opens a new one.
+    async fn check<T>(&self, used: &Arc<Connection>, result: RedisResult<T>) -> RedisResult<T> {
         // These replies are raw values, so a parse error here comes from the
         // connection, such as one that closed partway through a reply.
         let gone = |error: &redis::RedisError| {
@@ -79,10 +95,24 @@ impl Handle {
                 // where it first opened, and that node can have left.
                 || error.kind() == redis::ErrorKind::ClusterConnectionNotFound
         };
-        if let Err(error) = &result
-            && gone(error)
-        {
-            self.shared.forget().await;
+        if let Err(error) = &result {
+            // A cut-off primary can stay reachable and answer CLUSTERDOWN
+            // forever. redis-rs retries there without reading the slots.
+            let cluster_down =
+                error.kind() == redis::ErrorKind::Server(redis::ServerErrorKind::ClusterDown);
+            if gone(error) || cluster_down {
+                let mut current = self.shared.current.lock().await;
+                // Other commands may have already reconnected by the time
+                // this caller takes its error off the old connection.
+                if current
+                    .connection
+                    .as_ref()
+                    .is_some_and(|open| Arc::ptr_eq(open, used))
+                {
+                    current.connection = None;
+                    current.cluster_down = cluster_down;
+                }
+            }
         }
         result.map_err(without_repeated_arguments)
     }
@@ -91,9 +121,10 @@ impl Handle {
 impl ConnectionLike for Handle {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
         Box::pin(async move {
-            let mut connection = self.shared.connection().await?;
+            let used = self.shared.connection().await?;
+            let mut connection = (*used).clone();
             let result = connection.req_packed_command(cmd).await;
-            self.check(result).await
+            self.check(&used, result).await
         })
     }
 
@@ -104,11 +135,12 @@ impl ConnectionLike for Handle {
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
         Box::pin(async move {
-            let mut connection = self.shared.connection().await?;
+            let used = self.shared.connection().await?;
+            let mut connection = (*used).clone();
             let result = connection
                 .req_packed_commands(pipeline, offset, count)
                 .await;
-            self.check(result).await
+            self.check(&used, result).await
         })
     }
 
@@ -118,7 +150,7 @@ impl ConnectionLike for Handle {
             .current
             .try_lock()
             .ok()
-            .and_then(|current| current.as_ref().map(ConnectionLike::get_db))
+            .and_then(|current| current.connection.as_deref().map(ConnectionLike::get_db))
             .unwrap_or(0)
     }
 }

@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 from docket import ConcurrencyLimit, Docket, Worker
 
+from tests._cluster_processes import clusters_container
 from tests._own_cluster import (
     Node,
     docket_name_on,
@@ -361,3 +362,40 @@ async def test_the_concurrency_cancel_subscriber_moves_after_a_failover(
                 release_holder.set()
                 running.cancel()
                 await asyncio.gather(running, return_exceptions=True)
+
+
+@pytest.mark.parametrize("url_on_primary", [True, False])
+async def test_worker_recovers_after_its_primary_freezes(
+    url_on_primary: bool, caplog: pytest.LogCaptureFixture
+):
+    """A stopped process leaves TCP open, even after its replica takes over."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        survivors = cluster.nodes[1:]
+        slots = await old.slot_ranges()
+        name = docket_name_on(slots)
+        url = f"redis+cluster://localhost:{stays.port}"
+        worker_url = f"redis+cluster://localhost:{old.port}" if url_on_primary else url
+        pid = (await old.client.info("server"))["process_id"]
+
+        async def taken_over() -> bool:
+            owners = [
+                await node.primary_port_for_slot(slots[0][0]) for node in survivors
+            ]
+            return old.port not in owners
+
+        async def signal(which: str) -> None:
+            code, output = await asyncio.to_thread(
+                clusters_container.get().exec_run, ["sh", "-c", f"kill -{which} {pid}"]
+            )
+            assert code == 0, output
+
+        async with running_worker(name, worker_url, caplog) as recovers:
+            await signal("STOP")
+            try:
+                await wait_for(
+                    taken_over, timeout=30, description="the replica to take over"
+                )
+                await recovers(survivors, url)
+            finally:
+                await signal("CONT")

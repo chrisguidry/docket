@@ -168,7 +168,7 @@ async fn touch(connection: &mut (impl ConnectionLike + Send)) {
 /// subscription follows the provider on its own, and must not keep the
 /// command connections from following it too.
 async fn hold(backend: Arc<Backend>) -> (Arc<Shared>, Connection, Connection, Subscription) {
-    let shared = Arc::new(Shared::new(Arc::clone(&backend)));
+    let shared = Arc::new(Shared::new(Arc::clone(&backend), "docket-test-rotation"));
     touch(&mut shared.get().await.unwrap()).await;
     let mut blocking = backend.connect().await.unwrap();
     touch(&mut blocking).await;

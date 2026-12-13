@@ -27,8 +27,10 @@ omit =
     tests/test_cluster_processes.py
     tests/_own_cluster.py
     tests/test_cluster_changed_owners.py
+    tests/test_cluster_connection_loss.py
     tests/test_cluster_failover.py
     tests/test_cluster_nodes.py
+    tests/test_cluster_slot_migration.py
     tests/test_cluster_subscriptions.py
     tests/test_cluster_url_credentials.py
     tests/test_cluster_url_options.py
