@@ -195,3 +195,92 @@ async fn a_strike_reaches_a_docket_that_is_already_connected() {
     })
     .await;
 }
+
+async fn strike_entries(docket: &docket::Docket) -> redis::streams::StreamRangeReply {
+    let mut redis = docket.redis().await.unwrap();
+    redis
+        .xrange(docket_key(docket, "strikes"), "-", "+")
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn automatic_compaction_preserves_rules_and_clears_live_readers() {
+    let first = docket().await;
+    let reader = docket::Docket::connect(first.name(), crate::support::shared_url(&first))
+        .await
+        .unwrap();
+    within(10, reader.strikes_loaded()).await;
+    let customer = Strike::task::<Charge>().field("customer").eq(7);
+    for _ in 0..99 {
+        first.strike(customer.clone()).await.unwrap();
+    }
+    first.strike(Strike::task::<Noop>()).await.unwrap();
+    let entries = strike_entries(&first).await;
+    assert_eq!(entries.ids.len(), 1);
+    assert_eq!(
+        redis::from_redis_value::<String>(entries.ids[0].map["direction"].clone()).unwrap(),
+        "snapshot"
+    );
+    within(10, async {
+        while reader.add(Noop).await.unwrap().disposition() != &Disposition::Struck {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let fresh = docket::Docket::connect(first.name(), crate::support::shared_url(&first))
+        .await
+        .unwrap();
+    within(10, fresh.strikes_loaded()).await;
+    assert_eq!(
+        fresh
+            .add(Charge { customer: 7 })
+            .await
+            .unwrap()
+            .disposition(),
+        &Disposition::Struck
+    );
+    assert_eq!(
+        fresh.add(Noop).await.unwrap().disposition(),
+        &Disposition::Struck
+    );
+    for _ in 0..99 {
+        first.restore(customer.clone()).await.unwrap();
+    }
+    first.restore(Strike::task::<Noop>()).await.unwrap();
+    let entries = strike_entries(&first).await;
+    assert_eq!(entries.ids.len(), 1);
+    assert_eq!(
+        redis::from_redis_value::<String>(entries.ids[0].map["count"].clone()).unwrap(),
+        "0"
+    );
+    within(10, async {
+        while reader.add(Noop).await.unwrap().disposition() == &Disposition::Struck {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn automatic_compaction_preserves_undecodable_history() {
+    let first = docket().await;
+    let mut redis = first.redis().await.unwrap();
+    let _: String = redis
+        .xadd(
+            docket_key(&first, "strikes"),
+            "*",
+            &[("direction", "future-operation")],
+        )
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        first.strike(Strike::task::<Charge>()).await.unwrap();
+    }
+    let entries = strike_entries(&first).await;
+    assert_eq!(entries.ids.len(), 101);
+    assert_eq!(
+        redis::from_redis_value::<String>(entries.ids[0].map["direction"].clone()).unwrap(),
+        "future-operation"
+    );
+}

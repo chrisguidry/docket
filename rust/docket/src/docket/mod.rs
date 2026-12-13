@@ -234,14 +234,20 @@ impl Docket {
         let span = self.telemetry().producer_span(name, attributes);
         let fields = crate::strikes::instruction(&strike, restore);
         let mut connection = self.handle();
-        let sent: Result<String> = connection
-            .xadd(self.inner.keys.strikes(), "*", &fields)
+        let stream = self.inner.keys.strikes();
+        let sent: Result<(String, usize)> = redis::pipe()
+            .xadd(&stream, "*", &fields)
+            .xlen(&stream)
+            .query_async(&mut connection)
             .with_context(span.clone())
             .await
             .map_err(Into::into);
         telemetry::end(&span, sent.as_ref().map(|_| Vec::new()));
-        sent?;
+        let (last, length) = sent?;
         self.inner.strikes.apply(&strike, restore);
+        if length >= crate::strikes::COMPACT_AFTER {
+            crate::strikes::compact(&mut connection, &stream, &last).await;
+        }
         Ok(())
     }
 

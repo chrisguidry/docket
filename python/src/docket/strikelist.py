@@ -40,6 +40,12 @@ from ._redis_streams import RedisMessageID, stream_reads
 logger: logging.Logger = logging.getLogger(__name__)
 
 Message = dict[bytes, bytes]
+_COMPACT_AFTER = 100
+
+
+def _next_id(message_id: bytes) -> str:
+    millis, sequence = message_id.decode().split("-")
+    return f"{millis}-{int(sequence) + 1}"
 
 
 class Operator(str, enum.Enum):
@@ -310,6 +316,9 @@ class StrikeList:
     async def send_instruction(self, instruction: StrikeInstruction) -> None:
         """Send a strike instruction to Redis and update local state.
 
+        After 100 changes, try to replace the history with the active rules.
+        A failed compaction leaves the instruction in Redis.
+
         Args:
             instruction: The Strike or Restore instruction to send.
 
@@ -323,9 +332,66 @@ class StrikeList:
             )
 
         async with self._redis.client() as r:
-            await r.xadd(self.strike_key, instruction.as_message())  # ty: ignore[invalid-argument-type]
+            async with r.pipeline() as pipe:
+                pipe.xadd(self.strike_key, instruction.as_message())
+                pipe.xlen(self.strike_key)
+                last, length = await pipe.execute()
+            self.update(instruction)
+            if length >= _COMPACT_AFTER:
+                try:
+                    await self._compact(r, last)
+                except Exception:
+                    # The instruction already succeeded. Asking the caller to
+                    # retry it could undo a concurrent restore.
+                    logger.warning(
+                        "Could not compact %s", self.strike_key, exc_info=True
+                    )
 
-        self.update(instruction)
+    async def _compact(self, r: RedisClient, last: bytes) -> None:
+        # The monitor may be behind and local updates can run ahead of it.
+        # Replay only the history up to the instruction we just appended.
+        rules = StrikeList()
+        start = "-"
+        changes = 0
+        while True:
+            entries = await r.xrange(self.strike_key, start, last.decode(), count=100)
+            if not entries:
+                return  # Another writer already trimmed past our instruction.
+            for message_id, fields in entries:
+                if fields[b"direction"] == b"snapshot":
+                    rules = self._from_snapshot(fields)
+                    changes = 0
+                else:
+                    if fields[b"direction"] not in (b"strike", b"restore"):
+                        raise ValueError(f"Unknown strike instruction {message_id!r}")
+                    rules.update(StrikeInstruction.from_message(fields))
+                    changes += 1
+            if entries[-1][0] == last:
+                break
+            start = _next_id(entries[-1][0])
+
+        if changes < _COMPACT_AFTER:
+            return
+
+        active = rules.active()
+        snapshot = {b"direction": b"snapshot", b"count": str(len(active)).encode()}
+        for index, rule in enumerate(active):
+            for name, value in rule.as_message().items():
+                if name != b"direction":
+                    snapshot[f"{index}:".encode() + name] = value
+
+        # Redis rejects this exact successor if anyone appended after last.
+        # Trimming by ID also preserves writes between XADD and XTRIM.
+        successor = _next_id(last)
+        try:
+            await r.xadd(self.strike_key, snapshot, id=successor)  # ty: ignore[invalid-argument-type]
+        except redis.exceptions.ResponseError:
+            # Redis and the memory backend report a stale ID differently.
+            # Only suppress a rejection if another writer actually won.
+            if await r.xrange(self.strike_key, min=successor, count=1):
+                return
+            raise
+        await r.xtrim(self.strike_key, minid=successor, approximate=False)
 
     async def strike(
         self,
@@ -529,7 +595,8 @@ class StrikeList:
                 )
         return rules
 
-    def _load_snapshot(self, message: Message, strikes_in_effect: Any) -> None:
+    @staticmethod
+    def _from_snapshot(message: Message) -> "StrikeList":
         # Decode the whole entry before publishing any of it. A bad value in
         # the last rule must not silently lift earlier strikes.
         rows: dict[bytes, Message] = {}
@@ -551,7 +618,10 @@ class StrikeList:
             if not (instruction.function or instruction.parameter):
                 raise ValueError("Missing strike target")
             replacement._strike(instruction)
+        return replacement
 
+    def _load_snapshot(self, message: Message, strikes_in_effect: Any) -> None:
+        replacement = self._from_snapshot(message)
         for old in self.active():
             strikes_in_effect.add(-1, {"docket.name": self.name, **old.labels()})
         self._whole_tasks = replacement._whole_tasks
