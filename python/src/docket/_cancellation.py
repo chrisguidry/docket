@@ -18,8 +18,7 @@ caller, which must propagate.
 """
 
 import asyncio
-import functools
-from typing import Any, TypeVar, cast
+from typing import Any
 
 from redis.asyncio.connection import AbstractConnection
 
@@ -93,14 +92,3 @@ class KeepsCancels(AbstractConnection):
             # when a cancel interrupts a send.
             await self.disconnect(nowait=True)
             raise asyncio.CancelledError()
-
-
-C = TypeVar("C", bound=AbstractConnection)
-
-
-@functools.cache
-def keeping_cancels(connection_class: type[C]) -> type[C]:
-    """A subclass of ``connection_class`` that raises any cancel its send
-    swallowed."""
-    name = f"{KeepsCancels.__name__}{connection_class.__name__}"
-    return cast("type[C]", type(name, (KeepsCancels, connection_class), {}))

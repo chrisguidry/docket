@@ -13,7 +13,7 @@ from typing import Any
 
 from redis.asyncio.connection import Connection
 
-from docket._cancellation import keeping_cancels
+from docket._redis_connection import docket_connection
 
 
 class SwallowsACancel(Connection):
@@ -37,7 +37,7 @@ class SwallowsACancel(Connection):
 
 
 async def test_a_cancel_that_a_send_swallows_still_cancels_the_sender():
-    connection = keeping_cancels(SwallowsACancel)()
+    connection = docket_connection(SwallowsACancel)()
     sending = asyncio.create_task(connection.send_packed_command(b"PING"))
     await asyncio.wait_for(connection.waiting.wait(), timeout=5)
 

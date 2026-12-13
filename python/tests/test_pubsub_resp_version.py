@@ -1,8 +1,7 @@
 """Regression tests for the RESP version of docket's pub/sub connections.
 
-These need a real Redis: the memory backend never speaks RESP.  They run on
-the real-Redis legs of the main matrix and across every redis-py major in the
-test-redis-py job.
+The subscription and worker tests need a real Redis. The URL tests can
+inspect a connection before it opens a socket.
 """
 
 import asyncio
@@ -14,8 +13,10 @@ from redis._parsers import _AsyncRESP3Parser
 from redis.asyncio.connection import AbstractConnection, Connection
 
 from docket import Worker
+from docket._redis import RedisConnection
 from docket.docket import Docket
 from tests._container import PROVIDER_ENABLED
+from tests._rotating_provider import RotatingProvider
 from tests.conftest import skip_cluster, skip_memory, wait_until
 
 
@@ -135,3 +136,28 @@ async def test_the_strike_monitor_reads_strikes_with_the_urls_stream_reply_shape
                 timeout=3,
                 description="the blocking read to apply the strike",
             )
+
+
+@pytest.mark.parametrize(
+    "url", ["redis://localhost", "redis+sentinel://localhost/master"]
+)
+async def test_protocol_3_in_the_url_applies_only_to_data(url: str):
+    async with RedisConnection(f"{url}?protocol=3") as connection:
+        assert connection._connection_pool and connection._pubsub_pool
+        assert int(connection._connection_pool.make_connection().protocol) == 3
+        assert connection._pubsub_pool.make_connection().protocol == 2
+
+
+@pytest.mark.parametrize(
+    "url", ["redis://localhost", "redis+sentinel://localhost/master"]
+)
+async def test_the_subscriber_can_reauthenticate_despite_protocol_2_in_the_url(
+    url: str,
+):
+    provider = RotatingProvider("alice", "secret-token")
+    async with RedisConnection(f"{url}?protocol=2", provider) as connection:
+        assert connection._connection_pool and connection._pubsub_pool
+        assert int(connection._connection_pool.make_connection().protocol) == 2
+        subscriber = connection._pubsub_pool.make_connection()
+        assert subscriber.protocol == 3
+        assert type(subscriber._parser) is _AsyncRESP3Parser

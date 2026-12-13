@@ -19,11 +19,16 @@ from docket._redis_cluster_topology import TopologyNode
 
 async def read_command(reader: asyncio.StreamReader) -> str:
     """The name of the next command that a client sends."""
+    return (await read_arguments(reader))[0].decode().upper()
+
+
+async def read_arguments(reader: asyncio.StreamReader) -> list[bytes]:
+    """The next command and its arguments, as a RESP array of bulk strings."""
     arguments: list[bytes] = []
     for _ in range(int((await reader.readline())[1:])):
         length = int((await reader.readline())[1:])
         arguments.append((await reader.readexactly(length + 2))[:-2])
-    return arguments[0].decode().upper()
+    return arguments
 
 
 @asynccontextmanager
