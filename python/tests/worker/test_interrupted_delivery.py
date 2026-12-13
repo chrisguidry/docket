@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
@@ -15,7 +15,6 @@ from docket import (
     Perpetual,
     Worker,
 )
-from docket import _claim_time as claim_time
 from docket import execution as execution_module
 from docket._worker_session import hand_back
 from tests.conftest import wait_until
@@ -149,47 +148,34 @@ async def test_a_handoff_keeps_a_replacement(
     assert await replacement.get_result(timeout=timedelta(seconds=5)) == "new"
 
 
+@pytest.fixture
+def stopped_clock(monkeypatch: pytest.MonkeyPatch, claimed: Execution) -> None:
+    """Make every claim read the same time, as Windows can before Python 3.13."""
+    assert claimed.started_at is not None
+    frozen = claimed.started_at.timestamp()
+
+    class StoppedClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> "StoppedClock":
+            return cls.fromtimestamp(frozen, tz)
+
+    monkeypatch.setattr(execution_module, "datetime", StoppedClock)
+
+
 @pytest.mark.parametrize("owner", ["next-worker", "dead-worker"])
 async def test_a_handoff_leaves_another_workers_claim_alone(
-    docket: Docket, claimed: Execution, owner: str
+    docket: Docket, claimed: Execution, owner: str, stopped_clock: None
 ):
     async with docket.redis() as redis:
         [(message_id, message)] = await redis.xrange(docket.stream_key, count=1)
     later = await Execution.from_message(docket, message, message_id=message_id)
     assert await later.claim(owner)
+    assert later.started_at == claimed.started_at
     await return_delivery(docket, claimed)
 
     await claimed.sync()
     assert claimed.worker == owner
     assert claimed.started_at == later.started_at
-    assert claimed.state == ExecutionState.RUNNING
-    await later.mark_as_completed()
-
-
-@pytest.fixture
-def stopped_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make every claim read the same time, as Windows can before Python 3.13."""
-    frozen = datetime(2026, 12, 13, 17, 0, tzinfo=timezone.utc)
-
-    class StoppedClock:
-        @staticmethod
-        def now(tz: tzinfo | None = None) -> datetime:
-            return frozen
-
-    monkeypatch.setattr(claim_time, "datetime", StoppedClock)
-
-
-async def test_a_handoff_leaves_a_same_named_claim_alone_when_the_clock_stands_still(
-    docket: Docket, stopped_clock: None, claimed: Execution
-):
-    async with docket.redis() as redis:
-        [(message_id, message)] = await redis.xrange(docket.stream_key, count=1)
-    later = await Execution.from_message(docket, message, message_id=message_id)
-    assert await later.claim("dead-worker")
-    await return_delivery(docket, claimed)
-
-    await claimed.sync()
-    assert claimed.worker == "dead-worker"
     assert claimed.state == ExecutionState.RUNNING
     await later.mark_as_completed()
 

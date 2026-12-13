@@ -64,7 +64,10 @@ successor in `perpetual_from`.
 
 A Python worker interrupted during shutdown calls `requeue.lua` to put its
 delivery back on the stream with the original attempt and a `redelivered`
-field. The script advances the generation so another worker holding the old
+field. Each worker sends a fresh ID to `claim.lua`, which stores it in the
+progress hash. For a running task, `requeue.lua` checks that ID before
+handing the delivery back. Two workers can share a name and start time.
+The script advances the generation so another worker holding the old
 message cannot start it after the handoff. A repeated call finds the original
 entry gone.
 

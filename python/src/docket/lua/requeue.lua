@@ -8,6 +8,7 @@ local worker = ARGV[3]
 local generation = tonumber(ARGV[4])
 local started_at = ARGV[5]
 local state_payload = ARGV[6]
+local token = ARGV[7]
 
 -- A shutdown can interrupt claim before or after Redis commits it. Requeue
 -- only this delivery. Another worker may already have reclaimed it, or a
@@ -30,9 +31,10 @@ if current ~= generation then
     return 0
 end
 if state == 'running' then
-    -- Workers in one process can share a name. Only the claim that wrote
-    -- this start time can give the delivery back.
-    if redis.call('HGET', runs_key, 'worker') ~= worker
+    -- Two claims can share a name and timestamp. Keep checking both for
+    -- older workers whose claim script leaves the previous ID in place.
+    if redis.call('HGET', progress_key, 'claim_id') ~= token
+        or redis.call('HGET', runs_key, 'worker') ~= worker
         or redis.call('HGET', runs_key, 'started_at') ~= started_at then
         return 0
     end

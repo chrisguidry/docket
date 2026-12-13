@@ -60,6 +60,7 @@ async def _claim(
     key_json: Arg[str],
     worker_group_name: Arg[str],
     message_id: Arg[bytes],
+    token: Arg[str],
 ) -> list[Any]: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
 
 

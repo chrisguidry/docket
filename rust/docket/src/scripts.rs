@@ -290,6 +290,7 @@ scripts! {
             key_json: Text,
             worker_group_name: Text,
             message_id: Text,
+            token: Text,
         ],
     }
 
@@ -404,6 +405,7 @@ scripts! {
             generation: Integer,
             started_at: Text,
             state_payload: Text,
+            token: Text,
         ],
     }
 

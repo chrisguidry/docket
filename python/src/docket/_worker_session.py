@@ -147,6 +147,7 @@ async def hand_back(
             worker=worker.name,
             generation=execution.generation,
             started_at=execution._claim_started_at,
+            token=execution._claim_id,
             state_payload=json.dumps(
                 {
                     "type": "state",
@@ -172,4 +173,5 @@ async def _requeue(
     generation: Arg[int],
     started_at: Arg[str],
     state_payload: Arg[str],
+    token: Arg[str],
 ) -> int: ...  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]
