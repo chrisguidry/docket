@@ -20,6 +20,7 @@ from redis.asyncio.sentinel import Sentinel, SentinelConnectionPool
 from redis.credentials import CredentialProvider
 
 from ._redis import close_resource
+from ._redis_connection import docket_connection
 from ._redis_credentials import ProtocolOptions, ReauthenticatingPool
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -290,6 +291,11 @@ def sentinel_connection_pool(
     """
     config = parse_sentinel_url(url)
     sentinel = Sentinel(config.sentinels, sentinel_kwargs=config.sentinel_kwargs)
+    # Sentinel embeds the daemon's error in MasterNotFoundError. Its
+    # connections need the same redaction as the data node's.
+    for client in sentinel.sentinels:
+        pool = client.connection_pool
+        pool.connection_class = docket_connection(pool.connection_class)
     # Defaults first so URL query options override them, just as
     # ConnectionPool.from_url lets a socket_timeout in a standalone URL win.
     pool_kwargs: dict[str, Any] = {

@@ -115,6 +115,13 @@ async with Docket(
     pass
 ```
 
+In Docket for Python, the URL's `protocol` option applies to data connections.
+Subscriptions use RESP2 unless you supply a streaming credential provider.
+Then they use RESP3 so the worker can refresh credentials while it listens.
+If Redis rejects an unknown command such as `HELLO`, Docket removes the
+arguments Redis echoes in the error before the exception reaches callers,
+logs, or spans. Those arguments can include the username and password.
+
 Docket defaults the connection read timeout (`socket_timeout`) to `None` so its
 blocking reads — worker polling, the strike-stream monitor, and execution
 state/progress streams — aren't cut short by redis-py 8's 5-second default. If

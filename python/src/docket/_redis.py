@@ -36,13 +36,17 @@ from urllib.parse import ParseResult, urlparse, urlunparse
 
 from redis.asyncio import ConnectionPool, Redis
 from redis.asyncio.cluster import RedisCluster
+from redis.asyncio.connection import parse_url
 from redis.credentials import CredentialProvider
 from redis.exceptions import ConnectionError, RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from ._cancellation import keeping_cancels
 from ._redis_backends import connection_pool_factory, refuse_streaming_provider
 from ._redis_cluster_options import pubsub_options
+from ._redis_connection import (
+    docket_connection,
+    without_repeated_arguments as without_repeated_arguments,
+)
 from ._redis_streams import (
     RedisMessage as RedisMessage,
     RedisMessageID as RedisMessageID,
@@ -548,13 +552,6 @@ class MemoryRedisClient(RedisClient, AsyncCloseable, Protocol):
     """Protocol for the in-process Redis client used by memory:// URLs."""
 
 
-def without_repeated_arguments(error: BaseException) -> str:
-    """``error``'s message without the arguments that Redis repeats when it
-    doesn't know a command.  A server without HELLO repeats HELLO's, and with
-    a credential provider those are the username and password."""
-    return str(error).split(", with args beginning with")[0]
-
-
 def redis_is_unavailable(error: BaseException) -> bool:
     """Whether ``error`` is Redis trouble a caller should wait out and retry.
 
@@ -888,6 +885,7 @@ class RedisConnection:
             **self._credential_kwargs,
             **pubsub_protocol(self._credential_provider),
         )
+        options["connection_class"] = docket_connection(options["connection_class"])
         return ReauthenticatingPool(**options)
 
     async def _connection_pool_from_url(
@@ -909,31 +907,26 @@ class RedisConnection:
         Returns:
             A ConnectionPool ready for use with Redis clients
         """
+        options: dict[str, Any] = {
+            "decode_responses": decode_responses,
+            "socket_timeout": BLOCKING_READ_SOCKET_TIMEOUT,
+            "socket_connect_timeout": CONNECT_TIMEOUT,
+            **self._credential_kwargs,
+        }
         if self.is_sentinel:
             from ._redis_sentinel import sentinel_connection_pool
 
-            pool = sentinel_connection_pool(
-                self.url,
-                decode_responses=decode_responses,
-                **protocol,
-                **self._credential_kwargs,
-                socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
-                socket_connect_timeout=CONNECT_TIMEOUT,
-            )
+            pool = sentinel_connection_pool(self.url, **protocol, **options)
+        elif (factory := connection_pool_factory(self._parsed.scheme)) is not None:
+            pool = factory(self.url, **options, **protocol)
         else:
-            factory = connection_pool_factory(self._parsed.scheme)
-            from_url = ReauthenticatingPool.from_url if factory is None else factory
-            pool = from_url(
-                self.url,
-                decode_responses=decode_responses,
-                **protocol,
-                **self._credential_kwargs,
-                socket_timeout=BLOCKING_READ_SOCKET_TIMEOUT,
-                socket_connect_timeout=CONNECT_TIMEOUT,
+            # from_url lets the URL override every keyword. Subscribers need
+            # pubsub_protocol() to win even when the URL chooses a protocol
+            # for data connections.
+            pool = ReauthenticatingPool(
+                **{**options, **parse_url(self.url), **protocol}
             )
-        # A socket_timeout in the URL replaces docket's None, and then redis-py
-        # sends through asyncio.wait_for, which can lose a cancel.
-        pool.connection_class = keeping_cancels(pool.connection_class)
+        pool.connection_class = docket_connection(pool.connection_class)
         return pool
 
     @asynccontextmanager

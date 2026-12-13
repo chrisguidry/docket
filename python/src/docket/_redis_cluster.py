@@ -43,7 +43,6 @@ from redis.exceptions import (
     TimeoutError,
 )
 
-from ._cancellation import keeping_cancels
 from ._redis import (
     CONNECT_TIMEOUT,
     PubSubClient,
@@ -57,6 +56,7 @@ from ._redis_cluster_topology import (
     primaries_in,
     read_slots,
 )
+from ._redis_connection import docket_connection
 from ._redis_credentials import Rotation, WithoutPubSubReauth
 from ._subscription import PUBLISHED, Message, Subscription, ping
 
@@ -216,7 +216,7 @@ class DocketRedisCluster(RedisCluster):
         [self.url_node] = self.nodes_manager.startup_nodes.values()
         # The client and its nodes manager share these options, and each node
         # it finds later takes its connection class from them.
-        connection_class = keeping_cancels(self.connection_kwargs["connection_class"])
+        connection_class = docket_connection(self.connection_kwargs["connection_class"])
         self.connection_kwargs["connection_class"] = connection_class
         self.url_node.connection_class = connection_class
         self._has_connected = False

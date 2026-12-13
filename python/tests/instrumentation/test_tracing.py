@@ -5,8 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from opentelemetry import trace
-from opentelemetry.sdk.trace import ReadableSpan, Span, TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace import ReadableSpan, Span
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
@@ -20,19 +19,6 @@ tracer = trace.get_tracer(__name__)
 
 
 pytestmark = pytest.mark.usefixtures("tracer_provider")
-
-
-@pytest.fixture
-def span_exporter(tracer_provider: TracerProvider):
-    """Attaches an in-memory exporter so tests can inspect completed spans."""
-    exporter = InMemorySpanExporter()
-    processor = SimpleSpanProcessor(exporter)
-    tracer_provider.add_span_processor(processor)
-    try:
-        yield exporter
-    finally:
-        processor.shutdown()
-        exporter.clear()
 
 
 async def test_executing_a_task_is_wrapped_in_a_span(docket: Docket, worker: Worker):
