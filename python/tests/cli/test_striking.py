@@ -1,13 +1,13 @@
 import decimal
-from datetime import timedelta
 import os
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
 import pytest
-
 from docket.cli import interpret_python_value
 from docket.docket import Docket
+
 from tests.cli.run import run_cli
 from tests.conftest import wait_until
 
@@ -16,6 +16,30 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("REDIS_VERSION") == "memory",
     reason="CLI commands require a persistent Redis backend",
 )
+
+
+async def test_strikes_stops_waiting_for_an_unreachable_server():
+    result = await run_cli("strikes", "--url", "redis://127.0.0.1:1", timeout=20)
+    assert result.exit_code != 0
+    assert "Timed out loading strikes" in result.output
+
+
+async def test_list_and_reset_strikes(docket: Docket):
+    await docket.strike("charge")
+    await docket.strike("charge", "customer", "==", 7)
+    await docket.strike(None, "customer", "==", 8)
+    options = ("--url", docket.url, "--docket", docket.name)
+    listing = await run_cli("strikes", *options)
+    assert listing.exit_code == 0, listing.output
+    assert "charge(* == *)" in listing.output
+    assert "charge(customer == 7)" in listing.output
+    assert "*(customer == 8)" in listing.output
+    reset = await run_cli("strikes", "--reset", *options)
+    assert reset.exit_code == 0, reset.output
+    assert "Restored 3 strikes" in reset.output
+    empty = await run_cli("strikes", *options)
+    assert "No active strikes" in empty.output
+    await wait_until(lambda: not docket.strike_list.is_stricken({"customer": 8}))
 
 
 async def test_strike(docket: Docket):

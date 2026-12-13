@@ -43,6 +43,52 @@ struct Charge {
 }
 
 #[tokio::test]
+async fn reset_strikes_reports_a_failed_restore() {
+    use redis::AsyncCommands;
+
+    let docket = docket().await;
+    run(&docket, &["strike", "charge"]).await;
+    within(10, docket.strikes_loaded()).await;
+    let mut redis = docket.redis().await.unwrap();
+    let key = crate::undecodable::docket_key(&docket, "strikes");
+    let (): () = redis.set(&key, "wrong type").await.unwrap();
+    let error = command(&["strikes", "--reset"])
+        .run_with(&docket, &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(error.is_redis_unavailable(), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn listing_strikes_stops_waiting_for_an_unreachable_server() {
+    let docket = Docket::connect("unreachable", "redis://127.0.0.1:1/0")
+        .await
+        .unwrap();
+    let mut output = Vec::new();
+    let list = command(&["strikes"]);
+    let error = within(60, list.run_with(&docket, &mut output))
+        .await
+        .unwrap_err();
+    assert!(error.is_redis_unavailable(), "{error}");
+}
+
+#[tokio::test]
+async fn list_and_reset_strikes() {
+    let docket = docket().await;
+    run(&docket, &["strike", "charge"]).await;
+    run(&docket, &["strike", "charge", "customer", "==", "int:7"]).await;
+    assert_eq!(
+        run(&docket, &["strikes"]).await,
+        "charge(* == *)\ncharge(customer == 7)\n"
+    );
+    assert_eq!(
+        run(&docket, &["strikes", "--reset"]).await,
+        "Restored 2 strikes\n"
+    );
+    assert_eq!(run(&docket, &["strikes"]).await, "No active strikes\n");
+}
+
+#[tokio::test]
 async fn a_snapshot_shows_each_tasks_arguments_as_json() {
     let docket = docket().await;
     docket.add(Charge { customer: 7 }).key("now").await.unwrap();

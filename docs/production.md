@@ -769,6 +769,10 @@ await docket.add(process_order)(customer_id="67890", amount=500)
 
 Any one strike blocks a task. Strikes do not combine into a single condition, so you cannot strike only the orders that match both the customer and the amount.
 
+A strike on the whole task stays in effect when you add or restore a
+parameter rule. If you restore the whole task first, the parameter rules
+still block matching calls.
+
 ### Striking from the CLI
 
 You can also strike and restore tasks from the command line:
@@ -782,7 +786,27 @@ docket strike process_order customer_id == "problematic-customer"
 
 # Restore when issues are resolved
 docket restore problematic_function
+
+# Inspect all active rules on this docket
+docket strikes
+
+# Restore each rule on the list
+docket strikes --reset
 ```
+
+Both commands wait up to 10 seconds for the initial list to load. If that
+times out, reset sends no restores.
+
+Reset reads the list once and sends a restore for each rule. Other workers
+can see those restores one at a time. A different rule added during the
+reset stays in force. Reset leaves queued tasks and the stream history in
+place. If it stops partway through, run `docket strikes` to see what remains.
+
+Upgrade every client and worker to 0.35 before deploying a version that
+compacts strike history. This includes producers that only schedule tasks.
+Version 0.35 reads a snapshot of the active rules and applies later changes.
+It still writes individual strike and restore messages so earlier versions
+can follow the stream during the upgrade.
 
 ## Built-in Utility Tasks
 

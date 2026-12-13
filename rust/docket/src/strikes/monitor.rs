@@ -120,8 +120,21 @@ impl Follower {
                 }
             }
             // An entry that is not a strike instruction changes nothing.
-            for (strike, restore) in entries.iter().filter_map(|entry| decode(&entry.map)) {
-                self.apply(&strike, restore);
+            for entry in entries {
+                if text(&entry.map, "direction") == Some("snapshot") {
+                    if let Some(rules) = snapshot(&entry.map) {
+                        for old in self.strikes.replace(&rules) {
+                            self.count(&old, -1);
+                        }
+                        for new in &rules {
+                            self.count(new, 1);
+                        }
+                    } else {
+                        tracing::warn!("Skipping unreadable strike snapshot {}", entry.id);
+                    }
+                } else if let Some((strike, restore)) = decode(&entry.map) {
+                    self.apply(&strike, restore);
+                }
             }
         }
     }
@@ -133,9 +146,12 @@ impl Follower {
         self.strikes.apply(strike, restore);
         let verb = if restore { "Restoring" } else { "Striking" };
         tracing::info!("{verb} {}", super::call_repr(strike));
+        self.count(strike, if restore { -1 } else { 1 });
+    }
+
+    fn count(&self, strike: &Strike, change: i64) {
         let mut labels = telemetry::docket_labels(&self.docket);
         labels.extend(super::labels(strike));
-        let change = if restore { -1 } else { 1 };
         self.telemetry
             .metrics
             .strikes_in_effect
@@ -164,28 +180,67 @@ pub(crate) fn encode(strike: &Strike, restore: bool) -> Vec<(&'static str, Strin
     fields
 }
 
-pub(super) fn decode(fields: &HashMap<String, Value>) -> Option<(Strike, bool)> {
-    let text = |name: &str| -> Option<String> {
-        match fields.get(name)? {
-            Value::BulkString(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
-            _ => None,
+fn text<'a>(fields: &'a HashMap<String, Value>, name: &str) -> Option<&'a str> {
+    match fields.get(name)? {
+        Value::BulkString(bytes) => std::str::from_utf8(bytes).ok(),
+        _ => None,
+    }
+}
+
+/// One entry holds all the rules. Each field is prefixed with its rule's
+/// zero-based index so the values can use the usual strike encoding.
+pub(super) fn snapshot(fields: &HashMap<String, Value>) -> Option<Vec<Strike>> {
+    let count: usize = text(fields, "count")?.parse().ok()?;
+    let mut rows = HashMap::new();
+    for (key, value) in fields {
+        if matches!(key.as_str(), "direction" | "count") {
+            continue;
         }
+        let (index, field) = key.split_once(':')?;
+        rows.entry(index)
+            .or_insert_with(HashMap::new)
+            .insert(field.to_owned(), value.clone());
+    }
+    if rows.len() != count {
+        return None;
+    }
+    (0..count)
+        .map(|index| {
+            let row = rows.get(index.to_string().as_str())?;
+            // A whole-task strike has a null value and an equality operator.
+            // Missing fields can indicate a partial snapshot.
+            if !row.contains_key("parameter") {
+                Operator::parse(text(row, "operator")?)?;
+                serde_json::from_str::<serde_json::Value>(text(row, "value")?).ok()?;
+            }
+            rule(row)
+        })
+        .collect()
+}
+
+pub(super) fn decode(fields: &HashMap<String, Value>) -> Option<(Strike, bool)> {
+    let restore = match text(fields, "direction")? {
+        "restore" => true,
+        "strike" => false,
+        _ => return None,
     };
-    let restore = text("direction")? == "restore";
-    let condition = if let Some(field) = text("parameter") {
+    Some((rule(fields)?, restore))
+}
+
+fn rule(fields: &HashMap<String, Value>) -> Option<Strike> {
+    let function = text(fields, "function").map(str::to_owned);
+    let condition = if fields.contains_key("parameter") {
         Some(Condition {
-            field,
-            operator: Operator::parse(&text("operator")?)?,
-            value: serde_json::from_str(&text("value")?).ok()?,
+            field: text(fields, "parameter")?.to_owned(),
+            operator: Operator::parse(text(fields, "operator")?)?,
+            value: serde_json::from_str(text(fields, "value")?).ok()?,
         })
     } else {
+        function.as_ref()?;
         None
     };
-    Some((
-        Strike {
-            function: text("function"),
-            condition,
-        },
-        restore,
-    ))
+    Some(Strike {
+        function,
+        condition,
+    })
 }

@@ -349,7 +349,7 @@ application already installs a subscriber, it can use the parsed
 settings directly. The worker leaves that subscriber in place.
 
 It also gives your binary pydocket's commands for operating a docket:
-`snapshot`, `workers ls`, `workers for-task`, `strike`, `restore`, `clear`,
+`snapshot`, `workers ls`, `workers for-task`, `strike`, `strikes`, `restore`, `clear`,
 and `watch`, as the clap subcommand `docket::cli::Command`.  pydocket's own
 CLI can't serve a docket that docket-rs workers use, because it reads task
 arguments and strike values as pickles, and docket-rs writes JSON.  Put the
@@ -418,6 +418,12 @@ The names, arguments, and output follow pydocket's, with these differences:
 - The tables have no colors and don't wrap to the terminal.
 - `snapshot` adds an `Arguments` column with each task's arguments as JSON,
   and has no `--tasks` option.
+- `strikes` lists the active rules. `strikes --reset` sends a restore for
+  each listed rule. Both commands stop if the initial list takes longer
+  than 10 seconds to load. Workers can see restores one at a time. Upgrade
+  all workers and producers to 0.35 before deploying a writer that compacts
+  the strike stream. This version can read snapshots and still writes
+  individual instructions.
 - A strike's value is JSON.  Text is a string, and `str:`, `int:`, `float:`,
   `bool:`, and `json:` prefixes give the type, such as `int:7`, or
   `json:[1,10]` for `between`.  pydocket takes any Python type there.

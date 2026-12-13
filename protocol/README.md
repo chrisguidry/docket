@@ -71,3 +71,18 @@ entry gone.
 These files are the source.  Each package keeps a checked-in copy, because
 every registry packages only its own directory, and a prek hook fails when a
 copy differs from the source.  Edit the scripts here.
+
+## Strike stream
+
+Every process follows `<prefix>:strikes` with `XREAD`. An entry with
+`direction=snapshot` replaces all stored rules at once. Its `count` is the
+number of active rules. Each rule has the same fields as a strike, without
+`direction`, prefixed with its zero-based index and a colon. For example,
+`0:function`, `0:operator` and `0:value` describe a whole-task strike.
+Values use the docket's usual encoding, pickle for Python and JSON for Rust.
+Zero rules clears the list. A reader skips a malformed snapshot as a whole
+and continues reading at the next ID.
+
+Readers must understand snapshots before writers can trim history. Until
+then, writers append only `strike` and `restore` instructions, including
+when an operator resets the list.

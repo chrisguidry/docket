@@ -117,6 +117,7 @@ fn instructions_round_trip_through_fields() {
 
 #[rstest]
 #[case::no_direction(&[("function", "charge")])]
+#[case::unknown_direction(&[("direction", "other"), ("function", "charge")])]
 #[case::bad_operator(&[("direction", "strike"), ("parameter", "x"), ("operator", "~"), ("value", "1")])]
 #[case::bad_value(&[("direction", "strike"), ("parameter", "x"), ("operator", "=="), ("value", "{")])]
 #[case::no_operator(&[("direction", "strike"), ("parameter", "x"), ("value", "1")])]
@@ -135,5 +136,74 @@ fn ignores_instructions_it_cannot_read(#[case] fields: &[(&str, &str)]) {
     if fields.is_empty() {
         fields.insert("direction".to_owned(), redis::Value::Int(1));
     }
+    assert_eq!(super::monitor::decode(&fields), None);
+}
+
+#[rstest]
+#[case::missing_count(&[])]
+#[case::bad_count(&[("count", "-1")])]
+#[case::truncated(&[("count", "1")])]
+#[case::no_index(&[("count", "1"), ("function", "charge")])]
+#[case::missing_index(&[("count", "1"), ("1:function", "charge")])]
+#[case::missing_operator(&[("count", "1"), ("0:function", "charge")])]
+#[case::missing_value(&[("count", "1"), ("0:function", "charge"), ("0:operator", "==")])]
+#[case::unknown_operator(&[("count", "1"), ("0:function", "charge"), ("0:operator", "~")])]
+#[case::bad_value(&[("count", "1"), ("0:function", "charge"), ("0:operator", "=="), ("0:value", "{")])]
+#[case::missing_target(&[("count", "1"), ("0:operator", "=="), ("0:value", "null")])]
+fn ignores_incomplete_snapshots(#[case] fields: &[(&str, &str)]) {
+    let fields = fields
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                redis::Value::BulkString(value.as_bytes().to_vec()),
+            )
+        })
+        .collect();
+    assert_eq!(super::monitor::snapshot(&fields), None);
+}
+
+#[test]
+fn a_complete_snapshot_decodes_every_rule_in_index_order() {
+    let fields = [
+        ("direction", "snapshot"),
+        ("count", "2"),
+        ("1:function", "charge"),
+        ("1:operator", "=="),
+        ("1:value", "null"),
+        ("0:parameter", "customer"),
+        ("0:operator", "=="),
+        ("0:value", "7"),
+    ]
+    .into_iter()
+    .map(|(name, value)| {
+        (
+            name.to_owned(),
+            redis::Value::BulkString(value.as_bytes().to_vec()),
+        )
+    })
+    .collect();
+    assert_eq!(
+        super::monitor::snapshot(&fields),
+        Some(vec![
+            Strike::any_task().field("customer").eq(7),
+            Strike::task_named("charge"),
+        ])
+    );
+}
+
+#[test]
+fn a_non_text_parameter_cannot_become_a_whole_task_strike() {
+    let fields = std::collections::HashMap::from([
+        (
+            "direction".to_owned(),
+            redis::Value::BulkString(b"strike".to_vec()),
+        ),
+        (
+            "function".to_owned(),
+            redis::Value::BulkString(b"charge".to_vec()),
+        ),
+        ("parameter".to_owned(), redis::Value::BulkString(vec![0xff])),
+    ]);
     assert_eq!(super::monitor::decode(&fields), None);
 }
