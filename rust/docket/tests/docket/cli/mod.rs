@@ -43,6 +43,22 @@ struct Charge {
 }
 
 #[tokio::test]
+async fn list_and_reset_strikes() {
+    let docket = docket().await;
+    run(&docket, &["strike", "charge"]).await;
+    run(&docket, &["strike", "charge", "customer", "==", "int:7"]).await;
+    assert_eq!(
+        run(&docket, &["strikes"]).await,
+        "charge(* == *)\ncharge(customer == 7)\n"
+    );
+    assert_eq!(
+        run(&docket, &["strikes", "--reset"]).await,
+        "Restored 2 strikes\n"
+    );
+    assert_eq!(run(&docket, &["strikes"]).await, "No active strikes\n");
+}
+
+#[tokio::test]
 async fn a_snapshot_shows_each_tasks_arguments_as_json() {
     let docket = docket().await;
     docket.add(Charge { customer: 7 }).key("now").await.unwrap();

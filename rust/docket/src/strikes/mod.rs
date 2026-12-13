@@ -257,25 +257,29 @@ impl Strikes {
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match (&strike.function, &strike.condition) {
-            (Some(function), None) => {
-                state.whole_tasks.retain(|task| task != function);
-                if !restore {
-                    state.whole_tasks.push(function.clone());
-                }
-            }
-            (function, Some(condition)) => {
-                let conditions = state.conditions.entry(function.clone()).or_default();
-                conditions.retain(|existing| existing != condition);
-                if !restore {
-                    conditions.push(condition.clone());
-                }
-                if conditions.is_empty() {
-                    state.conditions.remove(function);
-                }
-            }
-            (None, None) => {}
+        state.apply(strike, restore);
+    }
+
+    #[cfg(feature = "cli")]
+    pub fn active(&self) -> Vec<Strike> {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active()
+    }
+
+    /// Swap the entire state under one lock so schedulers never see only
+    /// part of a snapshot. Return the old rules for the in-effect metric.
+    fn replace(&self, rules: &[Strike]) -> Vec<Strike> {
+        let mut replacement = State::default();
+        for rule in rules {
+            replacement.apply(rule, false);
         }
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *state, replacement).active()
     }
 
     /// Whether a call of `function` with `args` is struck.
@@ -299,6 +303,41 @@ impl Strikes {
                     .get(&condition.field)
                     .is_some_and(|actual| condition.operator.matches(actual, &condition.value))
             })
+    }
+}
+
+impl State {
+    fn active(&self) -> Vec<Strike> {
+        let mut rules: Vec<_> = self.whole_tasks.iter().map(Strike::task_named).collect();
+        for (function, conditions) in &self.conditions {
+            rules.extend(conditions.iter().map(|condition| Strike {
+                function: function.clone(),
+                condition: Some(condition.clone()),
+            }));
+        }
+        rules
+    }
+
+    fn apply(&mut self, strike: &Strike, restore: bool) {
+        match (&strike.function, &strike.condition) {
+            (Some(function), None) => {
+                self.whole_tasks.retain(|task| task != function);
+                if !restore {
+                    self.whole_tasks.push(function.clone());
+                }
+            }
+            (function, Some(condition)) => {
+                let conditions = self.conditions.entry(function.clone()).or_default();
+                conditions.retain(|existing| existing != condition);
+                if !restore {
+                    conditions.push(condition.clone());
+                }
+                if conditions.is_empty() {
+                    self.conditions.remove(function);
+                }
+            }
+            (None, None) => {}
+        }
     }
 }
 

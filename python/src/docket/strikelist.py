@@ -98,7 +98,7 @@ class StrikeInstruction(abc.ABC):
         direction = cast(Literal["strike", "restore"], message[b"direction"].decode())
         function = message[b"function"].decode() if b"function" in message else None
         parameter = message[b"parameter"].decode() if b"parameter" in message else None
-        operator = cast(Operator, message[b"operator"].decode())
+        operator = Operator(message[b"operator"].decode())
         value = cloudpickle.loads(message[b"value"])
         if direction == "strike":
             return Strike(function, parameter, operator, value)
@@ -123,7 +123,7 @@ class StrikeInstruction(abc.ABC):
             "("
             f"{self.parameter or '*'}"
             " "
-            f"{self.operator}"
+            f"{self.operator.value}"
             " "
             f"{value_repr(self.value) if self.parameter else '*'}"
             ")"
@@ -210,6 +210,7 @@ class StrikeList:
         self.name = name
         self.enable_internal_instrumentation = enable_internal_instrumentation
         self.task_strikes = {}
+        self._whole_tasks: set[str] = set()
         self.parameter_strikes = {}
         self._conditions = [self._matches_task_or_parameter_strike]
         self._redis = RedisConnection(url, credential_provider) if url else None
@@ -403,7 +404,7 @@ class StrikeList:
 
         # Check if the entire task is stricken (without parameter conditions)
         task_strikes = self.task_strikes.get(function_name, {})
-        if function_name in self.task_strikes and not task_strikes:
+        if function_name in self._whole_tasks:
             return True
 
         try:
@@ -482,80 +483,82 @@ class StrikeList:
         elif isinstance(instruction, Restore):  # pragma: no branch
             self._restore(instruction)
 
-    def _strike(self, strike: Strike) -> None:
-        if strike.function and strike.parameter:
-            try:
-                task_strikes = self.task_strikes[strike.function]
-            except KeyError:
-                task_strikes = self.task_strikes[strike.function] = {}
-
-            try:
-                parameter_strikes = task_strikes[strike.parameter]
-            except KeyError:
-                parameter_strikes = task_strikes[strike.parameter] = set()
-
-            parameter_strikes.add((strike.operator, strike.value))
-
-        elif strike.function:
-            try:
-                task_strikes = self.task_strikes[strike.function]
-            except KeyError:
-                task_strikes = self.task_strikes[strike.function] = {}
-
-        elif strike.parameter:  # pragma: no branch
-            try:
-                parameter_strikes = self.parameter_strikes[strike.parameter]
-            except KeyError:
-                parameter_strikes = self.parameter_strikes[strike.parameter] = set()
-
-            parameter_strikes.add((strike.operator, strike.value))
+    def _strike(self, strike: StrikeInstruction) -> None:
+        conditions = self.parameter_strikes
+        if strike.function:
+            conditions = self.task_strikes.setdefault(strike.function, {})
+            if not strike.parameter:
+                # A task can be struck both unconditionally and by parameter.
+                # Restoring either rule must leave the other one in force.
+                self._whole_tasks.add(strike.function)
+                return
+        if strike.parameter:
+            conditions.setdefault(strike.parameter, set()).add(
+                (strike.operator, strike.value)
+            )
 
     def _restore(self, restore: Restore) -> None:
-        if restore.function and restore.parameter:
-            try:
-                task_strikes = self.task_strikes[restore.function]
-            except KeyError:
-                return
+        conditions = self.parameter_strikes
+        if restore.function:
+            conditions = self.task_strikes.get(restore.function, {})
+            if not restore.parameter:
+                self._whole_tasks.discard(restore.function)
+        if restore.parameter:
+            values = conditions.get(restore.parameter, set())
+            values.discard((restore.operator, restore.value))
+            if not values:
+                conditions.pop(restore.parameter, None)
+        if (
+            restore.function
+            and not conditions
+            and restore.function not in self._whole_tasks
+        ):
+            self.task_strikes.pop(restore.function, None)
 
-            try:
-                parameter_strikes = task_strikes[restore.parameter]
-            except KeyError:
-                task_strikes.pop(restore.parameter, None)
-                return
+    def active(self) -> list[Strike]:
+        """The rules currently in force, without temporary local conditions."""
+        rules = [Strike(name, None, Operator.EQUAL, None) for name in self._whole_tasks]
+        for function, parameters in [
+            (None, self.parameter_strikes),
+            *self.task_strikes.items(),
+        ]:
+            for parameter, values in parameters.items():
+                rules.extend(
+                    Strike(function, parameter, operator, value)
+                    for operator, value in values
+                )
+        return rules
 
-            try:
-                parameter_strikes.remove((restore.operator, restore.value))
-            except KeyError:
-                pass
+    def _load_snapshot(self, message: Message, strikes_in_effect: Any) -> None:
+        # Decode the whole entry before publishing any of it. A bad value in
+        # the last rule must not silently lift earlier strikes.
+        rows: dict[bytes, Message] = {}
+        for field, value in message.items():
+            if field in (b"direction", b"count"):
+                continue
+            index, name = field.split(b":", 1)
+            rows.setdefault(index, {})[name] = value
 
-            if not parameter_strikes:
-                task_strikes.pop(restore.parameter, None)
-                if not task_strikes:
-                    self.task_strikes.pop(restore.function, None)
+        if len(rows) != int(message[b"count"]):
+            raise ValueError("Incomplete strike snapshot")
 
-        elif restore.function:
-            try:
-                task_strikes = self.task_strikes[restore.function]
-            except KeyError:
-                return
+        replacement = StrikeList()
+        for index in range(len(rows)):
+            row = rows[str(index).encode()]
+            instruction = StrikeInstruction.from_message(
+                {**row, b"direction": b"strike"}
+            )
+            if not (instruction.function or instruction.parameter):
+                raise ValueError("Missing strike target")
+            replacement._strike(instruction)
 
-            # If there are no parameter strikes, this was a full task strike
-            if not task_strikes:
-                self.task_strikes.pop(restore.function, None)
-
-        elif restore.parameter:  # pragma: no branch
-            try:
-                parameter_strikes = self.parameter_strikes[restore.parameter]
-            except KeyError:
-                return
-
-            try:
-                parameter_strikes.remove((restore.operator, restore.value))
-            except KeyError:
-                pass
-
-            if not parameter_strikes:
-                self.parameter_strikes.pop(restore.parameter, None)
+        for old in self.active():
+            strikes_in_effect.add(-1, {"docket.name": self.name, **old.labels()})
+        self._whole_tasks = replacement._whole_tasks
+        self.task_strikes = replacement.task_strikes
+        self.parameter_strikes = replacement.parameter_strikes
+        for new in self.active():
+            strikes_in_effect.add(1, {"docket.name": self.name, **new.labels()})
 
     async def _monitor_strikes(self) -> NoReturn:
         """Background task that monitors Redis for strike updates."""
@@ -622,6 +625,9 @@ class StrikeList:
                 # read with last_id still before the entry, so every retry
                 # would read it again and no later strike would take effect.
                 try:
+                    if message.get(b"direction") == b"snapshot":
+                        self._load_snapshot(message, strikes_in_effect)
+                        continue
                     instruction = StrikeInstruction.from_message(message)
                 except Exception:
                     logger.warning(

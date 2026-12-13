@@ -117,6 +117,7 @@ fn instructions_round_trip_through_fields() {
 
 #[rstest]
 #[case::no_direction(&[("function", "charge")])]
+#[case::unknown_direction(&[("direction", "other"), ("function", "charge")])]
 #[case::bad_operator(&[("direction", "strike"), ("parameter", "x"), ("operator", "~"), ("value", "1")])]
 #[case::bad_value(&[("direction", "strike"), ("parameter", "x"), ("operator", "=="), ("value", "{")])]
 #[case::no_operator(&[("direction", "strike"), ("parameter", "x"), ("value", "1")])]

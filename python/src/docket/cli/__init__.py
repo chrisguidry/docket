@@ -12,23 +12,22 @@ from rich.live import Live
 from rich.progress import (
     BarColumn,
     Progress,
+    TaskID,
     TaskProgressColumn,
     TextColumn,
     TimeElapsedColumn,
-    TaskID,
 )
 from rich.table import Table
 
 from docket import __version__, tasks
 from docket.cli._reload import run_with_reload
+from docket.cli._strikes import restore, strike, strikes
 from docket.cli._support import (
-    LogLevel,
     LogFormat,
+    LogLevel,
     default_worker_name,
     duration,
     get_task_stats,
-    handle_strike_wildcard,
-    interpret_python_value,
     iterate_with_timeout,
     local_time,
     print_workers,
@@ -37,11 +36,12 @@ from docket.cli._support import (
     set_logging_level,
     validate_url,
 )
+from docket.cli._support import (
+    interpret_python_value as interpret_python_value,
+)
 from docket.docket import Docket, DocketSnapshot, WorkerInfo
 from docket.execution import ExecutionState
-from docket.strikelist import Operator
 from docket.worker import MESSAGE_BATCH, Worker
-
 
 app: typer.Typer = typer.Typer(
     help="Docket - A distributed background task system for Python functions",
@@ -285,68 +285,9 @@ def worker(
         asyncio.run(run_worker())
 
 
-@app.command(help="Strikes a task or parameters from the docket")
-def strike(
-    function: Annotated[
-        str,
-        typer.Argument(
-            help="The function to strike",
-            callback=handle_strike_wildcard,
-        ),
-    ] = "*",
-    parameter: Annotated[
-        str,
-        typer.Argument(
-            help="The parameter to strike",
-            callback=handle_strike_wildcard,
-        ),
-    ] = "*",
-    operator: Annotated[
-        Operator,
-        typer.Argument(
-            help="The operator to compare the value against",
-        ),
-    ] = Operator.EQUAL,
-    value: Annotated[
-        str | None,
-        typer.Argument(
-            help="The value to strike from the docket",
-        ),
-    ] = None,
-    docket_: Annotated[
-        str,
-        typer.Option(
-            "--docket",
-            help="The name of the docket",
-            envvar="DOCKET_NAME",
-        ),
-    ] = "docket",
-    url: Annotated[
-        str,
-        typer.Option(
-            help="The URL of the Redis server",
-            envvar="DOCKET_URL",
-            callback=validate_url,
-        ),
-    ] = "redis://localhost:6379/0",
-) -> None:
-    if not function and not parameter:
-        raise typer.BadParameter(
-            message="Must provide either a function and/or a parameter",
-        )
-
-    value_ = interpret_python_value(value)
-    if parameter:
-        function_name = f"{function or '(all tasks)'}"
-        print(f"Striking {function_name} {parameter} {operator.value} {value_!r}")
-    else:
-        print(f"Striking {function}")
-
-    async def run() -> None:
-        async with Docket(name=docket_, url=url) as docket:
-            await docket.strike(function, parameter, operator, value_)
-
-    asyncio.run(run())
+app.command(help="Strikes a task or parameters from the docket")(strike)
+app.command(help="Shows active strikes or restores them all")(strikes)
+app.command(help="Restores a task or parameters to the docket")(restore)
 
 
 @app.command(help="Clear all queued and scheduled tasks from the docket")
@@ -372,70 +313,6 @@ def clear(
         async with Docket(name=docket_, url=url) as docket:
             cleared_count = await docket.clear()
             print(f"Cleared {cleared_count} tasks from docket '{docket_}'")
-
-    asyncio.run(run())
-
-
-@app.command(help="Restores a task or parameters to the Docket")
-def restore(
-    function: Annotated[
-        str,
-        typer.Argument(
-            help="The function to restore",
-            callback=handle_strike_wildcard,
-        ),
-    ] = "*",
-    parameter: Annotated[
-        str,
-        typer.Argument(
-            help="The parameter to restore",
-            callback=handle_strike_wildcard,
-        ),
-    ] = "*",
-    operator: Annotated[
-        Operator,
-        typer.Argument(
-            help="The operator to compare the value against",
-        ),
-    ] = Operator.EQUAL,
-    value: Annotated[
-        str | None,
-        typer.Argument(
-            help="The value to restore to the docket",
-        ),
-    ] = None,
-    docket_: Annotated[
-        str,
-        typer.Option(
-            "--docket",
-            help="The name of the docket",
-            envvar="DOCKET_NAME",
-        ),
-    ] = "docket",
-    url: Annotated[
-        str,
-        typer.Option(
-            help="The URL of the Redis server",
-            envvar="DOCKET_URL",
-            callback=validate_url,
-        ),
-    ] = "redis://localhost:6379/0",
-) -> None:
-    if not function and not parameter:
-        raise typer.BadParameter(
-            message="Must provide either a function and/or a parameter",
-        )
-
-    value_ = interpret_python_value(value)
-    if parameter:
-        function_name = f"{function or '(all tasks)'}"
-        print(f"Restoring {function_name} {parameter} {operator.value} {value_!r}")
-    else:
-        print(f"Restoring {function}")
-
-    async def run() -> None:
-        async with Docket(name=docket_, url=url) as docket:
-            await docket.restore(function, parameter, operator, value_)
 
     asyncio.run(run())
 

@@ -1,14 +1,102 @@
 use std::time::Duration;
 
 use docket::{Disposition, State, Strike, Task};
+use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 
 use crate::support::{Noop, docket, within, worker};
+use crate::undecodable::docket_key;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Task)]
 #[task(name = "charge")]
 struct Charge {
     customer: u32,
+}
+
+async fn snapshot(docket: &docket::Docket, count: &str, fields: &[(&str, &str)]) {
+    let mut redis = docket.redis().await.unwrap();
+    let mut entry = vec![("direction", "snapshot"), ("count", count)];
+    entry.extend_from_slice(fields);
+    let _: String = redis
+        .xadd(docket_key(docket, "strikes"), "*", &entry)
+        .await
+        .unwrap();
+}
+
+const RULES: &[(&str, &str)] = &[
+    ("0:function", "charge"),
+    ("0:parameter", "customer"),
+    ("0:operator", "=="),
+    ("0:value", "7"),
+    ("1:function", "refund"),
+    ("1:operator", "=="),
+    ("1:value", "null"),
+];
+
+#[tokio::test]
+async fn a_snapshot_replaces_prior_strikes_and_later_changes_still_apply() {
+    let first = docket().await;
+    first.strike(Strike::task::<Charge>()).await.unwrap();
+    snapshot(&first, "2", RULES).await;
+    first.restore(Strike::task_named("refund")).await.unwrap();
+    let reader = docket::Docket::connect(first.name(), crate::support::shared_url(&first))
+        .await
+        .unwrap();
+    within(10, reader.strikes_loaded()).await;
+    let allowed = reader.add(Charge { customer: 8 }).await.unwrap();
+    let struck = reader.add(Charge { customer: 7 }).await.unwrap();
+    assert_eq!(allowed.disposition(), &Disposition::Scheduled);
+    assert_eq!(struck.disposition(), &Disposition::Struck);
+}
+
+#[tokio::test]
+async fn a_partial_snapshot_cannot_replace_valid_strikes() {
+    let first = docket().await;
+    first.strike(Strike::task::<Charge>()).await.unwrap();
+    snapshot(&first, "3", RULES).await;
+    let reader = docket::Docket::connect(first.name(), crate::support::shared_url(&first))
+        .await
+        .unwrap();
+    within(10, reader.strikes_loaded()).await;
+    let struck = reader.add(Charge { customer: 8 }).await.unwrap();
+    assert_eq!(struck.disposition(), &Disposition::Struck);
+}
+
+#[tokio::test]
+async fn a_whole_task_missing_its_value_cannot_erase_a_previous_strike() {
+    let first = docket().await;
+    first.strike(Strike::task::<Charge>()).await.unwrap();
+    snapshot(
+        &first,
+        "1",
+        &[("0:function", "other"), ("0:operator", "==")],
+    )
+    .await;
+    let reader = docket::Docket::connect(first.name(), crate::support::shared_url(&first))
+        .await
+        .unwrap();
+    within(10, reader.strikes_loaded()).await;
+    let struck = reader.add(Charge { customer: 8 }).await.unwrap();
+    assert_eq!(struck.disposition(), &Disposition::Struck);
+}
+
+#[tokio::test]
+async fn an_empty_snapshot_lifts_a_strike_on_a_live_reader() {
+    let first = docket().await;
+    first.strike(Strike::task::<Charge>()).await.unwrap();
+    snapshot(&first, "0", &[]).await;
+    within(5, async {
+        while first
+            .add(Charge { customer: 1 })
+            .await
+            .unwrap()
+            .disposition()
+            == &Disposition::Struck
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

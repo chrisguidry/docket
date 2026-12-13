@@ -3,6 +3,7 @@
 import asyncio
 from typing import Callable
 
+import cloudpickle
 import pytest
 
 from docket import StrikeList
@@ -19,6 +20,15 @@ def strike_name(make_docket_name: Callable[[], str]) -> str:
 @pytest.mark.parametrize(
     "unreadable",
     [
+        pytest.param(
+            {
+                b"direction": b"strike",
+                b"parameter": b"customer_id",
+                b"operator": b"typo",
+                b"value": cloudpickle.dumps("ignored"),
+            },
+            id="invalid-operator",
+        ),
         pytest.param(
             {
                 b"direction": b"strike",

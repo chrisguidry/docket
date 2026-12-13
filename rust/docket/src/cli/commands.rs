@@ -22,6 +22,12 @@ pub enum Command {
     Workers(WorkersCommand),
     /// Strikes a task or parameters from the docket.
     Strike(StrikeArgs),
+    /// Show the active strikes or lift them all.
+    Strikes {
+        /// Restore each listed strike.
+        #[arg(long)]
+        reset: bool,
+    },
     /// Restores a task or parameters to the docket.
     Restore(StrikeArgs),
     /// Clear all queued and scheduled tasks from the docket.
@@ -85,6 +91,23 @@ impl Command {
                 let strike = args.strike()?;
                 docket.strike(strike).await?;
                 emit(out, &args.describe("Striking"))
+            }
+            Self::Strikes { reset } => {
+                docket.strikes_loaded().await;
+                let rules = docket.strikes().active();
+                if *reset {
+                    let count = rules.len();
+                    for rule in rules {
+                        docket.restore(rule).await?;
+                    }
+                    emit(out, &format!("Restored {count} strikes\n"))
+                } else if rules.is_empty() {
+                    emit(out, "No active strikes\n")
+                } else {
+                    let mut lines: Vec<_> = rules.iter().map(crate::strikes::call_repr).collect();
+                    lines.sort();
+                    emit(out, &format!("{}\n", lines.join("\n")))
+                }
             }
             Self::Restore(args) => {
                 let strike = args.strike()?;
