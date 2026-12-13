@@ -210,11 +210,19 @@ cluster bus can bring a cancel to the old node later than to the new one.  If
 the old primary is removed from the cluster but keeps running, the worker
 misses only the cancels sent between the removal and that move.
 
-A `result()` or `subscribe()` that is already open does not move.  If it is open
-on a primary that is removed from the cluster but keeps running, it hears
-nothing more until that node stops or closes the connection.  The same is
-true of one that opens on the old primary within a second of the last check
-that confirmed it.
+A `result()` or `subscribe()` that is already open checks the slot's primary
+at the same interval, with an `EXISTS` on the run's key followed by `CLUSTER
+SLOTS`, so that the node serving the docket's keys answers.  It skips the check
+when another subscription or the worker confirmed the same primary within the
+last second.  When the subscription is not on the primary, it subscribes there,
+reads the run's state and progress again, and drops the old subscription.  The
+stream then repeats the current state and progress, and can skip a change that
+only the old subscription would have delivered.  If the new primary refuses the subscription, the old
+one stays and the next check tries again.  The checks run only while the
+caller polls the stream, as `result()` does while it waits; a stream that sits
+unpolled checks when it is next polled.  A wait on a primary that is removed
+from the cluster but keeps running hears the run end after its first check that
+finds the move, an interval or a little more after it.
 
 Every connection docket-rs opens to a Redis server gives up on a connect after
 10 seconds, and uses TCP keepalive to find a Redis that vanished without
