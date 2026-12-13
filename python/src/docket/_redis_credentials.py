@@ -106,21 +106,14 @@ class ReauthenticatingPool(ConnectionPool):
         try:
             if connection.is_connected:
                 await connection.re_auth()
-            else:
-                # A closed connection authenticates with the provider's current
-                # credentials when it next connects, so sending its queued AUTH
-                # would only reconnect it early.  A subscriber's connection
-                # always comes back closed.
-                connection.set_re_auth_token(None)  # ty: ignore[invalid-argument-type]
         except BaseException:
-            # A failed AUTH leaves its token queued, and redis-py's listener
-            # would send it again once the connection is available.  Without
-            # the token and the socket, the next use reconnects with the
-            # provider's current credentials instead.
-            connection.set_re_auth_token(None)  # ty: ignore[invalid-argument-type]
             await connection.disconnect(nowait=True)
             raise
         finally:
+            # A token queued before the socket closed, including during a
+            # failed AUTH, must not reach redis-py's release listener.
+            if not connection.is_connected:
+                connection.set_re_auth_token(None)  # ty: ignore[invalid-argument-type]
             await super().release(connection)
 
 

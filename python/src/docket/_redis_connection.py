@@ -4,6 +4,7 @@ import functools
 from typing import Any, TypeVar, cast
 
 from redis.asyncio.connection import AbstractConnection
+from redis.auth.token import TokenInterface
 from redis.exceptions import ResponseError
 
 from ._cancellation import KeepsCancels
@@ -17,7 +18,14 @@ def without_repeated_arguments(error: BaseException) -> str:
 
 
 class DocketConnection(KeepsCancels):
-    """Keep cancellation on sends and remove echoed credentials on reads."""
+    """Keep cancellation on sends and handle credentials on each transport."""
+
+    def set_re_auth_token(self, token: TokenInterface | None) -> None:
+        # A refresh can queue a token after release has cleared it, while
+        # release waits for redis-py's pool lock. A closed connection gets
+        # current credentials on its next connect. Queuing AUTH here would
+        # make the release listener reconnect it after it became available.
+        super().set_re_auth_token(token if self.is_connected else None)  # ty: ignore[invalid-argument-type]
 
     async def read_response(self, *args: Any, **kwargs: Any) -> Any:
         try:
@@ -37,6 +45,6 @@ C = TypeVar("C", bound=AbstractConnection)
 
 @functools.cache
 def docket_connection(connection_class: type[C]) -> type[C]:
-    """Apply Docket's send and read behavior to redis-py's chosen transport."""
+    """Apply Docket's connection behavior to redis-py's chosen transport."""
     name = f"Docket{connection_class.__name__}"
     return cast("type[C]", type(name, (DocketConnection, connection_class), {}))

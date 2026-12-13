@@ -387,8 +387,10 @@ a provider together raise a `ValueError`. With a streaming provider, like
 is refreshed, including the subscribed pub/sub connections. A subscribed
 connection can send `AUTH` only under RESP3, so with a streaming provider the
 pub/sub connections negotiate RESP3, and docket sends the new token on each of
-them in place. Nothing reconnects, so a refresh doesn't lose, repeat, or
-reorder pub/sub messages. If the server rejects the refreshed token on an idle
+them in place. The subscriber stays connected, so a refresh doesn't lose,
+repeat, or reorder pub/sub messages. Returning a closed connection to the pool
+discards any queued `AUTH`. The next time it connects, it asks the provider
+for current credentials. If the server rejects the refreshed token on an idle
 pooled connection, the refresh stops there and the subscribers keep their old
 token. If a subscriber is the first connection to send the rejected token, its
 next read raises redis-py's `AuthenticationError` and redis-py closes the
