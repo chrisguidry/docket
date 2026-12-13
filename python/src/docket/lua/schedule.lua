@@ -135,6 +135,9 @@ if replace then
 
     if existing_message_id then
         redis.call('XDEL', stream_key, existing_message_id)
+        -- A future replacement gets no stream_id when it comes due.
+        -- Keeping the old ID would make requeue.lua refuse its delivery.
+        redis.call('HDEL', runs_key, 'stream_id')
     end
 
     redis.call('ZREM', queue_key, task_key)
@@ -234,6 +237,15 @@ if previous_state == 'completed' or previous_state == 'failed' or previous_state
     if previous_generation then
         redis.call('HSET', runs_key, 'generation', previous_generation)
     end
+end
+
+-- A Perpetual schedules its own successor before it publishes completion.
+-- Its generation tells terminal.lua whose completion the key still expects.
+-- An outside replace has no expected generation.
+if replace and expected_generation > 0 then
+    redis.call('HSET', runs_key, 'perpetual_from', expected_generation)
+elseif previous_state then
+    redis.call('HDEL', runs_key, 'perpetual_from')
 end
 
 -- Increment generation counter

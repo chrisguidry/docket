@@ -394,6 +394,19 @@ scripts! {
         ],
     }
 
+    /// Returns a delivery interrupted during shutdown to the ready stream.
+    Requeue = "requeue" {
+        keys: [stream_key, runs_key, progress_key, state_channel],
+        args: [
+            worker_group_name: Text,
+            message_id: Text,
+            worker: Text,
+            generation: Integer,
+            started_at: Text,
+            state_payload: Text,
+        ],
+    }
+
     /// Records a task's terminal state and acknowledges its message.
     Terminal = "terminal" {
         keys: [runs_key, state_channel, progress_key, stream_key],

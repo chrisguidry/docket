@@ -796,10 +796,9 @@ class Docket(DocketSnapshotMixin):
         """Cancel a previously scheduled task on the Docket.
 
         If the task is scheduled (in the queue or stream), it will be removed.
-        If the task is currently running, a cancellation signal will be sent
-        to the worker, which will attempt to cancel the asyncio task. This is
-        best-effort: if the task completes before the signal is processed,
-        the cancellation will have no effect.
+        Each worker attempts to cancel every task still running under this key,
+        including a run that a replacement overtook. A task that finishes
+        before the signal arrives keeps its result.
 
         Args:
             key: The key of the task to cancel.

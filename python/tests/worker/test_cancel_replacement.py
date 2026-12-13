@@ -7,6 +7,7 @@ run's cancellation handle in place.
 
 import asyncio
 from collections.abc import AsyncGenerator, Callable
+from contextlib import AsyncExitStack
 from datetime import datetime, timedelta
 
 import pytest
@@ -139,3 +140,48 @@ async def test_a_cancel_reaches_a_perpetual_run_after_the_run_before_it_exits(
 
     await docket.cancel("the-key")
     await asyncio.wait_for(second_cancelled.wait(), timeout=5)
+
+
+@pytest.fixture(params=[(2,), (1, 1)], ids=["same-worker", "different-workers"])
+async def workers(
+    docket: Docket, request: pytest.FixtureRequest, the_test_is_over: asyncio.Event
+) -> AsyncGenerator[None, None]:
+    async with AsyncExitStack() as stack:
+        runs: list[asyncio.Task[None]] = []
+        for index, slots in enumerate(request.param):
+            worker = await stack.enter_async_context(
+                Worker(docket, name=f"worker-{index}", concurrency=slots)
+            )
+            runs.append(asyncio.create_task(worker.run_forever()))
+        yield
+        the_test_is_over.set()
+        for run in runs:
+            run.cancel()
+        await asyncio.gather(*runs, return_exceptions=True)
+
+
+async def test_a_cancel_reaches_both_running_copies_of_a_key(
+    docket: Docket,
+    workers: None,
+    the_test_is_over: asyncio.Event,
+    now: Callable[[], datetime],
+):
+    started = [asyncio.Event(), asyncio.Event()]
+    stopped = [asyncio.Event(), asyncio.Event()]
+
+    async def hold(run: int) -> None:
+        started[run].set()
+        try:
+            await the_test_is_over.wait()
+        except asyncio.CancelledError:
+            stopped[run].set()
+            raise
+
+    await docket.add(hold, key="both")(0)
+    await asyncio.wait_for(started[0].wait(), timeout=5)
+    await docket.replace(hold, now(), key="both")(1)
+    await asyncio.wait_for(started[1].wait(), timeout=5)
+    await docket.cancel("both")
+
+    await asyncio.wait_for(stopped[1].wait(), timeout=5)
+    await asyncio.wait_for(stopped[0].wait(), timeout=5)

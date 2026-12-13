@@ -149,8 +149,8 @@ impl Docket {
             .names()
     }
 
-    /// Cancels a task.  A scheduled task is removed, and a running task is
-    /// stopped at its next `.await`.
+    /// Removes a scheduled task. Each worker that receives the signal stops
+    /// every run of this key at its next `.await`, including a replaced run.
     pub async fn cancel(&self, key: &str) -> Result<()> {
         let mut attributes = self.labels();
         attributes.push(opentelemetry::KeyValue::new("docket.key", key.to_owned()));

@@ -17,18 +17,16 @@ local extra_fields_start = 8
 --     and its execution_ttl expired (or it was 0).
 --   * runs hash present but its generation is newer -- a successor is in
 --     flight or has just finished within its execution_ttl window.
--- In both cases we still publish the terminal-state event so subscribers
--- waiting on completion don't deadlock, and we still clean up this
--- execution's progress hash and stream entry.  We do NOT recreate or
--- mutate the runs hash on a supersession -- the successor owns it.
---
--- An empty state_payload publishes nothing.  A retry that a replace
--- superseded passes it, because the key's task has not ended, and a
--- caller waiting on the key must wait for the replacement.
+-- A waiter on a replacement shares the key's state channel with the old
+-- run.  Publishing that run's ending would wake the waiter before the
+-- replacement even started.  A Perpetual that scheduled its own successor
+-- still reports the end of that iteration, and when the record has gone
+-- the event alone tells subscribers that the run finished.
 if generation > 0 then
     local current = redis.call('HGET', runs_key, 'generation')
     if not current or tonumber(current) > generation then
-        if state_payload ~= '' then
+        if state_payload ~= '' and (not current or
+            redis.call('HGET', runs_key, 'perpetual_from') == ARGV[1]) then
             redis.call('PUBLISH', state_channel, state_payload)
         end
         -- Only DEL the progress hash if it belongs to us (matching
