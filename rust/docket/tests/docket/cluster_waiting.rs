@@ -102,3 +102,24 @@ async fn events_move_after_the_new_primary_refused_them_twice() {
     within(10, following).await.unwrap();
     assert_eq!(logs.count(NOT_MOVED), 1);
 }
+
+/// With no worker to confirm the primary, the events check it themselves
+/// once the confirmation from their own open is a second old, and stay.
+#[tokio::test]
+async fn open_events_stay_while_their_primary_keeps_the_slot() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = checking(&cluster).await;
+    let execution = docket.add(Echo::new("hello")).await.unwrap();
+    let events = execution.subscribe().await.unwrap();
+    let owner = cluster.owner(&docket);
+    let (checks, subscriptions) = (owner.count("CLUSTER"), owner.count("SUBSCRIBE"));
+
+    let following = tokio::spawn(completes(events));
+    crate::cluster::until(|| owner.count("CLUSTER") >= checks + 3).await;
+    assert_eq!(owner.count("SUBSCRIBE"), subscriptions);
+    run_to_completion(&docket, &execution).await;
+
+    within(10, following).await.unwrap();
+}
