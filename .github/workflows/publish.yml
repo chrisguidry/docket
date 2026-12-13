@@ -10,14 +10,12 @@ permissions:
 jobs:
   ci:
     name: Run the Python workflow
-    # pydocket releases are tagged python/v0.27.0, or bare before the
-    # monorepo.  Another language's release does not publish to PyPI.
-    if: startsWith(github.event.release.tag_name, 'python/v') || !contains(github.event.release.tag_name, '/')
+    if: startsWith(github.event.release.tag_name, 'v')
     uses: ./.github/workflows/python.yml
 
   prek:
     name: Run the Prek workflow
-    if: startsWith(github.event.release.tag_name, 'python/v') || !contains(github.event.release.tag_name, '/')
+    if: startsWith(github.event.release.tag_name, 'v')
     uses: ./.github/workflows/prek.yml
 
   publish:
@@ -47,7 +45,11 @@ jobs:
           enable-cache: false
 
       - name: Build package
-        run: uv build --package pydocket
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          uv build --package pydocket
+          python3 release/version.py python "$TAG"
 
       - name: Publish to PyPI with PEP 740 attestations
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

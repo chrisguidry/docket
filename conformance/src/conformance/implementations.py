@@ -138,14 +138,16 @@ async def newest_pydocket_tag() -> str:
         "describe",
         "--tags",
         "--abbrev=0",
-        # pydocket's releases are tagged python/v0.27.0, or bare before the
-        # monorepo; other languages' tags are not pydocket versions.
+        # Match hatch-vcs in python/pyproject.toml, including Python releases
+        # from before the languages started sharing a tag.
+        "--match",
+        "v[0-9]*",
         "--match",
         "python/v*",
         "--match",
         "[0-9]*",
     )
-    return tag.removeprefix("python/v")
+    return tag.removeprefix("python/").removeprefix("v")
 
 
 def on_pypi(version: str) -> bool:

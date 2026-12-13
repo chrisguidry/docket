@@ -10,8 +10,7 @@ permissions:
 jobs:
   rust:
     name: Run the Rust workflow
-    # docket-rs releases are tagged rust/v0.1.0.
-    if: startsWith(github.event.release.tag_name, 'rust/v')
+    if: startsWith(github.event.release.tag_name, 'v')
     uses: ./.github/workflows/rust.yml
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
@@ -20,7 +19,7 @@ jobs:
 
   prek:
     name: Run the Prek workflow
-    if: startsWith(github.event.release.tag_name, 'rust/v')
+    if: startsWith(github.event.release.tag_name, 'v')
     uses: ./.github/workflows/prek.yml
 
   publish:
@@ -44,28 +43,23 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      # Cargo takes the version from Cargo.toml, not from the tag, so the
-      # two must agree before anything is published.
-      - name: Check the version
+      # Only the manifest and lockfile may differ from the tag when Cargo
+      # packages the crates with --allow-dirty.
+      - name: Set the workspace version from the release tag
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "docket-rs") | .version')
-          if [ "rust/v$version" != "$TAG" ]; then
-            echo "The tag $TAG does not match docket-rs $version" >&2
-            exit 1
-          fi
+          test -z "$(git status --porcelain)"
+          python3 ../release/version.py rust "$TAG"
+          cargo publish --dry-run --locked --allow-dirty -p docket-rs-macros -p docket-rs
 
       # crates.io trades this job's OIDC identity for a short-lived token, so
       # no long-lived token is stored anywhere.
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
 
-      # docket-rs depends on the exact version of docket-rs-macros, so the
-      # macros go first.
+      # Cargo publishes the macros first because docket-rs pins them.
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: |
-          cargo publish --locked --package docket-rs-macros
-          cargo publish --locked --package docket-rs
+        run: cargo publish --locked --allow-dirty -p docket-rs-macros -p docket-rs

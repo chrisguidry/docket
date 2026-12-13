@@ -29,6 +29,9 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
+      - name: Check release versions
+        run: uv run pytest -q release
+
       # prek builds an environment for each hook repository the config names.
       - name: Cache prek's hook environments
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
