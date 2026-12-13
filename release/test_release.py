@@ -53,7 +53,26 @@ def test_python_build_and_conformance_agree(checkout: Path, tag: str):
     dist = checkout / "python" / "dist"
     assert (dist / f"pydocket-{version}.tar.gz").exists()
     assert (dist / f"pydocket-{version}-py3-none-any.whl").exists()
-    assert asyncio.run(implementations.newest_pydocket_tag()) == version
+    tag = asyncio.run(implementations.newest_pydocket_tag())
+    assert implementations.pydocket_version(tag) == version
+
+
+def test_conformance_release_skips_a_tag_not_yet_on_pypi(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+):
+    run(checkout, "git", "tag", "python/v0.34.0")
+    commit = ("git", "-c", "user.name=Test", "-c", "user.email=test@example.org")
+    run(checkout, *commit, "commit", "-q", "--allow-empty", "-m", "Release")
+    run(checkout, "git", "tag", "v0.35.0")
+    run(checkout, *commit, "commit", "-q", "--allow-empty", "-m", "Release")
+    run(checkout, "git", "tag", "v0.36.0")
+    published = {"0.34.0", "0.35.0"}
+    monkeypatch.setattr(implementations, "on_pypi", published.__contains__)
+
+    assert asyncio.run(implementations.newest_pydocket_release()) == "0.35.0"
+
+    published.discard("0.35.0")
+    assert asyncio.run(implementations.newest_pydocket_release()) == "0.34.0"
 
 
 def test_python_refuses_artifacts_for_another_release(tmp_path: Path):

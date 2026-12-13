@@ -18,7 +18,7 @@ An implementation is named `language@version`.
 | Name | What runs |
 |---|---|
 | `python@main` | pydocket from the working tree.  This is the default. |
-| `python@release` | The newest pydocket release, from its git tag. |
+| `python@release` | The newest pydocket release on PyPI, from its git tag. |
 | `python@0.25.2` | That version of pydocket, from PyPI. |
 | `rust@main` | docket-rs from the working tree, built with Cargo. |
 

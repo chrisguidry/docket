@@ -1,9 +1,9 @@
 """The docket implementations that the driver can run its agents from.
 
 An implementation is named ``language@version``.  For Python, ``main`` is the
-working tree, ``release`` is the newest pydocket tag, and anything else is a
-version on PyPI.  Each one gets its own virtual environment, and all of them
-run the agent from the working tree.  For Rust, ``main`` is the working tree,
+working tree, ``release`` is the newest pydocket tag that PyPI serves, and
+anything else is a version on PyPI.  Each one gets its own virtual environment,
+and all of them run the agent from the working tree.  For Rust, ``main`` is the working tree,
 built with Cargo.
 """
 
@@ -70,7 +70,7 @@ async def prepare(name: str, workdir: Path) -> Implementation:
 
 async def prepare_python(version: str, workdir: Path) -> Implementation:
     if version == "release":
-        version = await newest_pydocket_tag()
+        version = await newest_pydocket_release()
 
     if version == "main":
         source = ["--editable", str(REPOSITORY / "python")]
@@ -132,8 +132,23 @@ async def prepare_rust(version: str) -> Implementation:
     )
 
 
-async def newest_pydocket_tag() -> str:
-    tag = await run(
+async def newest_pydocket_release() -> str:
+    """The newest pydocket tag whose version PyPI serves.
+
+    A release tag reaches PyPI only after its publish workflow runs the tests
+    again, so for several minutes after a tag the newest one is not
+    installable.  Until then, the newest release is the tag before it.
+    """
+    tag = await newest_pydocket_tag()
+    while not on_pypi(version := pydocket_version(tag)):
+        logger.warning("pydocket %s is not on PyPI yet; trying the tag before", version)
+        tag = await newest_pydocket_tag(f"{tag}^")
+    return pydocket_version(tag)
+
+
+async def newest_pydocket_tag(commit: str = "HEAD") -> str:
+    """The nearest pydocket tag that ``commit`` contains."""
+    return await run(
         "git",
         "describe",
         "--tags",
@@ -146,7 +161,11 @@ async def newest_pydocket_tag() -> str:
         "python/v*",
         "--match",
         "[0-9]*",
+        commit,
     )
+
+
+def pydocket_version(tag: str) -> str:
     return tag.removeprefix("python/").removeprefix("v")
 
 
