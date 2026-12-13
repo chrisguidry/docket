@@ -183,6 +183,37 @@ async def test_a_failed_reauthentication_leaves_nothing_to_resend(
     await pool.aclose()
 
 
+async def test_a_rotation_during_a_failed_reauthentication_leaves_nothing_to_resend(
+    pool: ReauthenticatingPool, monkeypatch: pytest.MonkeyPatch
+):
+    """A rotation that lands while a failed re-authentication is disconnecting
+    queues its token on the connection, which is still in use.  That token must
+    not survive the release: redis-py's listener would send its AUTH on a
+    connection another task can already check out (redis/redis-py#4433)."""
+    connection = pool.get_available_connection()
+    # A socket whose peer has gone, so the AUTH fails on a connected connection
+    ours, theirs = socket.socketpair()
+    theirs.close()
+    connection._reader, connection._writer = await asyncio.open_connection(sock=ours)
+    connection.set_re_auth_token(SimpleToken("secret", -1, -1, {"oid": "user"}))
+
+    disconnect = connection.disconnect
+
+    async def rotate_then_disconnect(nowait: bool = False) -> None:
+        connection.set_re_auth_token(SimpleToken("fresh", -1, -1, {"oid": "user"}))
+        await disconnect(nowait=nowait)
+
+    monkeypatch.setattr(connection, "disconnect", rotate_then_disconnect)
+
+    with pytest.raises(ConnectionError):
+        await pool.release(connection)
+
+    assert connection in pool._available_connections
+    assert connection._re_auth_token is None
+    assert not connection.is_connected
+    await pool.aclose()
+
+
 async def test_a_closed_connection_comes_back_without_sending_its_auth(
     pool: ReauthenticatingPool,
 ):
