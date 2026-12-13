@@ -8,11 +8,10 @@ task behaviors, and the same Redis data model as pydocket, in Rust's idioms.
 docket-rs is a library.  Your application opens a docket, registers its
 tasks, and runs a worker.
 
-```toml
-[dependencies]
-docket-rs = "0.34"
-serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
+```sh
+cargo add docket-rs
+cargo add serde --features derive
+cargo add tokio --features full
 ```
 
 ## A task, a worker, and a producer
@@ -148,9 +147,8 @@ backend, so it uses the one your build already has.  rustls with its default
 features brings `aws-lc-rs`.  If your build has no backend, turn on
 `tls-ring`:
 
-```toml
-[dependencies]
-docket-rs = { version = "0.34", features = ["tls-ring"] }
+```sh
+cargo add docket-rs --features tls-ring
 ```
 
 For a standalone Redis signed by a private CA, give the worker a PEM
@@ -168,9 +166,8 @@ unless it calls `rustls::crypto::CryptoProvider::install_default` first.
 Without TLS, turn off the default features, and keep the bundled time zone
 database (see Times):
 
-```toml
-[dependencies]
-docket-rs = { version = "0.34", default-features = false, features = ["tzdb-bundle"] }
+```sh
+cargo add docket-rs --no-default-features --features tzdb-bundle
 ```
 
 On a cluster, a subscription, such as a worker's cancellation listener, opens
@@ -292,9 +289,8 @@ own tests need no server.  Each `memory://` URL keeps its data for the life of
 the process, as in pydocket, so a docket opened again on a URL finds what the
 last one left there:
 
-```toml
-[dev-dependencies]
-docket-rs = { version = "0.34", features = ["memory"] }
+```sh
+cargo add docket-rs --dev --features memory
 ```
 
 An application that keeps keys of its own in the docket's Redis reaches them

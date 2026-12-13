@@ -51,6 +51,11 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --all-features --no-deps --locked
 
+      - name: Verify both crates with an unpublished version
+        run: |
+          python3 ../release/version.py rust v0.0.1
+          cargo publish --dry-run --locked --allow-dirty -p docket-rs-macros -p docket-rs
+
   test:
     name: Rust, ${{ matrix.backend.name }}
     runs-on: ubuntu-26.04

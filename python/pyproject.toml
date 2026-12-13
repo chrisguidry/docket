@@ -79,11 +79,10 @@ docket = "docket.__main__:app"
 
 [tool.hatch.version]
 source = "vcs"
-# Releases before the monorepo are tagged bare (0.26.0), and later ones
-# python/v0.27.0.  Matching only these keeps another language's tag, like
-# rust/v0.1.0, out of pydocket's version.
-tag-pattern = "^(?:python/v)?(?P<version>\\d+\\.\\d+\\.\\d+.*)$"
-raw-options = { root = "..", scm = { git = { describe_command = "git describe --dirty --tags --long --match python/v* --match [0-9]*" } } }
+# Joint releases use vX.Y.Z. Keep both kinds of historical Python tags
+# visible to builds between releases, and ignore the old Rust-only tags.
+tag-pattern = "^(?:(?:python/)?v)?(?P<version>\\d+\\.\\d+\\.\\d+.*)$"
+raw-options = { root = "..", scm = { git = { describe_command = "git describe --dirty --tags --long --match v[0-9]* --match python/v* --match [0-9]*" } } }
 
 [tool.hatch.metadata]
 allow-direct-references = true
