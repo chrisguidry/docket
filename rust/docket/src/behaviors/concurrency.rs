@@ -69,6 +69,7 @@ impl ConcurrencyLimit {
 impl<T: Task> Behavior<T> for ConcurrencyLimit {
     fn attach(self, hooks: &mut Hooks<'_, T>) {
         hooks.erased.needs_safeguard = true;
+        hooks.exclusive("ConcurrencyLimit");
         hooks.admission(self);
     }
 }

@@ -13,12 +13,14 @@ from . import (
     chaos,
     concurrency_limit,
     graceful_drain,
+    operators,
     perpetual,
     perpetual_single_flight,
     redelivery,
     retry_after_replace,
     same_key,
     stop_after_replace,
+    task_errors,
     telemetry,
 )
 
@@ -32,6 +34,8 @@ SCENARIOS: dict[str, ModuleType] = {
     "perpetual-single-flight": perpetual_single_flight,
     "same-key": same_key,
     "chaos": chaos,
+    "operators": operators,
+    "task-errors": task_errors,
     "telemetry": telemetry,
     "admission-failure": admission_failure,
     "stop-after-replace": stop_after_replace,

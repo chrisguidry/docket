@@ -23,6 +23,7 @@ struct Inner {
     progress: Progress,
     behaviors: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
     delivery: Delivery,
+    error_type: std::sync::OnceLock<&'static str>,
 }
 
 /// How the task reached this worker, for behaviors inside docket that act on
@@ -68,6 +69,7 @@ impl Context {
                 progress,
                 behaviors,
                 delivery: run.delivery,
+                error_type: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -101,6 +103,37 @@ impl Context {
     #[must_use]
     pub fn attempt(&self) -> u32 {
         self.inner.attempt
+    }
+
+    /// Whether this delivery took over from another worker.
+    #[must_use]
+    pub fn redelivered(&self) -> bool {
+        self.delivery().redelivered
+    }
+
+    /// The generation this worker claimed.
+    #[must_use]
+    pub fn generation(&self) -> i64 {
+        self.delivery().message.generation
+    }
+
+    /// Whether a newer schedule has taken this key.
+    pub async fn is_superseded(&self) -> crate::Result<bool> {
+        crate::execution::is_superseded(self.docket(), self.key(), self.generation()).await
+    }
+
+    /// Keep the handler's type separately so a failure hook can still
+    /// downcast the original error, for example to `ForcedRetry`.
+    pub(crate) fn handler_error<E: Into<crate::behaviors::BoxError>>(
+        &self,
+        error: E,
+    ) -> crate::behaviors::BoxError {
+        let _ = self.inner.error_type.set(std::any::type_name::<E>());
+        error.into()
+    }
+
+    pub(crate) fn error_type(&self) -> Option<&'static str> {
+        self.inner.error_type.get().copied()
     }
 
     /// When the task was due.

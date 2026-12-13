@@ -91,12 +91,15 @@ impl Backend {
         let checking = |server| {
             credentials.map(|provider| Checked::new(provider, server, settings.connection_timeout))
         };
-        let (kind, checked) = match url::parse(url)? {
-            Target::Standalone(url) => client(&url, &settings).map(|client| {
+        let target = url::parse(url)?;
+        let sentinel_credentials =
+            matches!(&target, Target::Sentinel(s) if s.username.is_some() || s.password.is_some());
+        let (kind, checked) = match target {
+            Target::Standalone(url, ca) => client(&url, ca.as_deref(), &settings).map(|client| {
                 let checked = checking(Server::Direct(Box::new(client.clone())));
                 (Kind::Standalone(Box::new(client)), checked)
             }),
-            Target::Cluster(node) => client(&node, &settings).and_then(|url| {
+            Target::Cluster(node) => client(&node, None, &settings).and_then(|url| {
                 let topology = Arc::new(Topology::new(url, settings.connection_timeout));
                 let checked = checking(Server::Cluster(Arc::clone(&topology)));
                 let cluster = |response_timeout| {
@@ -141,7 +144,7 @@ impl Backend {
         let url_credentials = match &kind {
             Kind::Standalone(client) => credentials::has_credentials(client),
             Kind::Cluster { topology, .. } => credentials::has_credentials(topology.url()),
-            Kind::Sentinel(_) => false,
+            Kind::Sentinel(_) => sentinel_credentials,
             #[cfg(feature = "memory")]
             Kind::Memory(_) => false,
         };

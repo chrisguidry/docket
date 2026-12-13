@@ -159,6 +159,7 @@ redis.call('XDEL', stream_key, message_id)
 local new_gen = redis.call('HINCRBY', runs_key, 'generation', 1)
 local message = {}
 local function_name, args_data, kwargs_data
+local attempt = 1
 for i = message_start, #ARGV, 2 do
     local field_name = ARGV[i]
     local field_value = ARGV[i + 1]
@@ -170,6 +171,8 @@ for i = message_start, #ARGV, 2 do
         args_data = field_value
     elseif field_name == 'kwargs' then
         kwargs_data = field_value
+    elseif field_name == 'attempt' then
+        attempt = field_value
     end
     message[#message + 1] = field_name
     message[#message + 1] = field_value
@@ -190,6 +193,7 @@ redis.call('HSET', runs_key,
     'known', redis.call('HGET', runs_key, 'when') or tostring(current_time),
     'waiter_stream', waiters_stream,
     'waiter_entry_id', waiter_entry_id,
+    'attempt', attempt,
     'function', function_name,
     'args', args_data,
     'kwargs', kwargs_data
@@ -233,6 +237,7 @@ end
 local safeguard_generation = redis.call('HINCRBY', safeguard_runs_key, 'generation', 1)
 local safeguard_message = {}
 local safeguard_function, safeguard_args, safeguard_kwargs
+local safeguard_attempt = 1
 for i = safeguard_start, message_start - 1, 2 do
     local field_name = ARGV[i]
     local field_value = ARGV[i + 1]
@@ -244,6 +249,8 @@ for i = safeguard_start, message_start - 1, 2 do
         safeguard_args = field_value
     elseif field_name == 'kwargs' then
         safeguard_kwargs = field_value
+    elseif field_name == 'attempt' then
+        safeguard_attempt = field_value
     end
     safeguard_message[#safeguard_message + 1] = field_name
     safeguard_message[#safeguard_message + 1] = field_value
@@ -251,11 +258,12 @@ end
 
 redis.call('HSET', safeguard_parked_key, unpack(safeguard_message))
 redis.call('ZADD', queue_key, safeguard_when, safeguard_key)
-redis.call('HDEL', safeguard_runs_key, 'stream_id', 'worker', 'started_at', 'completed_at', 'error', 'result_key')
+redis.call('HDEL', safeguard_runs_key, 'stream_id', 'worker', 'started_at', 'completed_at', 'error', 'error_type', 'result_key')
 redis.call('HSET', safeguard_runs_key,
     'state', 'scheduled',
     'when', safeguard_when,
     'known', safeguard_when,
+    'attempt', safeguard_attempt,
     'function', safeguard_function,
     'args', safeguard_args,
     'kwargs', safeguard_kwargs

@@ -25,6 +25,10 @@ pub enum Error {
     TaskFailed {
         /// The task's key.
         key: String,
+        /// The handler's declared error type name, or the worker's timeout
+        /// or panic type. Older workers and custom runtime hooks that can
+        /// replace the handler's error may leave this unset.
+        error_type: Option<String>,
         /// The error the task's handler returned.
         message: String,
     },

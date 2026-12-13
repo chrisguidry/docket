@@ -212,6 +212,7 @@ impl Docket {
             key.to_owned(),
             function.clone(),
             when,
+            runs,
         )))
     }
 

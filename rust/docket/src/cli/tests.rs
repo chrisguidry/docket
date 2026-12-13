@@ -434,3 +434,38 @@ fn docket_options_refuse_a_memory_url_and_hide_passwords() {
     assert!(debug.contains("u:***@r:1/0"), "{debug}");
     assert!(!debug.contains("hunter2"), "{debug}");
 }
+
+#[rstest]
+#[case::plain("DEBUG", "plain", tracing::Level::DEBUG)]
+#[case::colored("INFO", "rich", tracing::Level::INFO)]
+#[case::structured("WARNING", "json", tracing::Level::WARN)]
+#[case::errors("ERROR", "plain", tracing::Level::ERROR)]
+#[case::critical("CRITICAL", "plain", tracing::Level::ERROR)]
+fn logging_options_configure_the_subscriber(
+    #[case] level: &str,
+    #[case] format: &str,
+    #[case] expected: tracing::Level,
+) {
+    let args = parse(&["--logging-level", level, "--logging-format", format]);
+    let subscriber = args.logging_subscriber();
+    assert_eq!(
+        tracing::Subscriber::max_level_hint(&subscriber),
+        Some(expected.into())
+    );
+}
+
+#[test]
+fn logging_defaults_to_info_and_follows_stdout() {
+    use std::io::IsTerminal;
+    let args = parse(&[]);
+    assert_eq!(super::LogFormat::for_terminal(true), super::LogFormat::Rich);
+    assert_eq!(
+        super::LogFormat::for_terminal(false),
+        super::LogFormat::Plain
+    );
+    assert_eq!(args.logging_level, super::LogLevel::Info);
+    assert_eq!(
+        args.logging_format == super::LogFormat::Rich,
+        std::io::stdout().is_terminal()
+    );
+}

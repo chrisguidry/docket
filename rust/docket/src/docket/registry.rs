@@ -7,7 +7,7 @@ use futures::{FutureExt, TryFutureExt, future};
 
 use super::Docket;
 use crate::behaviors::{
-    Automatic, Behavior, BoxError, ErasedHooks, Hooks, SafeguardWake, TaskFuture, safeguard_wake,
+    Automatic, Behavior, BoxError, ErasedHooks, SafeguardWake, TaskFuture, safeguard_wake,
 };
 use crate::context::Context;
 use crate::task::{Task, TaskField};
@@ -38,11 +38,9 @@ impl Registered {
         Fut: Future<Output = Result<T::Output, E>> + Send + 'static,
         E: Into<BoxError>,
     {
-        // Errors pass through the combinators untouched, so this code, which
-        // compiles once for every task, has no branch of its own.
         let handler: Handler = Arc::new(move |ctx: Context, args: &str| {
             let called = serde_json::from_str::<T>(args).map(|args| {
-                handler(ctx, args).map(|outcome| outcome.map_err(Into::<BoxError>::into))
+                handler(ctx.clone(), args).map_err(move |error| ctx.handler_error(error))
             });
             future::ready(called.map_err(BoxError::from))
                 .try_flatten()
@@ -69,7 +67,7 @@ impl Registered {
     {
         let handler: Handler = Arc::new(move |ctx: Context, args: &str| {
             let called = serde_json::from_str(args).map(|args| {
-                handler(ctx, args).map(|outcome| outcome.map_err(Into::<BoxError>::into))
+                handler(ctx.clone(), args).map_err(move |error| ctx.handler_error(error))
             });
             future::ready(called.map_err(BoxError::from))
                 .try_flatten()
@@ -211,20 +209,26 @@ impl<T: Task> Registration<T> {
     }
 
     /// Attaches a behavior to the task.
+    ///
+    /// # Panics
+    /// Panics if two behaviors need the same exclusive hook. Use
+    /// [`Self::try_with`] for settings supplied at runtime.
     #[expect(
         clippy::return_self_not_must_use,
         reason = "a registration chain ends in a statement, and that must not warn"
     )]
     pub fn with(self, behavior: impl Behavior<T>) -> Self {
-        let needs_safeguard = self.docket.with_registered(T::NAME, |registered| {
-            behavior.attach(&mut Hooks {
-                erased: &mut registered.hooks,
-                task: PhantomData,
-            });
-            registered.hooks.needs_safeguard
-        });
-        register_safeguard(&self.docket, needs_safeguard);
-        self
+        self.try_with(behavior)
+            .unwrap_or_else(|error| panic!("{}: {error}", T::NAME))
+    }
+
+    /// Rejects a conflicting behavior and leaves the previous hooks intact.
+    pub fn try_with(self, behavior: impl Behavior<T>) -> crate::Result<Self> {
+        let hooks = ErasedHooks::from_behavior(behavior);
+        self.docket
+            .with_registered(T::NAME, |registered| registered.hooks.merge(&hooks))?;
+        register_safeguard(&self.docket, hooks.needs_safeguard);
+        Ok(self)
     }
 
     /// Runs the task for messages under `name` too, with the same handler
@@ -243,7 +247,7 @@ impl<T: Task> Registration<T> {
 
 /// Registers the task that wakes parked waiters, when a behavior needs it
 /// and it is not registered yet.
-fn register_safeguard(docket: &Docket, needed: bool) {
+pub(crate) fn register_safeguard(docket: &Docket, needed: bool) {
     if needed && docket.registered(SafeguardWake::NAME).is_none() {
         docket.register(safeguard_wake);
     }

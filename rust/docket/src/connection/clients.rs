@@ -36,8 +36,39 @@ pub(super) fn cluster_client(
 }
 
 /// A client for one server, with docket's TCP settings.
-pub(super) fn client(url: &str, settings: &Settings) -> RedisResult<Client> {
+pub(super) fn client(url: &str, ca: Option<&str>, settings: &Settings) -> RedisResult<Client> {
     let info = url.into_connection_info()?.set_tcp_settings(settings.tcp());
+    #[cfg(feature = "tls")]
+    if let Some(path) = ca {
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
+        let root_cert = std::fs::read(path).map_err(|error| {
+            redis::RedisError::from((
+                redis::ErrorKind::InvalidClientConfig,
+                "cannot read ssl_ca_certs",
+                error.to_string(),
+            ))
+        })?;
+        let invalid = || {
+            redis::RedisError::from((
+                redis::ErrorKind::InvalidClientConfig,
+                "ssl_ca_certs must contain a valid PEM certificate bundle",
+            ))
+        };
+        // redis-rs accepts a file without certificates as an empty trust store.
+        if CertificateDer::pem_slice_iter(&root_cert).next().is_none() {
+            return Err(invalid());
+        }
+        return Client::build_with_tls(
+            info,
+            redis::TlsCertificates {
+                root_cert: Some(root_cert),
+                client_tls: None,
+            },
+        )
+        .map_err(|_| invalid());
+    }
+    #[cfg(not(feature = "tls"))]
+    let _ = ca;
     Client::open(info)
 }
 

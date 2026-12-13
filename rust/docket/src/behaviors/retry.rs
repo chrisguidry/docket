@@ -50,7 +50,8 @@ impl Retry {
 
 impl<T: Task> Behavior<T> for Retry {
     fn attach(self, hooks: &mut Hooks<'_, T>) {
-        hooks.failure(self);
+        hooks.failure(self.clone());
+        hooks.context(move || self.clone());
     }
 }
 
@@ -124,7 +125,8 @@ impl ExponentialRetry {
 
 impl<T: Task> Behavior<T> for ExponentialRetry {
     fn attach(self, hooks: &mut Hooks<'_, T>) {
-        hooks.failure(self);
+        hooks.failure(self.clone());
+        hooks.context(move || self.clone());
     }
 }
 
@@ -137,6 +139,34 @@ impl Failure for ExponentialRetry {
             self.delay_after(ctx.attempt()),
             ctx.docket().now(),
         )
+    }
+}
+
+/// The retry policy for this attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Total attempts, including the first. None means unlimited.
+    pub attempts: Option<u32>,
+    /// The delay after this attempt fails, unless the handler requests its own.
+    pub delay: Duration,
+}
+
+impl Context {
+    /// The retry policy, if this run has a fixed or exponential retry.
+    #[must_use]
+    pub fn retry(&self) -> Option<RetryPolicy> {
+        self.behavior::<Retry>()
+            .map(|retry| RetryPolicy {
+                attempts: retry.attempts,
+                delay: retry.delay,
+            })
+            .or_else(|| {
+                self.behavior::<ExponentialRetry>()
+                    .map(|retry| RetryPolicy {
+                        attempts: retry.attempts,
+                        delay: retry.delay_after(self.attempt()),
+                    })
+            })
     }
 }
 

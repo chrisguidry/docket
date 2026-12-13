@@ -24,6 +24,7 @@ REPOSITORY = Path(__file__).resolve().parents[3]
 class Implementation:
     name: str
     agent: list[str]
+    cli: Path
     # Whether the agent runs docket from the working tree, not from a release.
     working_tree: bool
 
@@ -43,7 +44,7 @@ def languages(names: list[str]) -> list[str]:
 # shares one docket among all its agents, and the languages encode task
 # arguments differently (pickle for Python, JSON for Rust), so an agent of one
 # language cannot read the tasks that another language's agent wrote.
-PER_IMPLEMENTATION = {"telemetry"}
+PER_IMPLEMENTATION = {"telemetry", "operators"}
 
 
 def refusal(scenario: str, names: list[str]) -> str | None:
@@ -99,7 +100,10 @@ async def prepare_python(version: str, workdir: Path) -> Implementation:
 
     agent = str(REPOSITORY / "python" / "conformance-agent")
     return Implementation(
-        f"python@{version}", [python, agent], working_tree=version == "main"
+        f"python@{version}",
+        [python, agent],
+        venv / "bin" / "docket",
+        working_tree=version == "main",
     )
 
 
@@ -116,9 +120,16 @@ async def prepare_rust(version: str) -> Implementation:
         str(REPOSITORY / "rust" / "Cargo.toml"),
         "--package",
         "docket-conformance-agent",
+        "--package",
+        "docket-rs",
+        "--features",
+        "docket-rs/cli,docket-rs/tls-ring",
+        "--bins",
     )
     agent = REPOSITORY / "rust" / "target" / "release" / "docket-conformance-agent"
-    return Implementation("rust@main", [str(agent)], working_tree=True)
+    return Implementation(
+        "rust@main", [str(agent)], agent.with_name("docket-rs"), working_tree=True
+    )
 
 
 async def newest_pydocket_tag() -> str:

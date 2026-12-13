@@ -77,8 +77,8 @@ jobs:
         run: uv run python -m conformance admission-failure --implementation ${{ matrix.implementation }}
 
       # The newest pydocket release predates the generation checks on a
-      # perpetual task's cancel of itself and on a retry, so these two hold
-      # only the working trees to them.
+      # perpetual task's cancel of itself and on a retry. Check these
+      # scenarios and worker dependencies against both working trees.
       - name: stop-after-replace
         if: matrix.implementation != 'python@release'
         run: uv run python -m conformance stop-after-replace --implementation ${{ matrix.implementation }}
@@ -87,8 +87,12 @@ jobs:
         if: matrix.implementation != 'python@release'
         run: uv run python -m conformance retry-after-replace --implementation ${{ matrix.implementation }}
 
+      - name: task-errors
+        if: matrix.implementation != 'python@release'
+        run: uv run python -m conformance task-errors --implementation ${{ matrix.implementation }}
+
   telemetry:
-    name: Telemetry, python@main and rust@main
+    name: Telemetry and operator commands, python@main and rust@main
     runs-on: ubuntu-26.04
     timeout-minutes: 10
 
@@ -118,6 +122,9 @@ jobs:
 
       - name: telemetry
         run: uv run python -m conformance telemetry --implementation python@main --implementation rust@main
+
+      - name: operators
+        run: uv run python -m conformance operators --implementation python@main --implementation rust@main
 
   driver:
     name: Driver tests

@@ -431,3 +431,27 @@ async fn times_out_when_redis_stops_answering_after_the_task_finishes() {
 
     assert!(within(5, waiting).await.is_err());
 }
+
+#[tokio::test]
+async fn a_failed_result_names_the_handlers_error_in_the_event_and_the_stored_record() {
+    #[derive(Debug, thiserror::Error)]
+    #[error("printer offline")]
+    struct Offline;
+
+    let docket = docket().await;
+    docket.register(|_, _: Noop| async { Err(Offline) });
+    let execution = docket.add(Noop).await.unwrap();
+    let running = worker(&docket);
+    let (failure, finished) = within(10, async {
+        tokio::join!(biased; execution.result(),running.run_until_finished())
+    })
+    .await;
+    finished.unwrap();
+    let expected = Some(std::any::type_name::<Offline>().to_owned());
+    assert!(
+        matches!(failure,Err(docket::Error::TaskFailed{error_type,message,..}) if error_type == expected && message == "printer offline")
+    );
+    assert!(
+        matches!(execution.result().await,Err(docket::Error::TaskFailed{error_type,message,..}) if error_type == expected && message == "printer offline")
+    );
+}

@@ -49,6 +49,7 @@ impl Debounce {
 
 impl<T: Task> Behavior<T> for Debounce {
     fn attach(self, hooks: &mut Hooks<'_, T>) {
+        hooks.exclusive("Debounce");
         hooks.admission(self);
     }
 }

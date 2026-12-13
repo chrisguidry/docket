@@ -33,9 +33,25 @@ async def flaky(
     )
     if round == "first":
         if execution.attempt == 1:
+            (running,) = (await docket.snapshot()).running
+            found = await docket.get_execution(execution.key)
+            assert found is not None and found.started_at is not None
+            # Redis measures the pending time from delivery, just before claim.
+            if abs(running.started - found.started_at) < timedelta(seconds=1):
+                await record(
+                    docket,
+                    SCENARIO,
+                    "snapshot matched start",
+                    task="flaky",
+                    key=execution.key,
+                )
             later = datetime.now(timezone.utc) + timedelta(seconds=1)
             await docket.replace(flaky, later, execution.key)("replacement")
             await record(docket, SCENARIO, "replaced", task="flaky", key=execution.key)
+            if await execution.is_superseded() and await found.is_superseded():
+                await record(
+                    docket, SCENARIO, "superseded", task="flaky", key=execution.key
+                )
         raise RuntimeError("the first run fails")
 
 

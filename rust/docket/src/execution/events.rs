@@ -45,6 +45,9 @@ pub struct StateEvent {
     /// Why it failed.
     #[serde(default)]
     pub error: Option<String>,
+    /// The error type a worker recorded for a failure.
+    #[serde(default)]
+    pub error_type: Option<String>,
 }
 
 /// A run's progress.
@@ -128,6 +131,7 @@ pub(super) async fn subscribe(docket: &Docket, key: &str, unneeded: &Unneeded) -
             started_at: status.started_at,
             completed_at: status.completed_at,
             error: status.error,
+            error_type: status.error_type,
         })));
     }
     let snapshot = progress::snapshot(&progress);

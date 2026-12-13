@@ -58,6 +58,21 @@ async fn main() -> docket::Result<()> {
 }
 ```
 
+## Inspecting a run
+
+Inside a handler, `ctx.redelivered()` tells you whether another worker's
+delivery was taken over. `ctx.retry()` gives the retry policy, including
+the attempt limit and the delay for this attempt. Read the progress count,
+total and message together with `ctx.progress().snapshot().await?`.
+
+`docket.execution("order-9").await?` looks up the current arguments,
+attempt, generation and result key. After a replacement,
+`execution.is_superseded().await?` on that lookup and
+`ctx.is_superseded().await?` in the older handler both return true.
+A receipt from `add` has generation zero and can't detect replacement.
+If the task fails, `result().await` returns `Error::TaskFailed` with the
+message and, when available, the handler's declared error type name.
+
 ## Behaviors
 
 | Behavior | What it does |
@@ -70,6 +85,14 @@ async fn main() -> docket::Result<()> {
 | `Debounce` | Runs a task once after its calls stop coming. |
 | `Cooldown` | Drops calls that come too soon after the last run. |
 | `RateLimit` | Caps runs per sliding window, waiting for room or dropping the excess. |
+
+To give every task on one worker a deadline, use
+`Worker::new(docket).with(Timeout::after(Duration::from_secs(30)))`.
+Other workers keep their own settings. If a task already has a timeout,
+that worker fails the run before calling the handler. Attaching two
+runtime, failure or completion hooks to one registration or one worker
+panics at the second `with`. The same applies to two concurrency limits
+or two debounces. Use `try_with` for a configuration you need to validate.
 
 Your own behaviors plug into the same four hooks: admission, runtime,
 failure, and completion.  See `docket::behaviors`.
@@ -129,6 +152,15 @@ features brings `aws-lc-rs`.  If your build has no backend, turn on
 [dependencies]
 docket-rs = { version = "0.34", features = ["tls-ring"] }
 ```
+
+For a standalone Redis signed by a private CA, give the worker a PEM
+bundle such as `rediss://redis:6379/0?ssl_ca_certs=/etc/redis/ca.pem`.
+Redis Cluster and Sentinel URLs reject this option. A
+`rediss+sentinel://` URL uses TLS for both discovery and the primary.
+`sentinel_username` and `sentinel_password` authenticate to the Sentinels
+even when a credentials provider supplies the primary's credentials.
+A URL with an unsupported option fails at connect and names that option.
+Use the builder for timeouts and TCP keepalive.
 
 With no backend, the first `rediss://` connect panics.  With two backends,
 every rustls config in the process panics, the application's own included,
@@ -283,6 +315,15 @@ worker options of pydocket's `docket worker`, as a clap struct to flatten into
 your own command line: see `docket::cli::WorkerArgs`.  It includes
 `--metrics-port` and `--healthcheck-port`.
 
+To use the worker's logging options, install the subscriber from
+`cli.worker.logging_subscriber()` at startup. `--logging-level` and
+`DOCKET_LOGGING_LEVEL` select `DEBUG`, `INFO` (the default), `WARNING`,
+`ERROR`, or `CRITICAL`. Tracing treats the last two as errors.
+`--logging-format` and `DOCKET_LOGGING_FORMAT` select `rich`, `plain`, or
+`json`. The default is rich on a terminal and plain elsewhere. If your
+application already installs a subscriber, it can use the parsed
+settings directly. The worker leaves that subscriber in place.
+
 It also gives your binary pydocket's commands for operating a docket:
 `snapshot`, `workers ls`, `workers for-task`, `strike`, `restore`, `clear`,
 and `watch`, as the clap subcommand `docket::cli::Command`.  pydocket's own
@@ -314,6 +355,7 @@ enum Commands {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
+    tracing::subscriber::set_global_default(cli.worker.logging_subscriber()).unwrap();
     let ran = match cli.worker.docket().await {
         Ok(docket) => match &cli.command {
             Some(Commands::Docket(command)) => command.run(&docket).await,
@@ -344,8 +386,8 @@ The commands connect with the worker's `--docket` and `--url` options, or
 `DOCKET_NAME` and `DOCKET_URL`, so they reach the same docket as the worker.
 Those options come before the subcommand: `my-worker --docket orders docket
 snapshot`.  The `cli` feature also builds a `docket-rs` binary with the same
-commands, for a machine that has Rust: `cargo install docket-rs --features
-cli`.
+commands. Install it with `cargo install docket-rs --features cli,tls-ring`
+to use it with TLS.
 
 The names, arguments, and output follow pydocket's, with these differences:
 

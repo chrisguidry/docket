@@ -43,6 +43,8 @@ async fn retry_runs_a_failing_task_again() {
         .unwrap();
 
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    let lookup = docket.execution(execution.key()).await.unwrap().unwrap();
+    assert_eq!(lookup.attempt(), 3);
     assert_eq!(
         execution.status().await.unwrap().unwrap().state,
         State::Completed

@@ -35,6 +35,8 @@ async def run(harness: Harness) -> None:
     assert len(replacement) == 1, f"Expected one replacement run, saw {replacement}"
 
     (replaced,) = harness.events.matching("replaced")
+    assert harness.events.matching("superseded", task="flaky")
+    assert harness.events.matching("snapshot matched start", task="flaky")
     delay = replacement[0].time - replaced.time
     assert REPLACE_SECONDS - EARLY <= delay <= REPLACE_SECONDS + LATE, (
         f"Expected the replacement about {REPLACE_SECONDS} s after the replace, "

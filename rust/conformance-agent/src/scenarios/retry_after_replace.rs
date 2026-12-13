@@ -35,6 +35,18 @@ pub fn worker(docket: &Docket, events: &Events, worker: Worker) -> Worker {
                     return Ok(());
                 }
                 if ctx.attempt() == 1 {
+                    let snapshot = ctx.docket().snapshot().await?;
+                    let found = ctx
+                        .docket()
+                        .execution(ctx.key())
+                        .await?
+                        .expect("the running task");
+                    let status = found.status().await?.expect("the running state");
+                    if snapshot.running[0].started == status.started_at
+                        && status.started_at.is_some()
+                    {
+                        events.ran(&ctx, "snapshot matched start").await?;
+                    }
                     let replacement = Flaky {
                         round: "replacement".to_owned(),
                     };
@@ -49,6 +61,9 @@ pub fn worker(docket: &Docket, events: &Events, worker: Worker) -> Worker {
                             worker: "",
                         })
                         .await?;
+                    if ctx.is_superseded().await? && found.is_superseded().await? {
+                        events.ran(&ctx, "superseded").await?;
+                    }
                 }
                 Err(docket::Error::Invalid("the first run fails".into()))
             }

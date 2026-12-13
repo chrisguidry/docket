@@ -43,8 +43,7 @@ pub trait Admission: Send + Sync + 'static {
     fn admit(&self, ctx: &Context) -> impl Future<Output = Result<Admitted, NotAdmitted>> + Send;
 }
 
-/// Wraps the call to the handler.  A task has at most one; attaching a
-/// second replaces the first.
+/// Wraps the call to the handler.  A task has at most one.
 pub trait Runtime: Send + Sync + 'static {
     /// Runs the task, for example with a deadline.
     fn run<'a>(
@@ -215,6 +214,10 @@ pub struct Hooks<'a, T> {
 }
 
 impl<T: Task> Hooks<'_, T> {
+    pub(super) fn exclusive(&mut self, name: &'static str) {
+        self.erased.exclusive.push(name);
+    }
+
     /// Adds an admission hook.
     pub fn admission(&mut self, hook: impl Admission) {
         let hook = Arc::new(hook);
@@ -226,12 +229,14 @@ impl<T: Task> Hooks<'_, T> {
 
     /// Sets the runtime hook.
     pub fn runtime(&mut self, hook: impl Runtime) {
+        self.exclusive("runtime hook (such as Timeout)");
         self.erased.runtime = Some(Arc::new(ErasedRuntimeHook(hook)));
     }
 
     /// Sets the failure hook.
     pub fn failure(&mut self, hook: impl Failure) {
         let hook = Arc::new(hook);
+        self.exclusive("failure hook (such as Retry)");
         self.erased.failure = Some(Arc::new(move |ctx: Context, error: Arc<BoxError>| {
             let hook = Arc::clone(&hook);
             Box::pin(async move { hook.on_failure(&ctx, &error).await }) as BoxFuture<'static, _>
@@ -241,6 +246,7 @@ impl<T: Task> Hooks<'_, T> {
     /// Sets the completion hook.
     pub fn completion(&mut self, hook: impl Completion) {
         let hook = Arc::new(hook);
+        self.exclusive("completion hook (such as Cron or Perpetual)");
         self.erased.completion = Some(Arc::new(move |ctx: Context, outcome: Arc<Outcome>| {
             let hook = Arc::clone(&hook);
             Box::pin(async move { hook.on_complete(&ctx, &outcome).await }) as BoxFuture<'static, _>
@@ -288,6 +294,7 @@ impl<T: Task + Default> Hooks<'_, T> {
     ) {
         let args = serde_json::to_string(&T::default())
             .expect("an automatic task's default arguments convert to JSON");
+        self.exclusive("automatic schedule");
         self.erased.automatic = Some(Automatic {
             args,
             first_run: Arc::new(first_run),
@@ -314,6 +321,45 @@ pub(crate) struct ErasedHooks {
     pub automatic: Option<Automatic>,
     /// A concurrency limit needs the task that wakes its parked waiters.
     pub needs_safeguard: bool,
+    exclusive: Vec<&'static str>,
+}
+
+impl std::fmt::Debug for ErasedHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hooks")
+            .field("exclusive", &self.exclusive)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ErasedHooks {
+    pub fn from_behavior<T: Task>(behavior: impl Behavior<T>) -> Self {
+        let mut hooks = Self::default();
+        behavior.attach(&mut Hooks {
+            erased: &mut hooks,
+            task: PhantomData,
+        });
+        hooks
+    }
+
+    pub fn merge(&mut self, other: &Self) -> crate::Result<()> {
+        // Check the whole behavior before installing any of its hooks. A
+        // rejected timeout must not leave a second deadline in the context.
+        for (i, name) in other.exclusive.iter().enumerate() {
+            if self.exclusive.contains(name) || other.exclusive[..i].contains(name) {
+                return Err(crate::Error::Invalid(format!("duplicate {name} behavior")));
+            }
+        }
+        self.exclusive.extend_from_slice(&other.exclusive);
+        self.admissions.extend_from_slice(&other.admissions);
+        self.contexts.extend_from_slice(&other.contexts);
+        self.needs_safeguard |= other.needs_safeguard;
+        self.runtime = self.runtime.take().or_else(|| other.runtime.clone());
+        self.failure = self.failure.take().or_else(|| other.failure.clone());
+        self.completion = self.completion.take().or_else(|| other.completion.clone());
+        self.automatic = self.automatic.take().or_else(|| other.automatic.clone());
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
