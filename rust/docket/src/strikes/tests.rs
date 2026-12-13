@@ -142,9 +142,11 @@ fn ignores_instructions_it_cannot_read(#[case] fields: &[(&str, &str)]) {
 #[rstest]
 #[case::missing_count(&[])]
 #[case::bad_count(&[("count", "-1")])]
+#[case::truncated(&[("count", "1")])]
 #[case::no_index(&[("count", "1"), ("function", "charge")])]
 #[case::missing_index(&[("count", "1"), ("1:function", "charge")])]
 #[case::missing_operator(&[("count", "1"), ("0:function", "charge")])]
+#[case::missing_value(&[("count", "1"), ("0:function", "charge"), ("0:operator", "==")])]
 #[case::unknown_operator(&[("count", "1"), ("0:function", "charge"), ("0:operator", "~")])]
 #[case::bad_value(&[("count", "1"), ("0:function", "charge"), ("0:operator", "=="), ("0:value", "{")])]
 #[case::missing_target(&[("count", "1"), ("0:operator", "=="), ("0:value", "null")])]
@@ -159,6 +161,35 @@ fn ignores_incomplete_snapshots(#[case] fields: &[(&str, &str)]) {
         })
         .collect();
     assert_eq!(super::monitor::snapshot(&fields), None);
+}
+
+#[test]
+fn a_complete_snapshot_decodes_every_rule_in_index_order() {
+    let fields = [
+        ("direction", "snapshot"),
+        ("count", "2"),
+        ("1:function", "charge"),
+        ("1:operator", "=="),
+        ("1:value", "null"),
+        ("0:parameter", "customer"),
+        ("0:operator", "=="),
+        ("0:value", "7"),
+    ]
+    .into_iter()
+    .map(|(name, value)| {
+        (
+            name.to_owned(),
+            redis::Value::BulkString(value.as_bytes().to_vec()),
+        )
+    })
+    .collect();
+    assert_eq!(
+        super::monitor::snapshot(&fields),
+        Some(vec![
+            Strike::any_task().field("customer").eq(7),
+            Strike::task_named("charge"),
+        ])
+    );
 }
 
 #[test]
