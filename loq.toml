@@ -37,3 +37,7 @@ max_lines = 549
 [[rules]]
 path = "python/src/docket/_redis_cluster.py"
 max_lines = 814
+
+[[rules]]
+path = "python/tests/test_subscription.py"
+max_lines = 507
