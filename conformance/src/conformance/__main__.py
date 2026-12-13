@@ -27,7 +27,8 @@ async def main(scenario: str, implementation_names: list[str], redis: str) -> bo
     workdir = Path(tempfile.mkdtemp(prefix=f"docket-conformance-{scenario}-"))
     implementations = [await prepare(name, workdir) for name in implementation_names]
 
-    async with run_redis(redis) as (url, container):
+    tls = workdir / "tls" if scenario == "operators" else None
+    async with run_redis(redis, tls) as (url, container):
         harness = Harness(scenario, implementations, url, container, workdir)
         names = ", ".join(i.name for i in implementations)
         logger.info("Running %s on %s with Redis %s", scenario, names, redis)
@@ -53,7 +54,7 @@ if __name__ == "__main__":
         action="append",
         help="language@version, such as python@main or python@release; "
         "give it more than once to mix versions of one language, or, for "
-        "telemetry only, to compare languages",
+        "telemetry or operators, to compare languages",
     )
     parser.add_argument("--redis", default="8.10", help="the redis image tag")
     arguments = parser.parse_args()

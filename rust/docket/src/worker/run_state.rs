@@ -191,8 +191,10 @@ impl Run<'_> {
             "state": state.as_str(),
             "completed_at": completed_at,
         });
-        if let Some((_, error)) = extra_fields.iter().find(|(field, _)| field == "error") {
-            payload["error"] = String::from_utf8_lossy(error).into_owned().into();
+        for (field, value) in &extra_fields {
+            if matches!(field.as_str(), "error" | "error_type") {
+                payload[field] = String::from_utf8_lossy(value).into_owned().into();
+            }
         }
         let call = scripts::Terminal {
             runs_key: keys.runs(key),

@@ -24,28 +24,37 @@ async fn safeguard_scheduled(docket: &Docket) -> bool {
         .any(|task| task.key.starts_with("__safeguard__:"))
 }
 
-/// Records each run, and holds it until the test lets it go.
-fn register_held(docket: &Docket) -> (Arc<Mutex<Vec<String>>>, Arc<Notify>) {
-    let ran = Arc::new(Mutex::new(Vec::new()));
-    let release = Arc::new(Notify::new());
-    let (recorded, released) = (Arc::clone(&ran), Arc::clone(&release));
+/// Records each run and holds the slot until the test lets it go.
+#[derive(Default)]
+struct Held {
+    ran: Mutex<Vec<String>>,
+    started: Notify,
+    release: Notify,
+}
+
+fn register_held(docket: &Docket) -> Arc<Held> {
+    let held = Arc::new(Held::default());
+    let recorded = Arc::clone(&held);
     docket
         .register(move |_ctx, args: Echo| {
-            recorded.lock().unwrap().push(args.text.clone());
-            let released = Arc::clone(&released);
+            let held = Arc::clone(&recorded);
             async move {
-                released.notified().await;
+                held.ran.lock().unwrap().push(args.text.clone());
+                held.started.notify_one();
+                held.release.notified().await;
                 Ok::<_, std::io::Error>(args.text)
             }
         })
         .with(ConcurrencyLimit::new(1));
-    (ran, release)
+    held
 }
 
 /// Adds a task that runs and one that parks behind it, and waits until the
 /// second is parked.
-async fn park_one(docket: &Docket) -> Execution<String> {
+async fn park_one(docket: &Docket, held: &Held) -> Execution<String> {
     docket.add(Echo::new("first")).await.unwrap();
+    // Concurrent admissions can take the slot in either order.
+    within(10, held.started.notified()).await;
     let parked = docket.add(Echo::new("second")).await.unwrap();
     within(10, async {
         while !safeguard_scheduled(docket).await {
@@ -59,9 +68,9 @@ async fn park_one(docket: &Docket) -> Execution<String> {
 #[tokio::test]
 async fn cancelling_a_parked_task_takes_it_out_of_line() {
     let docket = docket().await;
-    let (ran, release) = register_held(&docket);
+    let held = register_held(&docket);
     let run = tokio::spawn(worker(&docket).concurrency(2).run_until_finished());
-    let parked = park_one(&docket).await;
+    let parked = park_one(&docket, &held).await;
 
     docket.cancel(parked.key()).await.unwrap();
     within(10, async {
@@ -70,10 +79,10 @@ async fn cancelling_a_parked_task_takes_it_out_of_line() {
         }
     })
     .await;
-    release.notify_one();
+    held.release.notify_one();
     within(10, run).await.unwrap().unwrap();
 
-    assert_eq!(*ran.lock().unwrap(), ["first"]);
+    assert_eq!(*held.ran.lock().unwrap(), ["first"]);
     assert_eq!(
         parked.status().await.unwrap().unwrap().state,
         State::Cancelled
@@ -86,9 +95,9 @@ async fn cancelling_a_parked_task_takes_it_out_of_line() {
 async fn cancelling_a_parked_task_with_pickled_arguments_takes_it_out_of_line() {
     let (logs, _guard) = Logs::capture();
     let docket = docket().await;
-    let (_, release) = register_held(&docket);
+    let held = register_held(&docket);
     let run = tokio::spawn(worker(&docket).concurrency(2).run_until_finished());
-    let parked = park_one(&docket).await;
+    let parked = park_one(&docket, &held).await;
     let runs = docket_key(&docket, &format!("runs:{}", parked.key()));
     let mut redis = docket.redis().await.unwrap();
     let () = redis.hset(&runs, "kwargs", PICKLED).await.unwrap();
@@ -102,7 +111,7 @@ async fn cancelling_a_parked_task_with_pickled_arguments_takes_it_out_of_line() 
         }
     })
     .await;
-    release.notify_one();
+    held.release.notify_one();
     within(10, run).await.unwrap().unwrap();
 
     let line: StreamRangeReply = redis.xrange(&waiters, &entry, &entry).await.unwrap();
@@ -116,16 +125,16 @@ async fn cancelling_a_parked_task_with_pickled_arguments_takes_it_out_of_line() 
 async fn a_worker_logs_a_parked_task_whose_runs_hash_cannot_be_read() {
     let (logs, _guard) = Logs::capture();
     let docket = docket().await;
-    let (_, release) = register_held(&docket);
+    let held = register_held(&docket);
     let run = tokio::spawn(worker(&docket).concurrency(2).run_until_finished());
-    let parked = park_one(&docket).await;
+    let parked = park_one(&docket, &held).await;
     let runs = docket_key(&docket, &format!("runs:{}", parked.key()));
     let mut redis = docket.redis().await.unwrap();
     let () = redis.hset(&runs, "worker", PICKLED).await.unwrap();
 
     docket.cancel(parked.key()).await.unwrap();
     within(10, logs.wait_for("cleaning up a cancelled waiter failed")).await;
-    release.notify_one();
+    held.release.notify_one();
     within(10, run).await.unwrap().unwrap();
 
     assert!(logs.contains("field is not UTF-8 text"));
@@ -141,19 +150,19 @@ async fn a_worker_logs_a_parked_task_it_could_not_take_out_of_line(#[case] arm: 
     let Some(proxy) = proxy().await else { return };
     let (logs, _guard) = Logs::capture();
     let docket = docket_through(&proxy).await;
-    let (_, release) = register_held(&docket);
+    let held = register_held(&docket);
     let logged = logs.clone();
     let run = tokio::spawn(worker(&docket).concurrency(2).run_until(async move {
         logged
             .wait_for("cleaning up a cancelled waiter failed")
             .await;
     }));
-    let parked = park_one(&docket).await;
+    let parked = park_one(&docket, &held).await;
 
     arm(&proxy);
     docket.cancel(parked.key()).await.unwrap();
     logs.wait_for("cleaning up a cancelled waiter failed").await;
-    release.notify_one();
+    held.release.notify_one();
 
     within(20, run).await.unwrap().unwrap();
     assert!(logs.contains("injected failure"));

@@ -9,6 +9,7 @@ fn state(state: State, worker: Option<&str>, error: Option<&str>) -> Event {
         worker: worker.map(str::to_owned),
         started_at: None,
         completed_at: None,
+        error_type: None,
         error: error.map(str::to_owned),
     })
 }

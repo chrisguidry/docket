@@ -6,6 +6,7 @@ the chaos run, which kills workers and restarts Redis under load.
 
 ```bash
 uv run python -m conformance backoff
+uv run python -m conformance operators --implementation python@main --implementation rust@main
 uv run python -m conformance graceful-drain --implementation python@release
 uv run python -m conformance chaos --implementation python@main --implementation python@release
 ```
@@ -19,16 +20,20 @@ An implementation is named `language@version`.
 | `python@main` | pydocket from the working tree.  This is the default. |
 | `python@release` | The newest pydocket release, from its git tag. |
 | `python@0.25.2` | That version of pydocket, from PyPI. |
+| `rust@main` | docket-rs from the working tree, built with Cargo. |
 
-Each implementation gets its own virtual environment, and every one of them
-runs the agent from the working tree.  When you give more than one, the
+Each Python implementation gets its own virtual environment. Every implementation
+runs its language’s agent from the working tree.  When you give more than one, the
 driver chooses one at random for each agent it starts.
 
 Give more than one only within one language, such as `python@main` with
 `python@release`.  Languages encode task arguments differently, so a worker
 cannot read the tasks that a producer of another language wrote, and the
-driver refuses to run a scenario on two languages.  The `telemetry` scenario
-is the exception, because it runs each implementation on its own docket.
+driver refuses to run a scenario on two languages.  The `telemetry` and `operators`
+scenarios run each implementation on its own docket and accept both
+languages in the same run. The `operators` scenario uses OpenSSL to issue
+a certificate for Redis. Both command lines connect to its TLS port with
+the same `rediss://` URL and `ssl_ca_certs` query parameter.
 
 ## Cron expressions
 
@@ -50,7 +55,9 @@ is the exception, because it runs each implementation on its own docket.
 | `telemetry` | The producer and the worker emit the metrics, spans, and Prometheus series in [the telemetry spec](../plans/telemetry-parity.md).  With more than one implementation, the driver runs each one in turn, and their telemetry must be equal. |
 | `admission-failure` | A task whose concurrency limit counts by an argument it doesn't have fails before it runs, and its retry gives it three attempts. |
 | `stop-after-replace` | A perpetual task replaces its own key and then stops itself.  The stop leaves the replacement, which runs once at its own time. |
-| `retry-after-replace` | A task replaces its own key and then fails.  Its retry gives way to the replacement, which runs once at its own time. |
+| `retry-after-replace` | A task checks its snapshot start time against its run record, replaces its key, sees that it was superseded and fails. Its retry gives way to the replacement. |
+| `task-errors` | A worker-wide retry gives a task two attempts. The producer gets the error type `Offline` and message `printer offline`. |
+| `operators` | The CLI strikes `trace`, so a producer cannot schedule it. After a restore, a snapshot lists the task and a worker completes it. |
 
 ## The agent contract
 
@@ -77,9 +84,9 @@ Each event has these fields:
 | `worker` | The worker's name.  A producer writes an empty string. |
 | `time` | Seconds since the Unix epoch, as a decimal. |
 
-The driver reads only these events and the run state that docket's shared
-Lua scripts keep, never anything particular to one language.  A new
-language passes when its agent writes the same events.
+The driver checks the events and the run state that docket's shared
+Lua scripts keep. The `operators` scenario also checks the command line's
+snapshot output.
 
 ## The telemetry contract
 

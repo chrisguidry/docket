@@ -16,6 +16,7 @@ def test_a_scenario_on_one_docket_refuses_two_languages(scenario: str):
     ("scenario", "names"),
     [
         ("telemetry", ["python@main", "rust@main"]),
+        ("operators", ["python@main", "rust@main"]),
         ("chaos", ["python@main", "python@release"]),
         ("same-key", ["rust@main"]),
         ("same-key", ["python@main"]),

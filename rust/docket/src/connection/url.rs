@@ -10,7 +10,7 @@ const DEFAULT_SENTINEL_PORT: u16 = 26379;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     /// `redis://`, `rediss://`, and `unix://`: one server.
-    Standalone(String),
+    Standalone(String, Option<String>),
     /// `redis+cluster://` and `rediss+cluster://`: a cluster, found from the
     /// node in the URL.
     Cluster(String),
@@ -37,11 +37,8 @@ pub(crate) struct SentinelUrl {
     pub daemon_password: Option<String>,
 }
 
-/// The query parameters whose values are passwords.
-const SECRET_PARAMETERS: [&str; 1] = ["sentinel_password"];
-
-/// `url` with `***` in place of each password, for error messages and debug
-/// output.  It works on URLs that do not parse, since those are the ones
+/// Replaces passwords and query values other than the Sentinel username
+/// with `***` for error messages and debug output.  It works on URLs that do not parse, since those are the ones
 /// that end up in errors.
 pub(crate) fn redact(url: &str) -> String {
     let (rest, query) = match url.split_once('?') {
@@ -62,7 +59,7 @@ pub(crate) fn redact(url: &str) -> String {
         let parameters: Vec<String> = query
             .split('&')
             .map(|parameter| match parameter.split_once('=') {
-                Some((name, _)) if SECRET_PARAMETERS.contains(&name) => format!("{name}=***"),
+                Some((name, _)) if name != "sentinel_username" => format!("{name}=***"),
                 _ => parameter.to_owned(),
             })
             .collect();
@@ -76,22 +73,66 @@ pub(crate) fn parse(url: &str) -> Result<Target> {
     let Some((scheme, rest)) = url.split_once("://") else {
         return Err(Error::url(url, "it has no scheme"));
     };
+    let options = options(scheme, rest)?;
     match scheme {
-        "redis" | "rediss" | "unix" | "redis+unix" => Ok(Target::Standalone(url.to_owned())),
+        "redis" | "rediss" | "unix" | "redis+unix" => {
+            Ok(Target::Standalone(url.to_owned(), options.ca))
+        }
         "redis+cluster" | "rediss+cluster" => {
             let plain = scheme.trim_end_matches("+cluster");
             Ok(Target::Cluster(format!("{plain}://{rest}")))
         }
         "redis+sentinel" | "rediss+sentinel" => {
-            parse_sentinel(url, rest, scheme == "rediss+sentinel").map(Target::Sentinel)
+            parse_sentinel(url, rest, scheme == "rediss+sentinel", options).map(Target::Sentinel)
         }
         "memory" => Ok(Target::Memory(url.to_owned())),
         _ => Err(Error::url(url, format!("docket does not know {scheme}://"))),
     }
 }
 
-fn parse_sentinel(url: &str, rest: &str, tls: bool) -> Result<SentinelUrl> {
-    let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
+#[derive(Default)]
+struct Options {
+    ca: Option<String>,
+    daemon_username: Option<String>,
+    daemon_password: Option<String>,
+}
+
+/// Only pass options through when the client for this scheme uses them.
+/// An unrecognized option may hold a secret, so report just its name.
+fn options(scheme: &str, rest: &str) -> Result<Options> {
+    let mut options = Options::default();
+    let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let Some((_, query)) = rest.split_once('?') else {
+        return Ok(options);
+    };
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match (scheme, name) {
+            ("redis+sentinel" | "rediss+sentinel", "sentinel_username") => {
+                options.daemon_username = decoded(value);
+            }
+            ("redis+sentinel" | "rediss+sentinel", "sentinel_password") => {
+                options.daemon_password = decoded(value);
+            }
+            ("unix" | "redis+unix", "db" | "user" | "pass" | "protocol")
+            | ("redis" | "rediss" | "redis+cluster" | "rediss+cluster", "protocol") => {}
+            ("rediss", "ssl_ca_certs")
+                if options.ca.is_none() && !value.is_empty() && fragment.is_empty() =>
+            {
+                options.ca = decoded(&value.replace('+', " "));
+            }
+            _ => {
+                return Err(Error::Invalid(format!(
+                    "unsupported {scheme} URL option {name}"
+                )));
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn parse_sentinel(url: &str, rest: &str, tls: bool, options: Options) -> Result<SentinelUrl> {
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     let (userinfo, hosts) = match authority.rsplit_once('@') {
         Some((userinfo, hosts)) => (Some(userinfo), hosts),
@@ -128,17 +169,6 @@ fn parse_sentinel(url: &str, rest: &str, tls: bool) -> Result<SentinelUrl> {
         None => (None, None),
     };
 
-    let mut daemon_username = None;
-    let mut daemon_password = None;
-    for pair in query.split('&').filter(|p| !p.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match name {
-            "sentinel_username" => daemon_username = decoded(value),
-            "sentinel_password" => daemon_password = decoded(value),
-            _ => {}
-        }
-    }
-
     Ok(SentinelUrl {
         sentinels,
         service: decoded(service).unwrap_or_default(),
@@ -146,8 +176,8 @@ fn parse_sentinel(url: &str, rest: &str, tls: bool) -> Result<SentinelUrl> {
         tls,
         username,
         password,
-        daemon_username,
-        daemon_password,
+        daemon_username: options.daemon_username,
+        daemon_password: options.daemon_password,
     })
 }
 

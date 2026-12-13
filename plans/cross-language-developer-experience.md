@@ -628,7 +628,7 @@ dependencies from closures.  This table maps each Python injectable.
 | Python | Rust | Go | TypeScript |
 |---|---|---|---|
 | `TaskKey()` | `ctx.key()` | `docket.ExecutionFrom(ctx).Key` | `ctx.key` |
-| `CurrentExecution()` | `ctx.key()`, `ctx.function()`, `ctx.when()`, `ctx.args()` | `docket.ExecutionFrom(ctx)` | `ctx.execution` |
+| `CurrentExecution()` | `ctx.key()`, `ctx.function()`, `ctx.when()`, `ctx.args()`, `ctx.generation()`, `ctx.redelivered()`, `ctx.is_superseded().await?` | `docket.ExecutionFrom(ctx)` | `ctx.execution` |
 | `CurrentDocket()` | `ctx.docket()` | `docket.From(ctx)` | `ctx.docket` |
 | `CurrentWorker()` | `ctx.worker()` | `docket.WorkerFrom(ctx)` | `ctx.worker` |
 | `TaskLogger()` | the task's `tracing` span | `docket.Logger(ctx)` | `ctx.logger` |
@@ -684,8 +684,18 @@ const receipt = await execution.result({ signal: AbortSignal.timeout(30_000) });
 
 Each language bounds the wait with its own tool: a Tokio timeout, a context
 deadline, or an `AbortSignal`.  Python raises the task's original exception.
-The other languages return an error that has the failed task's error type and
-message.
+The other languages return an error with the failed task's error type and
+message. In Rust, `Error::TaskFailed` carries the handler's declared error
+type name. If the handler returns a boxed error, that name describes the
+box. An older worker or a custom runtime hook that can replace a handler's
+error may leave the type unset.
+
+Rust keeps results in the docket's Redis. When a run finishes,
+`store_result.lua` checks the generation and writes the output in one
+operation. A run that finishes after a replacement can't overwrite the
+replacement's result. A separate result store would need its own way to
+enforce that check and expire abandoned outputs. For a large result, the
+handler can store the data under a unique name and return that name.
 
 ## Progress
 
@@ -907,6 +917,12 @@ methods.  A behavior can use several hooks: a concurrency limit admits a
 task and also releases its slot when the task completes.  The runtime,
 failure, and completion hooks allow one behavior per task, as in Python.
 
+In Rust, `Worker::with` applies a behavior to every application task
+this worker runs. A conflict with the task's registration fails the run
+before the handler starts. Two conflicting behaviors on the registration
+itself or on the worker itself panic at the second `with`. Use `try_with`
+to handle an invalid configuration as an error.
+
 ## Differences that come from the languages
 
 ### How cancellation reaches a running task
@@ -974,6 +990,15 @@ milliseconds, the same unit as `setTimeout`.
    Decided for Rust: `docket::cli::WorkerArgs` behind the `cli` feature, a
    clap struct to flatten, with pydocket's option names and environment
    variables, and `docket::cli::shutdown_signal()`.
+
+   The operator binary is `docket-rs` so an operator can install it beside
+   Python's `docket`. Each CLI reads its workers' argument and strike
+   encoding. The application builds its own worker binary because a Rust
+   handler and its dependencies must be linked into it. Python's
+   `trace`, `fail`, and `sleep` are useful for trying out a deployment,
+   but registering them in every Rust binary would reserve those names
+   and let callers tie up worker slots with test tasks. A deployment
+   that wants a probe can register a handler of its own.
 8. **Words.**  This document keeps docket's words, such as `add`, `replace`,
    and `strike`, in every language.  Some libraries say `enqueue`.  Keeping
    docket's words makes the four APIs easier to compare.

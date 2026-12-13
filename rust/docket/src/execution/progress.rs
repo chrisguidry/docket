@@ -35,6 +35,11 @@ impl Progress {
         }
     }
 
+    /// Reads the current count, total and message together.
+    pub async fn snapshot(&self) -> Result<ProgressSnapshot> {
+        read(&mut self.docket.handle(), &self.docket, &self.key).await
+    }
+
     /// Sets the total that progress counts toward.
     pub async fn set_total(&self, total: i64) -> Result<()> {
         let now = iso(self.docket.now());

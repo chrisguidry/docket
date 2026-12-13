@@ -154,7 +154,9 @@ impl DocketBuilder {
     /// connection takes it.  A set the server refuses is skipped and logged
     /// as a warning, so the connections keep the credentials they have, and
     /// the provider's next set is checked again.  A URL that carries
-    /// credentials of its own is refused.
+    /// credentials of its own is refused. On a Sentinel URL this applies
+    /// to the primary's credentials. `sentinel_username` and
+    /// `sentinel_password` still authenticate to the Sentinels.
     #[must_use]
     pub fn credentials_provider(
         mut self,

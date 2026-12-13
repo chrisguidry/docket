@@ -21,6 +21,7 @@
 //!
 //! # async fn example() -> docket::Result<()> {
 //! let cli = Cli::parse();
+//! tracing::subscriber::set_global_default(cli.worker.logging_subscriber()).unwrap();
 //! let docket = cli.worker.docket().await?;
 //! // Register the application's tasks here.
 //! cli.worker.run(&docket).await
@@ -134,10 +135,14 @@ use crate::worker::Worker;
 
 mod commands;
 mod display;
+mod duration;
+mod logging;
 mod strike;
 mod watch;
 
 pub use commands::{Command, SnapshotArgs, WatchArgs, WorkersCommand};
+pub use duration::parse_duration;
+pub use logging::{LogFormat, LogLevel};
 pub use strike::StrikeArgs;
 
 /// The options that name a docket, the same as [`WorkerArgs`]'s, for a
@@ -216,6 +221,14 @@ pub struct WorkerArgs {
     )]
     pub url: String,
 
+    /// The minimum severity for the worker's tracing subscriber.
+    #[arg(long, env = "DOCKET_LOGGING_LEVEL", value_enum, default_value_t = LogLevel::Info)]
+    pub logging_level: LogLevel,
+
+    /// The format for the worker's tracing subscriber.
+    #[arg(long, env = "DOCKET_LOGGING_FORMAT", value_enum, default_value_t = LogFormat::default())]
+    pub logging_format: LogFormat,
+
     /// The name of the worker.  The default is `{hostname}#{pid}`.
     #[arg(long, env = "DOCKET_WORKER_NAME")]
     pub name: Option<String>,
@@ -278,6 +291,8 @@ impl std::fmt::Debug for WorkerArgs {
         f.debug_struct("WorkerArgs")
             .field("docket", &self.docket)
             .field("url", &crate::connection::redact(&self.url))
+            .field("logging_level", &self.logging_level)
+            .field("logging_format", &self.logging_format)
             .field("name", &self.name)
             .field("concurrency", &self.concurrency)
             .field("message_batch", &self.message_batch)
@@ -450,39 +465,6 @@ pub async fn shutdown_signal() {
     tokio::signal::ctrl_c()
         .await
         .expect("the process can listen for Ctrl-C");
-}
-
-/// Reads a duration the way pydocket's CLI does: a number of seconds, or a
-/// number with `ms`, `s`, `m`, or `h`, or `mm:ss`, or `hh:mm:ss`.
-pub fn parse_duration(text: &str) -> std::result::Result<Duration, String> {
-    let invalid = || format!("{text} is not a duration, such as 30, 250ms, 5s, 2m, 1h, or 01:30");
-    let number = |digits: &str| digits.parse::<u64>().map_err(|_| invalid());
-    if text.contains(':') {
-        let parts = text
-            .split(':')
-            .map(number)
-            .collect::<std::result::Result<Vec<u64>, _>>()?;
-        return match parts[..] {
-            [minutes, seconds] => Ok(Duration::from_secs(minutes * 60 + seconds)),
-            [hours, minutes, seconds] => {
-                Ok(Duration::from_secs(hours * 3600 + minutes * 60 + seconds))
-            }
-            _ => Err(invalid()),
-        };
-    }
-    if let Some(millis) = text.strip_suffix("ms") {
-        return Ok(Duration::from_millis(number(millis)?));
-    }
-    let (digits, unit) = match text.char_indices().last() {
-        Some((index, unit @ ('s' | 'm' | 'h'))) => (&text[..index], unit),
-        _ => (text, 's'),
-    };
-    let amount = number(digits)?;
-    Ok(match unit {
-        'm' => Duration::from_secs(amount * 60),
-        'h' => Duration::from_secs(amount * 3600),
-        _ => Duration::from_secs(amount),
-    })
 }
 
 #[cfg(test)]

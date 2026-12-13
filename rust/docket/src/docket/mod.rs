@@ -30,7 +30,7 @@ use crate::wire::iso;
 pub use batch::{Batch, Call, CancelBatch};
 pub use builder::DocketBuilder;
 pub use registry::Registration;
-pub(crate) use registry::{Registered, Registry};
+pub(crate) use registry::{Registered, Registry, register_safeguard};
 pub(crate) use run_limits::Limited;
 pub use schedule::Add;
 pub(crate) use schedule::Placement;
@@ -80,6 +80,9 @@ impl Docket {
     /// `redis+cluster://`, `redis+sentinel://host:port/service`, their
     /// `rediss` forms with the default `tls` feature, `unix://`, and, with
     /// the `memory` feature, `memory://` for an in-process Redis.
+    /// A standalone `rediss://` URL can name a PEM trust bundle with
+    /// `?ssl_ca_certs=/path/to/ca.pem`. Unsupported query options fail
+    /// here with an error naming the option.
     pub async fn connect(name: impl Into<String>, url: impl Into<String>) -> Result<Self> {
         Self::builder(name, url).connect().await
     }

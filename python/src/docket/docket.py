@@ -891,13 +891,10 @@ class Docket(DocketSnapshotMixin):
                         raise errors[0]
 
     async def get_execution(self, key: str) -> Execution | None:
-        """Get a task Execution from the Docket by its key.
+        """Look up the current execution by key, or return None if it is gone.
 
-        Args:
-            key: The task key.
-
-        Returns:
-            The Execution if found, None if the key doesn't exist.
+        The arguments, attempt, generation and state come from one read.
+        Call ``await execution.is_superseded()`` to check for a later schedule.
 
         Example:
             # Claim check pattern: schedule a task, save the key,
@@ -913,12 +910,16 @@ class Docket(DocketSnapshotMixin):
         import cloudpickle
 
         async with self.redis() as redis:
-            data = await redis.hgetall(self.runs_key(key))
+            # A replacement between two reads of the run could pair the
+            # original arguments with the replacement's state and result key.
+            async with redis.pipeline() as pipe:  # pragma: no branch
+                pipe.hgetall(self.runs_key(key))
+                pipe.hgetall(self.key(f"progress:{key}"))
+                data, progress = await pipe.execute()
 
             if not data:
                 return None
 
-            # Extract task definition from runs hash
             function_name = data.get(b"function")
             args_data = data.get(b"args")
             kwargs_data = data.get(b"kwargs")
@@ -926,7 +927,6 @@ class Docket(DocketSnapshotMixin):
             if not function_name or not args_data or not kwargs_data:
                 return None
 
-            # Look up function in registry, or create a placeholder if not found
             function_name_str = function_name.decode()
             function = self.tasks.get(function_name_str)
             if not function:
@@ -938,17 +938,14 @@ class Docket(DocketSnapshotMixin):
                 placeholder.__name__ = function_name_str
                 function = placeholder
 
-            # Deserialize args and kwargs
             args = cloudpickle.loads(args_data)
             kwargs = cloudpickle.loads(kwargs_data)
 
-            # Extract scheduling metadata
             when_str = data.get(b"when")
             if not when_str:  # pragma: no cover
                 return None
             when = datetime.fromtimestamp(float(when_str.decode()), tz=timezone.utc)
 
-            # Build execution (attempt defaults to 1 for initial scheduling)
             from docket.execution import Execution
 
             execution = Execution(
@@ -958,12 +955,12 @@ class Docket(DocketSnapshotMixin):
                 kwargs=kwargs,
                 key=key,
                 when=when,
-                attempt=1,
+                attempt=int(data.get(b"attempt", b"1")),
+                generation=int(data.get(b"generation", b"0")),
             )
 
-            # Sync with current state from Redis
-            await execution.sync()
-
+            execution._apply_runs_data(data)
+            execution.progress._apply(progress)
             return execution
 
     @property

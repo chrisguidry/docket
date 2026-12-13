@@ -44,6 +44,7 @@ local function_name = nil
 local args_data = nil
 local kwargs_data = nil
 local generation_index = nil
+local attempt = 1
 
 for i = message_start, #ARGV, 2 do
     local field_name = ARGV[i]
@@ -58,6 +59,8 @@ for i = message_start, #ARGV, 2 do
         args_data = field_value
     elseif field_name == 'kwargs' then
         kwargs_data = field_value
+    elseif field_name == 'attempt' then
+        attempt = field_value
     elseif field_name == 'generation' then
         generation_index = #message
     end
@@ -89,6 +92,7 @@ if reschedule_message_id ~= '' then
             'when', when_timestamp,
             'known', when_timestamp,
             'stream_id', new_message_id,
+            'attempt', attempt,
             'function', function_name,
             'args', args_data,
             'kwargs', kwargs_data
@@ -101,6 +105,7 @@ if reschedule_message_id ~= '' then
             'state', 'scheduled',
             'when', when_timestamp,
             'known', when_timestamp,
+            'attempt', attempt,
             'function', function_name,
             'args', args_data,
             'kwargs', kwargs_data
@@ -239,7 +244,7 @@ end
 
 -- A new run starts without the previous run's ending, so a reused key
 -- never shows the old worker, error, completion time, or result.
-redis.call('HDEL', runs_key, 'worker', 'started_at', 'completed_at', 'error', 'result_key')
+redis.call('HDEL', runs_key, 'worker', 'started_at', 'completed_at', 'error', 'error_type', 'result_key')
 
 if is_immediate then
     -- Add to stream for immediate execution
@@ -251,6 +256,7 @@ if is_immediate then
         'when', when_timestamp,
         'known', when_timestamp,
         'stream_id', message_id,
+        'attempt', attempt,
         'function', function_name,
         'args', args_data,
         'kwargs', kwargs_data
@@ -267,6 +273,7 @@ else
         'state', 'scheduled',
         'when', when_timestamp,
         'known', when_timestamp,
+        'attempt', attempt,
         'function', function_name,
         'args', args_data,
         'kwargs', kwargs_data

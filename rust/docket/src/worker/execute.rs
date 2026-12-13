@@ -106,7 +106,7 @@ pub(super) async fn run(worker: Arc<Shared>, delivery: Delivery) -> Result<()> {
 async fn execute(worker: &Shared, delivery: &Delivery, active: &Active) -> Result<()> {
     let docket = &worker.docket;
     let message = &delivery.message;
-    let registered = docket
+    let mut registered = docket
         .registered(&message.function)
         .or_else(|| worker.settings.fallback.clone())
         .unwrap_or_else(|| DEFAULT_FALLBACK.clone());
@@ -176,15 +176,27 @@ async fn execute(worker: &Shared, delivery: &Delivery, active: &Active) -> Resul
         docket
             .telemetry()
             .consumer_span(message, attributes, worker.settings.parent_task_spans);
-    let ctx = context(worker, delivery, &registered);
-    let (result, duration) = match unreadable {
+    // A safeguard releases parked tasks. Applying a limit to it could
+    // park the only task able to free a slot.
+    let refusal = unreadable.or_else(|| {
+        if registered.name == Some(<crate::behaviors::SafeguardWake as crate::Task>::NAME) {
+            return None;
+        }
+        registered
+            .hooks
+            .merge(&worker.settings.hooks)
+            .err()
+            .map(|e| e.to_string())
+    });
+    let (result, duration) = match refusal {
         None => {
+            let ctx = context(worker, delivery, &registered, generation);
             attempt(&run, &registered, &ctx, active, generation)
                 .with_context(span.clone())
                 .await
         }
         Some(reason) => {
-            let ended = unreadable_run(&run, active, generation, reason)
+            let ended = refused_run(&run, active, generation, reason)
                 .with_context(span.clone())
                 .await;
             (ended, 0.0)
@@ -198,9 +210,8 @@ async fn execute(worker: &Shared, delivery: &Delivery, active: &Active) -> Resul
     result
 }
 
-/// Ends a claimed run whose runs hash could not be read, without running
-/// it: a redelivery would read the same hash.
-async fn unreadable_run(
+/// Redelivery cannot fix an unreadable hash or conflicting behaviors.
+async fn refused_run(
     run: &Run<'_>,
     active: &Active,
     generation: i64,
@@ -319,6 +330,16 @@ async fn fail(
 ) -> Result<()> {
     let message = error_text(&error);
     telemetry::fail(&opentelemetry::Context::current(), &message);
+    let error_type = if error.is::<crate::behaviors::TimedOut>() {
+        Some(std::any::type_name::<crate::behaviors::TimedOut>())
+    } else if error.is::<Panicked>() {
+        Some(std::any::type_name::<Panicked>())
+    } else if registered.hooks.runtime.is_some() && ctx.timeout().is_none() {
+        // A custom runtime can replace the handler's error with any BoxError.
+        None
+    } else {
+        ctx.error_type()
+    };
     let error = Arc::new(error);
     if let Some(failure) = &registered.hooks.failure
         && let AfterFailure::RetryAt(when) = failure(ctx.clone(), Arc::clone(&error)).await
@@ -338,10 +359,14 @@ async fn fail(
             run.call
         );
     }
+    let mut fields = vec![("error".into(), message.into_bytes())];
+    if let Some(name) = error_type {
+        fields.push(("error_type".into(), name.as_bytes().to_vec()));
+    }
     run.end(
         State::Failed,
         generation,
-        vec![("error".into(), message.into_bytes())],
+        fields,
         ending != Ending::Superseded,
     )
     .await
@@ -352,7 +377,12 @@ async fn fail(
 #[error("{0}")]
 struct Failed(String);
 
-fn context(worker: &Shared, delivery: &Delivery, registered: &Registered) -> Context {
+fn context(
+    worker: &Shared,
+    delivery: &Delivery,
+    registered: &Registered,
+    generation: i64,
+) -> Context {
     let message = &delivery.message;
     Context::new(context::Run {
         docket: worker.docket.clone(),
@@ -370,7 +400,10 @@ fn context(worker: &Shared, delivery: &Delivery, registered: &Registered) -> Con
             .collect(),
         delivery: context::Delivery {
             message_id: delivery.id.clone(),
-            message: message.clone(),
+            message: crate::execution::Message {
+                generation,
+                ..message.clone()
+            },
             redelivered: delivery.redelivered,
             redelivery_timeout: worker.settings.redelivery_timeout,
             scheduling_resolution: worker.settings.scheduling_resolution,

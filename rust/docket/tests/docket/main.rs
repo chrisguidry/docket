@@ -52,5 +52,6 @@ mod undecodable;
 mod unreachable;
 #[cfg(feature = "memory")]
 mod virtual_time;
+mod worker_behaviors;
 mod worker_faults;
 mod workers;

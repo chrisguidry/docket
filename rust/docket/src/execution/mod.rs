@@ -3,6 +3,7 @@
 mod events;
 mod message;
 mod progress;
+mod record;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,7 @@ use crate::wire::parse_iso;
 pub use events::{Event, Events, ProgressEvent, StateEvent};
 pub(crate) use message::Message;
 pub use progress::{Progress, ProgressSnapshot};
+pub(crate) use record::{runs_fields, runs_text};
 
 /// What happened when a task was added.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +139,8 @@ pub struct Status {
     pub completed_at: Option<Timestamp>,
     /// Why it failed.
     pub error: Option<String>,
+    /// The failed task's error type, if the worker supplied one.
+    pub error_type: Option<String>,
 }
 
 impl Status {
@@ -152,49 +156,9 @@ impl Status {
             started_at: time("started_at"),
             completed_at: time("completed_at"),
             error: hash.get("error").cloned(),
+            error_type: hash.get("error_type").cloned(),
         })
     }
-}
-
-/// The fields of a runs hash whose text docket-rs reads.
-const READ_FIELDS: [&str; 10] = [
-    "state",
-    "when",
-    "worker",
-    "started_at",
-    "completed_at",
-    "error",
-    "function",
-    "generation",
-    "waiter_stream",
-    "waiter_entry_id",
-];
-
-/// A runs hash as text, for reading only.  A field that docket-rs reads must
-/// be UTF-8 text, or the hash is unreadable.  Any other field, such as the
-/// pickled arguments pydocket writes, has its bytes that are not UTF-8
-/// replaced with U+FFFD.
-pub(crate) fn runs_text(runs: HashMap<Vec<u8>, Vec<u8>>) -> Result<HashMap<String, String>> {
-    runs_fields(runs).map_err(Error::Undecodable)
-}
-
-/// [`runs_text`], with the reason a hash is unreadable as text.
-pub(crate) fn runs_fields(
-    runs: HashMap<Vec<u8>, Vec<u8>>,
-) -> std::result::Result<HashMap<String, String>, String> {
-    runs.into_iter()
-        .map(|(field, value)| {
-            // A field name that is not UTF-8 names no field docket reads.
-            let field = String::from_utf8_lossy(&field).into_owned();
-            let value = if READ_FIELDS.contains(&field.as_str()) {
-                String::from_utf8(value)
-                    .map_err(|_| format!("its {field:?} field is not UTF-8 text"))?
-            } else {
-                String::from_utf8_lossy(&value).into_owned()
-            };
-            Ok((field, value))
-        })
-        .collect()
 }
 
 fn seconds_to_time(seconds: f64) -> Option<Timestamp> {
@@ -211,6 +175,10 @@ pub struct Execution<O = serde_json::Value> {
     key: String,
     function: String,
     when: Timestamp,
+    args: String,
+    attempt: u32,
+    generation: i64,
+    result_key: Option<String>,
     disposition: Disposition,
     output: PhantomData<fn() -> O>,
 }
@@ -222,18 +190,38 @@ impl<O> Execution<O> {
             key: message.key.clone(),
             function: message.function.clone(),
             when: message.when,
+            args: message.args.clone(),
+            attempt: message.attempt,
+            generation: message.generation,
+            result_key: None,
             disposition,
             output: PhantomData,
         }
     }
 
     /// An execution read back from the docket, which was added earlier.
-    pub(crate) fn found(docket: Docket, key: String, function: String, when: Timestamp) -> Self {
+    pub(crate) fn found(
+        docket: Docket,
+        key: String,
+        function: String,
+        when: Timestamp,
+        mut hash: HashMap<String, String>,
+    ) -> Self {
         Self {
             docket,
             key,
             function,
             when,
+            args: hash.remove("args").unwrap_or_default(),
+            attempt: hash
+                .get("attempt")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1),
+            generation: hash
+                .get("generation")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            result_key: hash.remove("result_key"),
             disposition: Disposition::Scheduled,
             output: PhantomData,
         }
@@ -255,6 +243,36 @@ impl<O> Execution<O> {
     #[must_use]
     pub fn when(&self) -> Timestamp {
         self.when
+    }
+
+    /// The arguments as scheduled. Non-JSON arguments appear as null.
+    #[must_use]
+    pub fn args(&self) -> serde_json::Value {
+        serde_json::from_str(&self.args).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// The attempt number, from 1.
+    #[must_use]
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    /// The generation at lookup. An add receipt or legacy message has zero.
+    #[must_use]
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    /// The result key recorded at lookup, if a worker has stored a result.
+    #[must_use]
+    pub fn result_key(&self) -> Option<&str> {
+        self.result_key.as_deref()
+    }
+
+    /// Whether a later schedule took the key since lookup. A receipt from
+    /// adding a task has no known generation and always returns false.
+    pub async fn is_superseded(&self) -> Result<bool> {
+        is_superseded(&self.docket, &self.key, self.generation).await
     }
 
     /// What happened when the task was added.
@@ -305,6 +323,17 @@ impl<O: DeserializeOwned> Execution<O> {
 // The work of an execution lives in functions of the docket and key, so it
 // compiles once rather than once for each output type.
 
+pub(crate) async fn is_superseded(docket: &Docket, key: &str, generation: i64) -> Result<bool> {
+    if generation == 0 {
+        return Ok(false);
+    }
+    let current: Option<i64> = docket
+        .handle()
+        .hget(docket.keys().runs(key), "generation")
+        .await?;
+    Ok(current.is_some_and(|current| current > generation))
+}
+
 async fn status(docket: &Docket, key: &str) -> Result<Option<Status>> {
     let runs: HashMap<Vec<u8>, Vec<u8>> = docket.handle().hgetall(docket.keys().runs(key)).await?;
     Ok(Status::from_hash(&runs_text(runs)?))
@@ -315,7 +344,15 @@ async fn output(docket: &Docket, key: &str) -> Result<serde_json::Value> {
     // Boxed, so that a result that waits holds none of the first round trip.
     let mut events = match Box::pin(first(docket, key)).await {
         First::Ended(status, stored) => {
-            return outcome(docket, key, status.state, status.error, Some(stored)).await;
+            return outcome(
+                docket,
+                key,
+                status.state,
+                status.error,
+                status.error_type,
+                Some(stored),
+            )
+            .await;
         }
         First::Opened(opened) => opened?,
     };
@@ -328,7 +365,15 @@ async fn output(docket: &Docket, key: &str) -> Result<serde_json::Value> {
             if let Event::State(event) = event?
                 && event.state.is_terminal()
             {
-                return outcome(docket, key, event.state, event.error, None).await;
+                return outcome(
+                    docket,
+                    key,
+                    event.state,
+                    event.error,
+                    event.error_type,
+                    None,
+                )
+                .await;
             }
         }
         events = events::subscribe(docket, key, &Unneeded::default()).await?;
@@ -404,6 +449,7 @@ async fn outcome(
     key: &str,
     state: State,
     error: Option<String>,
+    error_type: Option<String>,
     stored: Option<Value>,
 ) -> Result<serde_json::Value> {
     match state {
@@ -412,6 +458,7 @@ async fn outcome(
         }),
         State::Failed => Err(Error::TaskFailed {
             key: key.to_owned(),
+            error_type,
             message: error.unwrap_or_else(|| "the task failed".to_owned()),
         }),
         _ => {

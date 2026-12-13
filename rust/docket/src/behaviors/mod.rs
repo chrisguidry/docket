@@ -28,7 +28,7 @@ pub use cron::Cron;
 pub use debounce::Debounce;
 pub use perpetual::{Automatic as AutomaticMode, Manual, Perpetual, PerpetualControl};
 pub use ratelimit::RateLimit;
-pub use retry::{ExponentialRetry, ForcedRetry, Retry};
+pub use retry::{ExponentialRetry, ForcedRetry, Retry, RetryPolicy};
 pub use timeout::{TimedOut, Timeout, TimeoutControl};
 
 /// Runs one of docket's scripts on the docket's connection.

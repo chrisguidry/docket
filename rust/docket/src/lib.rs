@@ -29,7 +29,7 @@ mod worker;
 pub use agenda::Agenda;
 pub use behaviors::{
     ConcurrencyLimit, Cooldown, Cron, Debounce, ExponentialRetry, ForcedRetry, Perpetual,
-    RateLimit, Retry, Timeout,
+    RateLimit, Retry, RetryPolicy, Timeout,
 };
 pub use connection::RedisConnection;
 pub use context::Context;
@@ -48,4 +48,4 @@ pub use redis::{BasicAuth, StreamingCredentialsProvider};
 pub use strikes::{Operator, Strike, StrikeField};
 pub use task::{Logged, Task, TaskField};
 pub use time::{TimeZone, Timestamp};
-pub use worker::Worker;
+pub use worker::{Worker, WorkerTask};

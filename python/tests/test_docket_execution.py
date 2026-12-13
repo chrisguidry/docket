@@ -1,10 +1,15 @@
 """Tests for Docket execution retrieval, scheduling, and cancellation."""
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 from unittest.mock import AsyncMock
 
+import pytest
+
 from docket import Execution
+from docket._redis import RedisClient
 from docket.docket import Docket
 from docket.execution import ExecutionState
 from tests._key_leak_checker import KeyCountChecker
@@ -142,6 +147,65 @@ async def test_get_execution_for_scheduled_task(docket: Docket, the_task: AsyncM
     assert execution.function == the_task
     assert execution.args == ("arg1",)
     assert execution.kwargs == {"kwarg1": "value1"}
+
+
+async def test_lookup_follows_the_attempt_and_generation(
+    docket: Docket, the_task: AsyncMock
+):
+    docket.register(the_task)
+    retry = Execution(docket, the_task, (), {}, "retry", datetime.now(timezone.utc), 3)
+    await docket.schedule(retry)
+    lookup = await docket.get_execution("retry")
+    assert lookup is not None
+    assert lookup.attempt == 3
+    assert lookup.generation == 1
+    await docket.replace(the_task, key="retry", when=datetime.now(timezone.utc))()
+    assert await lookup.is_superseded()
+
+
+@pytest.fixture
+async def replacing_docket(
+    docket: Docket, the_task: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> Docket:
+    await docket.add(the_task, key="order")("original")
+    connect = docket.redis
+
+    @asynccontextmanager
+    async def replace_before_next_read() -> AsyncGenerator[RedisClient, None]:
+        monkeypatch.setattr(docket, "redis", connect)
+        later = datetime.now(timezone.utc) + timedelta(hours=1)
+        await docket.replace(the_task, key="order", when=later)("replacement")
+        async with connect() as redis:
+            yield redis
+
+    @asynccontextmanager
+    async def first_read() -> AsyncGenerator[RedisClient, None]:
+        monkeypatch.setattr(docket, "redis", replace_before_next_read)
+        async with connect() as redis:
+            yield redis
+
+    monkeypatch.setattr(docket, "redis", first_read)
+    return docket
+
+
+async def test_lookup_keeps_the_state_of_the_run_it_read(replacing_docket: Docket):
+    found = await replacing_docket.get_execution("order")
+    assert found is not None
+    assert found.args == ("original",)
+    assert found.state == ExecutionState.QUEUED
+    assert await found.is_superseded()
+
+
+async def test_lookup_of_a_record_without_counters(docket: Docket, the_task: AsyncMock):
+    await docket.add(the_task, key="old")()
+    async with docket.redis() as redis:
+        await redis.hdel(docket.runs_key("old"), "attempt", "generation")
+
+    lookup = await docket.get_execution("old")
+    assert lookup is not None
+    assert lookup.attempt == 1
+    assert lookup.generation == 0
+    assert not await lookup.is_superseded()
 
 
 async def test_get_execution_for_queued_task(docket: Docket, the_task: AsyncMock):

@@ -62,11 +62,12 @@ async fn a_tls_connect_reaches_the_network() {
 #[rstest]
 #[case::standalone("rediss")]
 #[case::cluster("rediss+cluster")]
+#[case::sentinel("rediss+sentinel")]
 #[tokio::test]
 async fn a_subscription_uses_the_urls_tls(#[case] scheme: &str) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let backend = open(&format!("{scheme}://{address}"), None).unwrap();
+    let backend = open(&format!("{scheme}://{address}/0"), None).unwrap();
     let first_byte = async {
         let (mut client, _) = listener.accept().await.unwrap();
         tokio::io::AsyncReadExt::read_u8(&mut client).await.unwrap()
@@ -207,6 +208,8 @@ mod credentials {
     #[case::standalone("redis://user:pass@localhost:6379/0")]
     #[case::password_only("redis://:pass@localhost:6379/0")]
     #[case::cluster("redis+cluster://user:pass@localhost:7000")]
+    #[case::sentinel("redis+sentinel://user:pass@localhost:26379/svc")]
+    #[case::sentinel_user_only("redis+sentinel://me@localhost:26379/svc")]
     fn a_url_with_credentials_refuses_a_provider(#[case] url: &str) {
         let error = open(url, Some(empty())).err().unwrap();
         assert!(
@@ -221,6 +224,13 @@ mod credentials {
     fn a_provider_is_fine_without_url_credentials() {
         assert!(open("redis://localhost:6379/0", Some(empty())).is_ok());
         assert!(open("redis+sentinel://localhost:26379/mymaster", Some(empty())).is_ok());
+        assert!(
+            open(
+                "redis+sentinel://localhost/svc?sentinel_password=pw",
+                Some(empty())
+            )
+            .is_ok()
+        );
         assert_eq!(format!("{:?}", empty()), "Provider(..)");
     }
 
@@ -363,4 +373,41 @@ mod settings {
 async fn a_cluster_subscription_fails_when_no_address_answers() {
     let backend = open("redis+cluster://127.0.0.1:1", None).unwrap();
     assert!(backend.subscribe(channel()).await.is_err());
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn a_ca_file_must_be_readable() {
+    let error = open("rediss://localhost/?ssl_ca_certs=/missing/file.pem", None)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("ssl_ca_certs"));
+    assert!(!format!("{error:?}").contains("file.pem"));
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn a_file_without_certificates_is_not_a_ca_bundle() {
+    let url = format!(
+        "rediss://localhost/?ssl_ca_certs={}/Cargo.toml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let error = open(&url, None).err().unwrap();
+    assert!(error.to_string().contains("ssl_ca_certs"));
+    assert!(!format!("{error:?}").contains("Cargo.toml"));
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn a_malformed_ca_certificate_names_the_option() {
+    let path = std::env::temp_dir().join(format!("docket-{}.pem", uuid::Uuid::now_v7()));
+    std::fs::write(
+        &path,
+        "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    let url = format!("rediss://localhost/?ssl_ca_certs={}", path.display());
+    let error = open(&url, None).err().unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(error.to_string().contains("ssl_ca_certs"));
 }

@@ -201,7 +201,9 @@ except TimeoutError:
 
 Following Python conventions, you can specify either `timeout` (relative duration) or `deadline` (absolute time), but not both.
 
-If the execution already knows that its task has finished, as one from `docket.get_execution()` can, `get_result()` only has to read the result. It returns that result even when the time limit has passed. The result storage has until the limit to answer, and always at least one second. After that, `get_result()` raises `TimeoutError`.
+`await docket.get_execution(key)` reads the arguments, attempt, generation, and state together. If another caller replaces the task afterward, `await execution.is_superseded()` on that lookup tells you whether a newer generation now holds the key.
+
+If the execution already knows that its task has finished, `get_result()` only has to read the result. It returns that result even when the time limit has passed. The result storage has until the limit to answer, and always at least one second. After that, `get_result()` raises `TimeoutError`.
 
 ### Exception Handling
 

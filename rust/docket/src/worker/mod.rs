@@ -16,8 +16,19 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::docket::{Docket, Registered};
+use crate::behaviors::{Behavior, ErasedHooks};
+use crate::docket::{Docket, Registered, register_safeguard};
 use crate::error::{Error, Result};
+
+/// The task type for a behavior that works with any task on a worker.
+/// It has no default arguments, so a worker cannot add automatic tasks.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum WorkerTask {}
+
+impl crate::Task for WorkerTask {
+    const NAME: &'static str = "*";
+    type Output = ();
+}
 
 /// Runs the tasks in a docket.
 ///
@@ -49,6 +60,7 @@ pub(crate) struct Settings {
     pub parent_task_spans: bool,
     /// Runs tasks that have no handler.
     pub fallback: Option<Registered>,
+    pub hooks: ErasedHooks,
 }
 
 /// When a worker stops.
@@ -78,8 +90,30 @@ impl Worker {
                 message_batch: 1000,
                 parent_task_spans: false,
                 fallback: None,
+                hooks: ErasedHooks::default(),
             },
         }
+    }
+
+    /// Applies a behavior to every application task this worker runs,
+    /// including its fallback. The internal task that wakes parked waiters
+    /// must be free to run even when all slots are taken. A conflict with a
+    /// task's own behavior fails that run before the handler starts.
+    ///
+    /// # Panics
+    /// Panics on conflicting worker behaviors. [`Self::try_with`] returns the error.
+    #[must_use]
+    pub fn with(self, behavior: impl Behavior<WorkerTask>) -> Self {
+        self.try_with(behavior)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Applies a behavior unless it conflicts with another worker behavior.
+    pub fn try_with(mut self, behavior: impl Behavior<WorkerTask>) -> Result<Self> {
+        let hooks = ErasedHooks::from_behavior(behavior);
+        self.settings.hooks.merge(&hooks)?;
+        register_safeguard(&self.docket, hooks.needs_safeguard);
+        Ok(self)
     }
 
     /// The worker's name.  The default is `{hostname}#{pid}`.
