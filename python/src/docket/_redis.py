@@ -992,7 +992,7 @@ class RedisConnection:
         from ._subscription import Subscription, no_probe, ping
 
         if self._cluster_client is not None:  # pragma: no cover
-            from ._redis_cluster import ClusterSubscription
+            from ._redis_cluster_subscription import ClusterSubscription
 
             return ClusterSubscription(
                 require_open(self._pubsub_nodes),

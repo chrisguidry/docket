@@ -176,3 +176,10 @@ class Subscription:
             if message is None:  # pragma: no cover - CPython gh-106749
                 continue
             yield message
+
+    async def listen_with_gaps(self) -> AsyncIterator[Message | None]:
+        """Every published message, as ``listen()`` yields them, and None where
+        messages may have been lost, so that the reader can read again what it
+        might have missed.  A plain subscription loses none."""
+        async for message in self.listen():
+            yield message

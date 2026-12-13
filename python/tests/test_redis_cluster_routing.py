@@ -5,6 +5,7 @@ routing happens before redis-py connects, and nothing listens on the ports."""
 import inspect
 from collections.abc import AsyncGenerator
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from redis.asyncio.cluster import ClusterNode
@@ -21,10 +22,14 @@ from redis.exceptions import (
 from docket._redis_cluster import (
     ClusterUnavailableError,
     DocketRedisCluster,
+    PubSubNodes,
     as_outage,
     stream_keys,
 )
+from docket._redis_cluster_subscription import ClusterSubscription
 from docket._redis_cluster_topology import Slots
+from docket._redis_credentials import Rotation
+from tests.test_subscription import YIELDED, ScriptedPubSub, opened, reply
 
 
 @pytest.mark.parametrize(
@@ -62,6 +67,31 @@ async def cluster() -> AsyncGenerator[DocketRedisCluster, None]:
         yield client
     finally:
         await client.aclose()
+
+
+async def test_idle_waiters_share_one_owner_check_per_slot(
+    cluster: DocketRedisCluster, monkeypatch: pytest.MonkeyPatch
+):
+    exists = AsyncMock(return_value=0)
+    monkeypatch.setattr(DocketRedisCluster, "exists", exists)
+    nodes = PubSubNodes(cluster, Mock(), Rotation())
+
+    async def listen(channel: str) -> None:
+        pubsub = ScriptedPubSub(
+            [reply("subscribe", 1), YIELDED, reply("message", b"ok")]
+        )
+        async with ClusterSubscription(
+            nodes, lambda _: opened(pubsub), channels=[channel]
+        ) as subscription:
+            assert await anext(subscription.listen()) == reply("message", b"ok")
+
+    await listen("{orders}:state:one")
+    await listen("{orders}:progress:two")
+    await listen("{invoices}:state:three")
+    assert [call.args for call in exists.await_args_list] == [
+        ("{orders}:state:one",),
+        ("{invoices}:state:three",),
+    ]
 
 
 async def test_stream_reads_route_by_their_keys(cluster: DocketRedisCluster):
