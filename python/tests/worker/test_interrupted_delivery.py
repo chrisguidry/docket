@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
 
 import pytest
@@ -15,6 +15,7 @@ from docket import (
     Perpetual,
     Worker,
 )
+from docket import _claim_time as claim_time
 from docket import execution as execution_module
 from docket._worker_session import hand_back
 from tests.conftest import wait_until
@@ -161,6 +162,34 @@ async def test_a_handoff_leaves_another_workers_claim_alone(
     await claimed.sync()
     assert claimed.worker == owner
     assert claimed.started_at == later.started_at
+    assert claimed.state == ExecutionState.RUNNING
+    await later.mark_as_completed()
+
+
+@pytest.fixture
+def stopped_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every claim read the same time, as Windows can before Python 3.13."""
+    frozen = datetime(2026, 12, 13, 17, 0, tzinfo=timezone.utc)
+
+    class StoppedClock:
+        @staticmethod
+        def now(tz: tzinfo | None = None) -> datetime:
+            return frozen
+
+    monkeypatch.setattr(claim_time, "datetime", StoppedClock)
+
+
+async def test_a_handoff_leaves_a_same_named_claim_alone_when_the_clock_stands_still(
+    docket: Docket, stopped_clock: None, claimed: Execution
+):
+    async with docket.redis() as redis:
+        [(message_id, message)] = await redis.xrange(docket.stream_key, count=1)
+    later = await Execution.from_message(docket, message, message_id=message_id)
+    assert await later.claim("dead-worker")
+    await return_delivery(docket, claimed)
+
+    await claimed.sync()
+    assert claimed.worker == "dead-worker"
     assert claimed.state == ExecutionState.RUNNING
     await later.mark_as_completed()
 

@@ -37,6 +37,7 @@ from uncalled_for.introspection import (
 )
 
 from . import _unpickling as unpickling
+from ._claim_time import claim_started_at
 from ._exception_text import escape_surrogates, exception_message
 from ._execution_arguments import bind_task_arguments, shown_arguments
 from ._execution_progress import ExecutionProgress, ProgressEvent, StateEvent
@@ -692,7 +693,7 @@ class Execution:
         """
         # Shutdown can interrupt the reply after Redis commits the claim.
         # Keep our timestamp even if sync() later reads a different worker's.
-        self._claim_started_at = datetime.now(timezone.utc).isoformat()
+        self._claim_started_at = claim_started_at()
 
         # Pre-build the running-state payload, because cjson isn't available on
         # the in-memory backend.  Lua publishes it when the claim succeeds.  A
