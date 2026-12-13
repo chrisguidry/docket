@@ -231,7 +231,8 @@ pub(super) fn restore(fields: &HashMap<String, Value>) -> Option<bool> {
 }
 
 pub(super) fn decode(fields: &HashMap<String, Value>) -> Option<(Strike, bool)> {
-    Some((rule(fields)?, restore(fields)?))
+    let restore = restore(fields)?;
+    Some((rule(fields)?, restore))
 }
 
 fn rule(fields: &HashMap<String, Value>) -> Option<Strike> {

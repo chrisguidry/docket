@@ -50,7 +50,7 @@ async fn a_newer_restore_prevents_a_stale_snapshot() {
 async fn another_writer_already_trimmed_the_history() {
     let docket = history().await;
     let mut redis = docket.handle();
-    try_compact(&mut redis, "history", "1-100").await.unwrap();
+    compact(&mut redis, "history", "1-100").await;
     try_compact(&mut redis, "history", "1-100").await.unwrap();
     assert_eq!(redis.xlen::<_, usize>("history").await.unwrap(), 1);
 }
@@ -156,4 +156,26 @@ async fn a_python_whole_task_strike_keeps_its_pickled_value() {
     try_compact(&mut redis, "history", "1-101").await.unwrap();
     assert_eq!(redis.xlen::<_, usize>("history").await.unwrap(), 101);
     assert!(logs.contains("Cannot compact unreadable strike instruction"));
+}
+
+#[tokio::test]
+async fn a_snapshot_resets_the_count_even_if_its_writer_never_trimmed() {
+    let docket = history().await;
+    let mut redis = docket.handle();
+    let _: String = redis
+        .xadd(
+            "history",
+            "1-101",
+            &[
+                ("direction", "snapshot"),
+                ("count", "1"),
+                ("0:function", "charge"),
+                ("0:operator", "=="),
+                ("0:value", "null"),
+            ],
+        )
+        .await
+        .unwrap();
+    compact(&mut redis, "history", "1-101").await;
+    assert_eq!(redis.xlen::<_, usize>("history").await.unwrap(), 101);
 }
