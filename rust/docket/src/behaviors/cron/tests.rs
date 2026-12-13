@@ -106,3 +106,13 @@ fn follows_clock_changes_the_way_pydocket_does() {
     }
     assert!(differences.is_empty(), "{differences:#?}");
 }
+
+#[test]
+fn stops_searching_when_every_match_is_skipped() {
+    // New York skips 02:30 every second Sunday in March.
+    let cron = Cron::new("0 30 2 * MAR SUN#2")
+        .unwrap()
+        .timezone(TimeZone::get("America/New_York").unwrap());
+    let now = "2026-01-01T00:00:00Z".parse().unwrap();
+    assert_eq!(cron.next_after(now), None);
+}
