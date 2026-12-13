@@ -330,31 +330,33 @@ async def test_cancellation_listener_handles_connection_error(docket: Docket):
         assert error_count >= 2
 
 
-async def test_cancellation_listener_stops_during_error_backoff(docket: Docket):
+@pytest.mark.parametrize(
+    "error", [ConnectionError("redis down"), RuntimeError("listener error")]
+)
+async def test_cancellation_listener_stops_during_error_backoff(
+    docket: Docket, error: Exception
+):
+    failed = asyncio.Event()
+
+    def refuse_subscription(**kwargs: Any) -> None:
+        failed.set()
+        raise error
+
     async with Worker(docket) as worker:
-        for error in [ConnectionError("redis down"), RuntimeError("listener error")]:
-            session = _ProcessingSession(
-                stopping=asyncio.Event(),
-                cancellation_ready=asyncio.Event(),
-            )
-            worker._processing_session = session
-
-            @asynccontextmanager
-            async def failing_pubsub(
-                channel: str | None = None,
-            ) -> AsyncGenerator[Any, None]:
-                raise error
-                yield  # pragma: no cover
-
-            with patch.object(docket._redis, "pubsub", failing_pubsub):
-                try:
-                    listener = asyncio.create_task(worker._cancellation_listener())
-                    await asyncio.sleep(0.01)
-                    session.stopping.set()
-                    await asyncio.wait_for(listener, timeout=1.0)
-                finally:
-                    session.stopping.set()
-                    worker._processing_session = None
+        session = _ProcessingSession(
+            stopping=asyncio.Event(), cancellation_ready=asyncio.Event()
+        )
+        worker._processing_session = session
+        # A cluster subscription can retry on another node before the worker
+        # sees an error. Stop only once the listener itself is backing off.
+        with patch.object(
+            docket, "_subscription", side_effect=refuse_subscription
+        ) as subscribe:
+            listener = asyncio.create_task(worker._cancellation_listener())
+            await asyncio.wait_for(failed.wait(), timeout=5)
+            session.stopping.set()
+            await asyncio.wait_for(listener, timeout=1)
+            subscribe.assert_called_once()
 
 
 async def test_cancellation_listener_handles_generic_exception(docket: Docket):

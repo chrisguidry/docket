@@ -263,7 +263,7 @@ async def test_worker_publishes_depth_gauges(
     async with Worker(docket) as worker:
         run = asyncio.create_task(worker.run_forever())
         try:
-            await asyncio.sleep(0.2)  # enough for a heartbeat to be published
+            await wait_until(lambda: PARKED_DEPTH.called, description="first heartbeat")
         finally:
             run.cancel()
             with suppress(asyncio.CancelledError):
