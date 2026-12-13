@@ -18,6 +18,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+async def test_strikes_stops_waiting_for_an_unreachable_server():
+    result = await run_cli("strikes", "--url", "redis://127.0.0.1:1", timeout=20)
+    assert result.exit_code != 0
+    assert "Timed out loading strikes" in result.output
+
+
 async def test_list_and_reset_strikes(docket: Docket):
     await docket.strike("charge")
     await docket.strike("charge", "customer", "==", 7)

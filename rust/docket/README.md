@@ -419,7 +419,8 @@ The names, arguments, and output follow pydocket's, with these differences:
 - `snapshot` adds an `Arguments` column with each task's arguments as JSON,
   and has no `--tasks` option.
 - `strikes` lists the active rules. `strikes --reset` sends a restore for
-  each listed rule. Workers can see those changes one at a time. Upgrade
+  each listed rule. Both commands stop if the initial list takes longer
+  than 10 seconds to load. Workers can see restores one at a time. Upgrade
   all workers and producers to 0.35 before deploying a writer that compacts
   the strike stream. This version can read snapshots and still writes
   individual instructions.

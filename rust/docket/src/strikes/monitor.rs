@@ -189,7 +189,7 @@ fn text<'a>(fields: &'a HashMap<String, Value>, name: &str) -> Option<&'a str> {
 
 /// One entry holds all the rules. Each field is prefixed with its rule's
 /// zero-based index so the values can use the usual strike encoding.
-fn snapshot(fields: &HashMap<String, Value>) -> Option<Vec<Strike>> {
+pub(super) fn snapshot(fields: &HashMap<String, Value>) -> Option<Vec<Strike>> {
     let count: usize = text(fields, "count")?.parse().ok()?;
     let mut rows = HashMap::new();
     for (key, value) in fields {

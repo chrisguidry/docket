@@ -38,7 +38,16 @@ async fn a_snapshot_replaces_prior_strikes_and_later_changes_still_apply() {
     let first = docket().await;
     first.strike(Strike::task::<Charge>()).await.unwrap();
     snapshot(&first, "2", RULES).await;
-    first.restore(Strike::task_named("refund")).await.unwrap();
+    let mut redis = first.redis().await.unwrap();
+    let _: String = redis
+        .xadd(
+            docket_key(&first, "strikes"),
+            "*",
+            &[("direction", "unknown"), ("function", "charge")],
+        )
+        .await
+        .unwrap();
+    first.strike(Strike::task::<Noop>()).await.unwrap();
     let reader = docket::Docket::connect(first.name(), crate::support::shared_url(&first))
         .await
         .unwrap();
@@ -47,10 +56,13 @@ async fn a_snapshot_replaces_prior_strikes_and_later_changes_still_apply() {
     let struck = reader.add(Charge { customer: 7 }).await.unwrap();
     assert_eq!(allowed.disposition(), &Disposition::Scheduled);
     assert_eq!(struck.disposition(), &Disposition::Struck);
+    let later = reader.add(Noop).await.unwrap();
+    assert_eq!(later.disposition(), &Disposition::Struck);
 }
 
 #[tokio::test]
 async fn a_partial_snapshot_cannot_replace_valid_strikes() {
+    let (logs, _guard) = crate::logs::Logs::capture();
     let first = docket().await;
     first.strike(Strike::task::<Charge>()).await.unwrap();
     snapshot(&first, "3", RULES).await;
@@ -58,6 +70,7 @@ async fn a_partial_snapshot_cannot_replace_valid_strikes() {
         .await
         .unwrap();
     within(10, reader.strikes_loaded()).await;
+    assert!(logs.contains("Skipping unreadable strike snapshot"));
     let struck = reader.add(Charge { customer: 8 }).await.unwrap();
     assert_eq!(struck.disposition(), &Disposition::Struck);
 }

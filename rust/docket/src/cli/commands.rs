@@ -93,7 +93,16 @@ impl Command {
                 emit(out, &args.describe("Striking"))
             }
             Self::Strikes { reset } => {
-                docket.strikes_loaded().await;
+                // The monitor retries indefinitely. Never list or restore a
+                // partial set of rules when Redis is unreachable.
+                tokio::time::timeout(std::time::Duration::from_secs(10), docket.strikes_loaded())
+                    .await
+                    .map_err(|_| {
+                        redis::RedisError::from(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Timed out loading strikes after 10 seconds",
+                        ))
+                    })?;
                 let rules = docket.strikes().active();
                 if *reset {
                     let count = rules.len();

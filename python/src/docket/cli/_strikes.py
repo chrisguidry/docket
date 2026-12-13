@@ -151,7 +151,14 @@ def strikes(
 ) -> None:
     async def run() -> None:
         async with Docket(name=docket_, url=url) as docket:
-            await docket.wait_for_strikes_loaded()
+            # A worker keeps retrying Redis. An operator needs a failure
+            # instead of an incomplete list or a reset of only some rules.
+            try:
+                async with asyncio.timeout(10):
+                    await docket.wait_for_strikes_loaded()
+            except TimeoutError:
+                typer.echo("Timed out loading strikes after 10 seconds", err=True)
+                raise typer.Exit(1) from None
             rules = docket.strike_list.active()
             if reset:
                 for rule in rules:

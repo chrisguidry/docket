@@ -794,6 +794,9 @@ docket strikes
 docket strikes --reset
 ```
 
+Both commands wait up to 10 seconds for the initial list to load. If that
+times out, reset sends no restores.
+
 Reset reads the list once and sends a restore for each rule. Other workers
 can see those restores one at a time. A different rule added during the
 reset stays in force. Reset leaves queued tasks and the stream history in
