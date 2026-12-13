@@ -214,6 +214,42 @@ async def test_a_rotation_during_a_failed_reauthentication_leaves_nothing_to_res
     await pool.aclose()
 
 
+async def test_a_rotation_during_the_auth_read_leaves_nothing_to_resend(
+    pool: ReauthenticatingPool,
+):
+    """A rotation that lands while the release-time AUTH is waiting for its
+    reply queues its token on the connection.  When the server then closes
+    the connection instead of replying, that token must not survive the
+    release: redis-py's listener would send its AUTH on a connection
+    another task can already check out (redis/redis-py#4433)."""
+    connection = pool.get_available_connection()
+    ours, theirs = socket.socketpair()
+    connection._reader, connection._writer = await asyncio.open_connection(sock=ours)
+    connection._parser.on_connect(connection)
+    peer_reader, peer_writer = await asyncio.open_connection(sock=theirs)
+    connection.set_re_auth_token(SimpleToken("secret", -1, -1, {"oid": "user"}))
+
+    async def rotate_then_close() -> None:
+        # Wait for the AUTH to reach the peer, so the rotation lands while
+        # re_auth() is suspended waiting for the reply, then close instead
+        # of replying.
+        data = b""
+        while b"AUTH" not in data:
+            data += await peer_reader.read(1024)
+        await pool.re_auth_callback(SimpleToken("fresh", -1, -1, {"oid": "user"}))
+        peer_writer.close()
+
+    rotation = asyncio.create_task(rotate_then_close())
+    with pytest.raises(ConnectionError):
+        await pool.release(connection)
+    await rotation
+
+    assert connection in pool._available_connections
+    assert connection._re_auth_token is None
+    assert not connection.is_connected
+    await pool.aclose()
+
+
 async def test_a_closed_connection_comes_back_without_sending_its_auth(
     pool: ReauthenticatingPool,
 ):
