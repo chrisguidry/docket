@@ -130,6 +130,9 @@ if replace then
 
     if existing_message_id then
         redis.call('XDEL', stream_key, existing_message_id)
+        -- A future replacement gets no stream_id when it comes due.
+        -- Keeping the old ID would make requeue.lua refuse its delivery.
+        redis.call('HDEL', runs_key, 'stream_id')
     end
 
     redis.call('ZREM', queue_key, task_key)

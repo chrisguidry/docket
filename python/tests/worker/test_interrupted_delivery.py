@@ -79,7 +79,12 @@ async def interrupted_claim(
     return pending
 
 
+@pytest.mark.parametrize(
+    "delay", [timedelta(), timedelta(milliseconds=250)], ids=["immediate", "scheduled"]
+)
 async def test_a_worker_hands_back_an_interrupted_claim(
+    now: Callable[[], datetime],
+    delay: timedelta,
     docket: Docket,
     worker: Worker,
     interrupted_claim: asyncio.Future[asyncio.Task[Any]],
@@ -90,7 +95,8 @@ async def test_a_worker_hands_back_an_interrupted_claim(
     async def record(value: int) -> None:
         calls.append(value)
 
-    await docket.add(record)(42)
+    await docket.add(record, key="replaced")(1)
+    await docket.replace(record, now() + delay, key="replaced")(42)
     run = asyncio.create_task(worker.run_forever())
     claiming = await asyncio.wait_for(interrupted_claim, timeout=5)
     run.cancel()
