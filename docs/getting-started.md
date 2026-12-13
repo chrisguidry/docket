@@ -126,7 +126,7 @@ await docket.replace(send_reminder, when=next_month, key=key)(
 await docket.cancel(key)
 ```
 
-Cancellation is best-effort: tasks waiting in the stream or queue are removed atomically, but a task already running by the time the cancel arrives may complete before the signal is processed.
+Cancelling a key removes its queued or scheduled task atomically. If a replacement starts before the previous run finishes, each worker that receives the cancellation signal tries to stop every run of that key. A run may finish before the signal arrives.
 
 When you're scheduling many tasks at once, `add_many` and `replace_many`
 send the whole batch to Redis in a single pipelined round-trip instead of

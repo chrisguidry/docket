@@ -10,6 +10,7 @@ import pytest
 
 from docket import Docket, Worker
 from docket.execution import Execution, ExecutionState
+from tests.test_get_result_cancellation import wait_for_subscriber
 
 
 async def test_get_result_waits_for_completion(docket: Docket, worker: Worker):
@@ -345,3 +346,33 @@ async def test_get_result_timeout_on_pending_task(docket: Docket, worker: Worker
 
     event.set()
     await worker_task
+
+
+@pytest.mark.parametrize("run", [0, 1], ids=["original", "replacement"])
+async def test_a_waiter_on_either_run_gets_the_replacements_result(
+    docket: Docket, worker: Worker, now: Callable[[], datetime], run: int
+):
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def first() -> str:
+        started.set()
+        await asyncio.wait_for(finish.wait(), timeout=10)
+        return "first"
+
+    async def replacement() -> str:
+        return "replacement"
+
+    original = await docket.add(first, key="swapped")()
+    running = asyncio.create_task(worker.run_until_finished())
+    await asyncio.wait_for(started.wait(), timeout=5)
+    successor = await docket.replace(
+        replacement, now() + timedelta(seconds=1), "swapped"
+    )()
+    execution = (original, successor)[run]
+    waiting = asyncio.create_task(execution.get_result(timeout=timedelta(seconds=10)))
+    await wait_for_subscriber(docket, execution.key)
+    finish.set()
+    await asyncio.wait_for(running, timeout=10)
+
+    assert await waiting == "replacement"

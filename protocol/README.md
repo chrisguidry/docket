@@ -56,6 +56,18 @@ that entry, and holds the generation the entry carries, and drop any other
 entry, so an entry that a run left behind never runs in place of a newer
 one.
 
+A waiter follows a task key through a replacement. `terminal.lua` acknowledges
+a superseded delivery without publishing its ending to the replacement’s
+waiters. A Perpetual that scheduled its own successor still publishes its
+iteration’s ending. `schedule.lua` records the generation that scheduled that
+successor in `perpetual_from`.
+
+A Python worker interrupted during shutdown calls `requeue.lua` to put its
+delivery back on the stream with the original attempt and a `redelivered`
+field. The script advances the generation so another worker holding the old
+message cannot start it after the handoff. A repeated call finds the original
+entry gone.
+
 These files are the source.  Each package keeps a checked-in copy, because
 every registry packages only its own directory, and a prek hook fails when a
 copy differs from the source.  Edit the scripts here.

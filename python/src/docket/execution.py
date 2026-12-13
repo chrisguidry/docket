@@ -322,6 +322,7 @@ class Execution:
         self.state: ExecutionState = ExecutionState.SCHEDULED
         self.worker: str | None = None
         self.started_at: datetime | None = None
+        self._claim_started_at = ""
         self.completed_at: datetime | None = None
         self.error: str | None = None
         self.result_key: str | None = None
@@ -689,8 +690,9 @@ class Execution:
             True if the task was claimed, False if it was superseded or
             cancelled.
         """
-        started_at = datetime.now(timezone.utc)
-        started_at_iso = started_at.isoformat()
+        # Shutdown can interrupt the reply after Redis commits the claim.
+        # Keep our timestamp even if sync() later reads a different worker's.
+        self._claim_started_at = datetime.now(timezone.utc).isoformat()
 
         # Pre-build the running-state payload, because cjson isn't available on
         # the in-memory backend.  Lua publishes it when the claim succeeds.  A
@@ -703,7 +705,7 @@ class Execution:
                 "key": self.key,
                 "state": ExecutionState.RUNNING.value,
                 "worker": worker,
-                "started_at": started_at_iso,
+                "started_at": self._claim_started_at,
             }
         )
 
@@ -718,7 +720,7 @@ class Execution:
                     state_channel=self.docket.key(f"state:{self.key}"),
                     stream_key=self.docket.stream_key,
                     worker=worker,
-                    started_at=started_at_iso,
+                    started_at=self._claim_started_at,
                     generation=self._generation,
                     state_payload=state_payload,
                     key_json=json.dumps(self.key),
@@ -760,10 +762,10 @@ class Execution:
         Uses a Lua script to atomically check supersession, write the
         terminal state, publish the completion event, delete the progress
         hash, and ACK/XDEL the stream message in a single round-trip.  If
-        the runs hash has been claimed by a successor (e.g. a Perpetual
-        on_complete already called docket.replace()), the hash is left
-        untouched, but progress cleanup, the completion event, and the
-        stream ACK/XDEL still happen.
+        a successor holds the key, the script acknowledges this run and
+        cleans up its own progress. A Perpetual that scheduled its own
+        successor still publishes the end of the iteration. An external
+        replacement keeps its waiters until the replacement ends.
         """
         completed_at = datetime.now(timezone.utc).isoformat()
 
@@ -781,8 +783,8 @@ class Execution:
             else 0
         )
 
-        # Pre-build the terminal-state payload; the Lua publishes it on both
-        # the success and supersession paths.
+        # The script checks the generation before publishing, so a run
+        # that lost the key cannot wake a waiter on its replacement.
         state_payload_data: dict[str, str] = {
             "type": "state",
             "key": self.key,
@@ -863,7 +865,8 @@ class Execution:
         """Retrieve the result of this task execution.
 
         If the execution is not yet complete, this method will wait using
-        pub/sub for state updates until completion.
+        pub/sub for state updates until completion. If another caller replaces
+        a running task, a waiter on either run waits for the replacement.
 
         Args:
             timeout: Optional duration to wait before giving up.

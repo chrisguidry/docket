@@ -164,7 +164,7 @@ print(f"Mean: {metrics['mean']}, Count: {metrics['count']}")
 
 ### Waiting for Results
 
-`get_result()` automatically waits for task completion if it's still running:
+`get_result()` waits for a running task to finish. If another caller replaces it while it runs, a caller waiting on either execution gets the replacement’s result.
 
 ```python
 # Schedule a task and immediately wait for its result

@@ -330,7 +330,7 @@ pub(super) async fn deliveries(
             Ok(message) => deliveries.push(Delivery {
                 id: entry.id,
                 message,
-                redelivered,
+                redelivered: redelivered || entry.map.contains_key("redelivered"),
             }),
             Err(error) => {
                 tracing::warn!(id = %entry.id, %error, "dropping a stream entry that is not a task");

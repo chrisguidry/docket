@@ -90,7 +90,19 @@ definition and the equivalent Python entry point using `Worker.run()`.
 
 ### Signal Handling
 
-Workers started through the CLI or `Worker.run()` catch `SIGTERM` and `SIGINT` and shut down gracefully — they stop accepting new tasks and wait for in-flight tasks to finish before exiting. On container orchestrators like Kubernetes, set `terminationGracePeriodSeconds` to be longer than your slowest expected task so the worker has time to drain. Tasks that don't finish before the grace period expires will be redelivered to other workers based on `redelivery_timeout`.
+Workers started through the CLI or `Worker.run()` catch `SIGTERM` and `SIGINT`.
+The first signal stops the worker from accepting new tasks. It keeps renewing
+leases and listening for cancellations while it waits for running tasks to
+finish. An acknowledgement that fails during shutdown leaves its task pending
+for redelivery. The worker still exits.
+
+A second signal during that wait interrupts the remaining tasks. If Redis is
+available, the Python worker puts each interrupted delivery it still owns back
+on the stream immediately. Another worker can start the same attempt from
+the beginning, even if its first run already had side effects. A hard kill or
+a lost connection can leave the delivery pending until `redelivery_timeout`.
+On Kubernetes, set `terminationGracePeriodSeconds` longer than your slowest
+expected task to give it time to finish.
 
 When embedding a worker in another framework, use `worker.run_forever()` or
 `worker.run_until_finished()` within the worker's async context manager. These
@@ -291,7 +303,12 @@ lasts and never exits because of Redis. A task whose acknowledgement failed
 during the outage stays pending and runs again after `redelivery_timeout`, the
 same at-least-once delivery you get when a worker crashes.
 
-This covers every error redis-py raises, including ones that will not clear on
+The Python worker logs a polling failure before waiting for running tasks.
+During that wait it continues to renew leases and listen for cancels while
+Redis can answer. If Redis stays unavailable past the lease timeout, another
+worker can still start the same task before the first run finishes.
+
+The retry applies to every error redis-py raises, including ones that will not clear on
 their own, such as a wrong password or host in the URL, or a key of the wrong
 type under the docket's prefix. The worker logs a warning on every retry for as
 long as those last, so alert on `docket_redis_disruptions` to catch them. Only an

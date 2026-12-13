@@ -231,6 +231,15 @@ if previous_state == 'completed' or previous_state == 'failed' or previous_state
     end
 end
 
+-- A Perpetual schedules its own successor before it publishes completion.
+-- Its generation tells terminal.lua whose completion the key still expects.
+-- An outside replace has no expected generation.
+if replace and expected_generation > 0 then
+    redis.call('HSET', runs_key, 'perpetual_from', expected_generation)
+elseif previous_state then
+    redis.call('HDEL', runs_key, 'perpetual_from')
+end
+
 -- Increment generation counter
 local new_gen = redis.call('HINCRBY', runs_key, 'generation', 1)
 if generation_index then

@@ -10,7 +10,6 @@ import socket
 import time
 from asyncio import TaskGroup
 from contextlib import AsyncExitStack, contextmanager
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import TracebackType
 from typing import (
@@ -30,6 +29,7 @@ from ._deliveries import default_fallback_task, read_delivery
 from ._cancellation import CANCEL_MSG_CLEANUP, _wait_for_event, cancel_task, cancelling
 from ._lua import Arg, Key, redis_script
 from ._redelivery import RedeliverySweep, renew_leases
+from ._worker_session import _ProcessingSession
 from ._redis import RedisClient, redis_is_unavailable, without_repeated_arguments
 from ._redis_streams import (
     RedisMessage,
@@ -90,11 +90,6 @@ from .instrumentation import (
     metrics_server,
 )
 
-# Delay before retrying a task blocked by admission control (e.g., concurrency limits)
-# Must be larger than redelivery_timeout to ensure atomic reschedule+ACK completes
-# before Redis would consider redelivering the message
-ADMISSION_BLOCKED_RETRY_DELAY = timedelta(milliseconds=100)
-
 # Lock timeout for coordinating automatic perpetual task scheduling at startup.
 # If a worker crashes while holding this lock, it expires after this many seconds.
 AUTOMATIC_PERPETUAL_LOCK_TIMEOUT_SECONDS = 10
@@ -119,19 +114,6 @@ class PubSubMessage(TypedDict):
     pattern: bytes
     channel: bytes
     data: bytes | str
-
-
-@dataclass
-class _ProcessingSession:
-    """State scoped to one ready-to-claim Redis processing attempt."""
-
-    stopping: asyncio.Event
-    cancellation_ready: asyncio.Event
-    # The task that runs the worker loop, and its cancel requests when this session
-    # started.  A graceful shutdown leaves its request in place, so the count starts
-    # above zero when the same task runs the worker again.
-    loop_task: asyncio.Task[Any] | None = None
-    loop_task_cancelling: int = 0
 
 
 def _is_requested_retry(exception: BaseException) -> bool:
@@ -274,7 +256,7 @@ class Worker:
 
         self._execution_counts: dict[str, int] = {}
         self._stack.callback(lambda: delattr(self, "_execution_counts"))
-        self._tasks_by_key: dict[TaskKey, asyncio.Task[None]] = {}
+        self._tasks_by_key: dict[TaskKey, set[asyncio.Task[None]]] = {}
         self._stack.callback(lambda: delattr(self, "_tasks_by_key"))
         self._cancelled_by_docket: set[asyncio.Task[None]] = set()
         self._stack.callback(lambda: delattr(self, "_cancelled_by_docket"))
@@ -572,7 +554,7 @@ class Worker:
         The hook lets dependencies do worker-scoped setup/teardown -- start
         background subscribers, register internal tasks, etc. -- without the
         Worker needing to know anything specific about them.  Each class's
-        lifecycle is invoked at most once per worker lifetime, regardless of
+        lifecycle runs once per processing session, regardless of
         how many tasks reference it.
         """
         seen: set[type[Dependency[Any]]] = set()
@@ -609,9 +591,77 @@ class Worker:
             loop_task_cancelling=cancelling(asyncio.current_task()),
         )
         self._processing_session = session
+        failure: Exception | None = None
+        async with TaskGroup() as services, AsyncExitStack() as cleanup:
+            cleanup.callback(setattr, self, "_processing_session", None)
+            # A scheduler failure cancels its TaskGroup. The tasks still
+            # running outside that group need both services until they finish.
+            listener = services.create_task(
+                self._cancellation_listener(),
+                name=f"{self.docket.name} - cancellation listener",
+            )
+            renewal = services.create_task(
+                self._renew_leases(redis, session.active),
+                name=f"{self.docket.name} - lease renewal",
+            )
+            # A pub/sub read can swallow a cancellation. Set the stop event
+            # first so a listener that wakes normally also exits.
+            cleanup.callback(renewal.cancel)
+            cleanup.callback(listener.cancel)
+            cleanup.callback(session.stopping.set)
+            try:
+                # A task can still use its dependencies while it drains, so
+                # keep their contexts open until the last delivery finishes.
+                for dep_cls in self._dependency_lifecycle_classes():
+                    cm = dep_cls.worker_lifecycle(self.docket, self)  # ty: ignore[missing-attribute]
+                    if cm is not None:
+                        await cleanup.enter_async_context(cm)
+                await self._poll(redis, session, forever)
+            except asyncio.CancelledError:
+                self._worker_stopping.set()
+                if session.active:
+                    logger.info(
+                        "Shutdown requested, finishing %d active tasks...",
+                        len(session.active),
+                        extra=self._log_context(),
+                    )
+                raise
+            except Exception as error:
+                # Raise outside this group so callers see the original
+                # exceptions and the services can keep running.
+                failure = error
+                if session.active:
+                    logger.log(
+                        logging.WARNING
+                        if redis_is_unavailable(error)
+                        else logging.ERROR,
+                        "Worker stopped taking work, finishing %d active tasks",
+                        len(session.active),
+                        exc_info=True,
+                        extra=self._log_context(),
+                    )
+            finally:
+                heartbeat = asyncio.create_task(self._stop_heartbeat())
+                try:
+                    if session.active:
+                        await session.drain(self)
+                finally:
+                    await heartbeat
+
+        if failure is not None:
+            raise failure
+
+    async def _stop_heartbeat(self) -> None:
+        if self._heartbeat_task is not None:
+            await cancel_task(self._heartbeat_task, CANCEL_MSG_CLEANUP)
+        self._heartbeat_task = None
+        await self._remove_heartbeat()
+
+    async def _poll(
+        self, redis: RedisClient, session: _ProcessingSession, forever: bool
+    ) -> None:
         stopping = self._worker_stopping
-        active_tasks: dict[asyncio.Task[None], RedisMessageID] = {}
-        task_executions: dict[asyncio.Task[None], Execution] = {}
+        active_tasks = session.active
         available_slots = self.concurrency
         redelivery_sweep = RedeliverySweep(
             self.docket,
@@ -667,7 +717,7 @@ class Worker:
                 redis,
                 message_id,
                 message,
-                redelivered=is_redelivery,
+                redelivered=is_redelivery or b"redelivered" in message,
                 fallback_task=self.fallback_task,
                 log_context=log_context,
             )
@@ -679,222 +729,77 @@ class Worker:
                 name=f"{self.docket.name} - task:{execution.key}",
             )
             active_tasks[task] = message_id
-            task_executions[task] = execution
-            self._tasks_by_key[execution.key] = task
+            session.executions[task] = execution
+            self._tasks_by_key.setdefault(execution.key, set()).add(task)
 
             nonlocal available_slots
             available_slots -= 1
 
-        async def process_completed_tasks() -> None:
-            completed_tasks = {task for task in active_tasks if task.done()}
-            for task in completed_tasks:
-                message_id = active_tasks.pop(task)
-                execution = task_executions.pop(task)
-                # A replacement or a perpetual task's next run may hold this
-                # key's entry by now, and docket.cancel() finds that run by it.
-                if self._tasks_by_key.get(execution.key) is task:
-                    del self._tasks_by_key[execution.key]
-                cancelled_by_docket = task in self._cancelled_by_docket
-                self._cancelled_by_docket.discard(task)
-                if task.cancelled():
-                    # A cancel before the claim, or one during shutdown that
-                    # docket.cancel() did not send, ends the task cancelled.
-                    # Awaiting the task would raise that CancelledError here,
-                    # and this loop would stop as if it were shut down.  For a
-                    # docket.cancel(), marking the task cancelled acknowledges
-                    # its message.  It also publishes the cancelled state, which
-                    # docket.cancel() leaves to the worker once the claim has
-                    # run.  After any other cancel, the loop writes nothing, and
-                    # the message stays pending for redelivery.
-                    if cancelled_by_docket:
-                        await execution.mark_as_cancelled()
-                    continue
-                try:
-                    await task
-                except AdmissionBlocked as e:
-                    if e.handled:
-                        # The admission gate already handled the task --
-                        # including acking the stream message -- so there is
-                        # nothing more to do here.
-                        continue
-                    elif e.reschedule:
-                        delay = e.retry_delay or ADMISSION_BLOCKED_RETRY_DELAY
-                        logger.debug(
-                            "⏳ Task %s blocked by admission control, rescheduling",
-                            e.execution.key,
-                            extra=log_context,
-                        )
-                        e.execution.when = datetime.now(timezone.utc) + delay
-                        await e.execution.schedule(reschedule_message=message_id)
-                    else:
-                        logger.debug(
-                            "⏭ Task %s blocked by admission control, dropping",
-                            e.execution.key,
-                            extra=log_context,
-                        )
-                        await e.execution.mark_as_cancelled()
-
-                # Safety net: if nothing inside _execute or these except
-                # handlers acked the stream message (e.g. a custom
-                # FailureHandler that returned True without rescheduling or
-                # calling a mark_as_* method), drive the terminal-state Lua
-                # ourselves.  That atomically acks the stream entry, cleans
-                # up progress, and either expires or deletes the runs hash --
-                # everything a handler would have had to remember to do.
-                # ``_terminal``'s supersession check makes this safe even
-                # when a successor is already in flight.
-                if not execution._acked:
-                    await execution.mark_as_failed(error=None)
-
-        redis_error: RedisError | None = None
-        try:
-            async with AsyncExitStack() as dependency_stack:
-                # Each Dependency class used by a registered task may declare
-                # a ``worker_lifecycle`` classmethod that returns an async
-                # context manager.  We enter all of them around the worker's
-                # main loop so dependency-owned background work (subscribers,
-                # housekeeping tasks, etc.) gets started up and torn down in
-                # lockstep with the worker.  Worker stays dependency-agnostic.
-                for dep_cls in self._dependency_lifecycle_classes():
-                    cm = dep_cls.worker_lifecycle(self.docket, self)  # ty: ignore[missing-attribute]
-                    if cm is not None:
-                        await dependency_stack.enter_async_context(cm)
-
-                async with TaskGroup() as infra, AsyncExitStack() as on_exit:
-                    # However this block ends, the infrastructure tasks see
-                    # session.stopping before the group waits for them.  They
-                    # must not depend on the group's cancel: on Python 3.10,
-                    # redis-py's read timeout can swallow a cancel that lands
-                    # in the same step, and the group would wait forever.
-                    on_exit.callback(session.stopping.set)
-
-                    # Start cancellation listener and wait for it to be ready
-                    infra.create_task(
-                        self._cancellation_listener(),
-                        name=f"{self.docket.name} - cancellation listener",
-                    )
-                    while (
-                        not session.cancellation_ready.is_set()
-                        and not stopping.is_set()
-                    ):
-                        await _wait_for_event(session.cancellation_ready, 0.1)
-                    if stopping.is_set():
-                        return
-                    # A strike written before the worker started must stop
-                    # its tasks, so nothing runs until the strike stream is
-                    # read.  That takes as long as Redis is unreachable, so
-                    # a stopping worker does not wait for it.
-                    strikes_loaded = asyncio.ensure_future(
-                        self.docket.wait_for_strikes_loaded()
-                    )
-                    try:
-                        while not strikes_loaded.done() and not stopping.is_set():
-                            await asyncio.wait([strikes_loaded], timeout=0.1)
-                    finally:
-                        strikes_loaded.cancel()
-                    if stopping.is_set():
-                        return
-                    if self.schedule_automatic_tasks:
-                        try:
-                            await self._schedule_all_automatic_perpetual_tasks()
-                        except RedisError as error:
-                            # Seeding could not use Redis.  Hold the error,
-                            # skip the rest of the startup so no infrastructure
-                            # task starts against a Redis that just failed,
-                            # and re-raise it bare below for _run to retry.
-                            redis_error = error
-                        else:
-                            infra.create_task(
-                                self._reseed_automatic_perpetual_tasks_loop(),
-                                name=f"{self.docket.name} - automatic perpetual reseed",
-                            )
-                    # The false branch jumps to the end of the async with,
-                    # and how coverage sees that exit varies across interpreters.
-                    if redis_error is None:  # pragma: no branch
-                        infra.create_task(
-                            self._scheduler_loop(redis),
-                            name=f"{self.docket.name} - scheduler",
-                        )
-                        infra.create_task(
-                            self._renew_leases(redis, active_tasks),
-                            name=f"{self.docket.name} - lease renewal",
-                        )
-                        self._heartbeat_task = asyncio.create_task(
-                            self._heartbeat(),
-                            name=f"{self.docket.name} - heartbeat",
-                        )
-                        has_work: bool = True
-                        while (
-                            forever or has_work or active_tasks
-                        ) and not stopping.is_set():
-                            try:
-                                await process_completed_tasks()
-                                available_slots = self.concurrency - len(active_tasks)
-                                if available_slots <= 0:
-                                    # Wake as soon as a task frees a slot.
-                                    await asyncio.wait(
-                                        active_tasks,
-                                        timeout=self.minimum_check_interval.total_seconds(),
-                                        return_when=asyncio.FIRST_COMPLETED,
-                                    )
-                                    continue
-                                sources = [get_new_deliveries]
-                                with self._maybe_suppress_instrumentation():
-                                    sweep_due = await redelivery_sweep.due(redis)
-                                if sweep_due:
-                                    sources.insert(0, get_redeliveries)
-                                for source in sources:
-                                    for stream_key, messages in await source(redis):
-                                        is_redelivery = stream_key == b"__redelivery__"
-                                        for message_id, message in messages:
-                                            if not message:  # pragma: no cover
-                                                continue
-
-                                            await start_task(
-                                                message_id, message, is_redelivery
-                                            )
-
-                                    if available_slots <= 0:
-                                        break
-
-                                if not forever and not active_tasks:
-                                    has_work = await check_for_work()
-                            except RedisError as error:
-                                # Redis dropped, timed out, or refused one of
-                                # the worker's own calls: the polling read, the
-                                # redelivery sweep, or the acknowledgement of a
-                                # finished task.  Stop the loop and let _run
-                                # wait and reconnect; in-flight tasks still
-                                # drain in the finally below, and a message
-                                # whose acknowledgement failed stays pending
-                                # until the redelivery sweep claims it again.
-                                redis_error = error
-                                break
-
-            # A Redis error caught above leaves the TaskGroup intact (no
-            # exception escaped it), so re-raise it here on its own for _run
-            # to catch and retry on.
-            if redis_error is not None:
-                raise redis_error
-        except asyncio.CancelledError:
-            if active_tasks:  # pragma: no cover
-                logger.info(
-                    "Shutdown requested, finishing %d active tasks...",
-                    len(active_tasks),
-                    extra=log_context,
+        async with TaskGroup() as infra, AsyncExitStack() as on_exit:
+            on_exit.callback(session.draining.set)
+            while not session.cancellation_ready.is_set() and not stopping.is_set():
+                await _wait_for_event(session.cancellation_ready, 0.1)
+            if stopping.is_set():
+                return
+            # A strike written before the worker started must stop
+            # its tasks, so nothing runs until the strike stream is
+            # read.  That takes as long as Redis is unreachable, so
+            # a stopping worker does not wait for it.
+            strikes_loaded = asyncio.ensure_future(
+                self.docket.wait_for_strikes_loaded()
+            )
+            try:
+                while not strikes_loaded.done() and not stopping.is_set():
+                    await asyncio.wait([strikes_loaded], timeout=0.1)
+            finally:
+                strikes_loaded.cancel()
+            if stopping.is_set():
+                return
+            if self.schedule_automatic_tasks:
+                await self._schedule_all_automatic_perpetual_tasks()
+                infra.create_task(
+                    self._reseed_automatic_perpetual_tasks_loop(),
+                    name=f"{self.docket.name} - automatic perpetual reseed",
                 )
-            raise
-        finally:
-            session.stopping.set()
-            if self._heartbeat_task is not None:
-                await cancel_task(self._heartbeat_task, CANCEL_MSG_CLEANUP)
-            self._heartbeat_task = None
-            await self._remove_heartbeat()
-            if active_tasks:
-                await asyncio.gather(*active_tasks, return_exceptions=True)
-                await process_completed_tasks()
-            if self._processing_session is session:  # pragma: no branch
-                self._processing_session = None
+            infra.create_task(
+                self._scheduler_loop(redis),
+                name=f"{self.docket.name} - scheduler",
+            )
+            self._heartbeat_task = asyncio.create_task(
+                self._heartbeat(),
+                name=f"{self.docket.name} - heartbeat",
+            )
+            has_work = True
+            while (forever or has_work or active_tasks) and not stopping.is_set():
+                await session.process_completed_tasks(self)
+                available_slots = self.concurrency - len(active_tasks)
+                if available_slots <= 0:
+                    # Wake as soon as a task frees a slot.
+                    await asyncio.wait(
+                        active_tasks,
+                        timeout=self.minimum_check_interval.total_seconds(),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    continue
+                sources = [get_new_deliveries]
+                with self._maybe_suppress_instrumentation():
+                    sweep_due = await redelivery_sweep.due(redis)
+                if sweep_due:
+                    sources.insert(0, get_redeliveries)
+                for source in sources:
+                    for stream_key, messages in await source(redis):
+                        is_redelivery = stream_key == b"__redelivery__"
+                        for message_id, message in messages:
+                            if not message:  # pragma: no cover
+                                continue
+
+                            await start_task(message_id, message, is_redelivery)
+
+                    if available_slots <= 0:
+                        break
+
+                if not forever and not active_tasks:
+                    has_work = await check_for_work()
 
     async def _scheduler_loop(self, redis: RedisClient) -> None:
         session = self._processing_session
@@ -902,13 +807,13 @@ class Worker:
             return  # pragma: no cover
 
         log_context = self._log_context()
-        while not session.stopping.is_set():  # pragma: no branch
+        while not session.draining.is_set():  # pragma: no branch
             try:
                 logger.debug("Scheduling due tasks", extra=log_context)
                 # A call that scans less than one batch found every due
                 # task, so the loop waits for the next tick.
                 scanned = DUE_TASKS_BATCH
-                while scanned >= DUE_TASKS_BATCH and not session.stopping.is_set():
+                while scanned >= DUE_TASKS_BATCH and not session.draining.is_set():
                     with self._maybe_suppress_instrumentation():
                         total_work, due_work, scanned = await _stream_due_tasks(
                             redis,
@@ -938,7 +843,7 @@ class Worker:
                 )
 
             if await _wait_for_event(
-                session.stopping, self.scheduling_resolution.total_seconds()
+                session.draining, self.scheduling_resolution.total_seconds()
             ):
                 return
 
@@ -960,20 +865,24 @@ class Worker:
         renewal_interval = self.redelivery_timeout.total_seconds() / 4
 
         while not session.stopping.is_set():  # pragma: no branch
-            if await _wait_for_event(session.stopping, renewal_interval):
-                return
+            await asyncio.sleep(renewal_interval)
 
             message_ids = list(active_messages.values())
             if not message_ids:
                 continue
 
-            with self._maybe_suppress_instrumentation():
-                await renew_leases(
-                    redis,
-                    stream_key=self.docket.stream_key,
-                    group_name=self.docket.worker_group_name,
-                    consumer_name=self.name,
-                    message_ids=message_ids,
+            try:
+                with self._maybe_suppress_instrumentation():
+                    await renew_leases(
+                        redis,
+                        stream_key=self.docket.stream_key,
+                        group_name=self.docket.worker_group_name,
+                        consumer_name=self.name,
+                        message_ids=message_ids,
+                    )
+            except RedisError:
+                logger.warning(
+                    "Could not renew leases, retrying next interval", exc_info=True
                 )
 
     async def _reseed_automatic_perpetual_tasks_loop(self) -> None:
@@ -993,9 +902,9 @@ class Worker:
 
         log_context = self._log_context()
 
-        while not session.stopping.is_set():  # pragma: no branch
+        while not session.draining.is_set():  # pragma: no branch
             if await _wait_for_event(
-                session.stopping, AUTOMATIC_PERPETUAL_RESEED_INTERVAL_SECONDS
+                session.draining, AUTOMATIC_PERPETUAL_RESEED_INTERVAL_SECONDS
             ):
                 return
 
@@ -1224,11 +1133,10 @@ class Worker:
                 raise
             except asyncio.CancelledError:
                 duration = log_context["duration"] = time.time() - start
-                # A cancel during shutdown leaves the message pending for redelivery,
-                # unless docket.cancel() sent it.  asyncio.run() cancels the loop task
-                # and this task at once, before the drain starts.
+                # asyncio.run() can cancel the loop and task together before
+                # the worker has set its draining event.
                 if asyncio.current_task() not in self._cancelled_by_docket and (
-                    session.stopping.is_set()
+                    session.draining.is_set()
                     or cancelling(session.loop_task) > session.loop_task_cancelling
                 ):
                     raise
@@ -1474,19 +1382,17 @@ class Worker:
                     return
 
     async def _handle_cancellation(self, message: PubSubMessage) -> None:
-        """Handle a cancellation message by cancelling the matching task."""
+        """Stop every running copy of this key, including a replaced run."""
         data = message["data"]
         try:
             key: TaskKey = data.decode() if isinstance(data, bytes) else data
         except UnicodeDecodeError:  # Docket publishes task keys, which are text
             return
 
-        task = self._tasks_by_key.get(key)
-        # A cancel can arrive twice: once from Docket.cancel() and once from a
-        # worker that refuses to claim the cancelled task.  A second
-        # Task.cancel() would interrupt the task's cleanup.
-        if task is None or task in self._cancelled_by_docket:
-            return
-        logger.info("Cancelling running task %r", key, extra=self._log_context())
-        self._cancelled_by_docket.add(task)
-        task.cancel()
+        # A repeated cancel would interrupt the task's cleanup.
+        for task in self._tasks_by_key.get(key, ()):
+            if task in self._cancelled_by_docket:
+                continue
+            logger.info("Cancelling running task %r", key, extra=self._log_context())
+            self._cancelled_by_docket.add(task)
+            task.cancel()

@@ -289,6 +289,39 @@ async fn a_reused_key_does_not_return_the_previous_runs_result() {
 }
 
 #[tokio::test]
+async fn a_replaced_runs_failure_does_not_end_the_wait_for_its_replacement() {
+    let docket = docket().await;
+    docket.register(|ctx, args: Echo| async move {
+        if args.text == "old" {
+            ctx.docket()
+                .replace(Echo::new("new"), ctx.key(), Timestamp::now())
+                .await?;
+            return Err("the old run failed".into());
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(args.text)
+    });
+    let first = docket.add(Echo::new("old")).key("swapped").await.unwrap();
+    let mut events = first.subscribe().await.unwrap();
+
+    within(10, worker(&docket).concurrency(1).run_until_finished())
+        .await
+        .unwrap();
+
+    let ending = within(10, async {
+        loop {
+            if let Some(Ok(Event::State(event))) = events.next().await
+                && event.state.is_terminal()
+            {
+                return event.state;
+            }
+        }
+    })
+    .await;
+    assert_eq!(ending, State::Completed);
+    assert_eq!(first.result().await.unwrap(), "new");
+}
+
+#[tokio::test]
 async fn a_replaced_run_that_finishes_last_keeps_its_successors_result() {
     let docket = docket().await;
     let release = std::sync::Arc::new(tokio::sync::Notify::new());

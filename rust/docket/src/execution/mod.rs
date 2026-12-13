@@ -294,7 +294,8 @@ impl<O: DeserializeOwned> Execution<O> {
     /// A task that has already ended returns after one round trip, without
     /// waiting for a subscription, so it returns its outcome even while
     /// subscriptions fail.  Otherwise this waits on the run's events, as
-    /// [`Execution::subscribe`] does.
+    /// [`Execution::subscribe`] does. A caller waiting on a running task
+    /// that another caller replaces waits for the replacement.
     pub async fn result(&self) -> Result<O> {
         output(&self.docket, &self.key)
             .await
