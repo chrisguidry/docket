@@ -246,10 +246,25 @@ class ExecutionProgress:
         }
         await self.docket._publish(channel, json.dumps(payload))
 
+    def _event(self) -> ProgressEvent:
+        """Build a progress event from the current progress."""
+        return {
+            "type": "progress",
+            "key": self.key,
+            "current": self.current,
+            "total": self.total,
+            "message": self.message,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
     async def subscribe(
         self, *, ready: asyncio.Event | None = None
     ) -> AsyncGenerator[ProgressEvent, None]:
         """Subscribe to progress updates for this task.
+
+        When a Redis Cluster subscription moves, it reads the latest stored
+        progress. Intermediate updates can be lost, and an update in flight
+        during the move can arrive twice.
 
         Args:
             ready: Optional ``asyncio.Event`` that is ``set()`` once the
@@ -269,10 +284,18 @@ class ExecutionProgress:
         """
         channel = self.docket.key(f"progress:{self.key}")
         async with self.docket._subscription(channels=[channel]) as subscription:
+            last: ProgressEvent | None = None
             if ready is not None:
                 ready.set()
-            async for message in subscription.listen():  # pragma: no cover
-                yield json.loads(message["data"])
+            async for message in subscription.listen_with_gaps():  # pragma: no cover
+                if message is None:
+                    await self.sync()
+                    if self.updated_at is None or self._event() == last:
+                        continue
+                    last = self._event()
+                else:
+                    last = json.loads(message["data"])
+                yield last
 
 
 __all__ = [

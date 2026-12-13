@@ -1038,19 +1038,6 @@ class Execution:
             "error": self.error,
         }
 
-    def _progress_event(self) -> ProgressEvent:
-        """Build a progress event from this execution's current progress."""
-        return {
-            "type": "progress",
-            "key": self.key,
-            "current": self.progress.current,
-            "total": self.progress.total,
-            "message": self.progress.message,
-            "updated_at": self.progress.updated_at.isoformat()
-            if self.progress.updated_at
-            else None,
-        }
-
     async def subscribe(
         self, *, ready: asyncio.Event | None = None
     ) -> AsyncGenerator[StateEvent | ProgressEvent, None]:
@@ -1069,7 +1056,10 @@ class Execution:
         appear twice: once from the second read and once as a real-time update.
         A cancel can also arrive twice as real-time updates: once from
         ``Docket.cancel()`` and once from a worker that refuses to claim the
-        cancelled task.  A token refresh from a streaming credential provider
+        cancelled task.  On a Redis Cluster, a subscription that moves to the
+        slot's new primary reads the state and progress again, and emits each
+        one that changed since the last read, which can repeat an update.
+        A token refresh from a streaming credential provider
         re-authenticates the subscribed connection without reconnecting it, so
         the refresh loses no update and repeats none.
 
@@ -1092,7 +1082,7 @@ class Execution:
         # it fails when the pub/sub pool is full.
         await self.sync()
         state_event = self._state_event()
-        progress_event = self._progress_event()
+        progress_event = self.progress._event()
         yield state_event
         yield progress_event
 
@@ -1109,17 +1099,28 @@ class Execution:
             if ready is not None:
                 ready.set()
 
-            latest_state = self._state_event()
-            latest_progress = self._progress_event()
-            if latest_state != state_event:
+            if (latest_state := self._state_event()) != state_event:
                 yield latest_state
-            if latest_progress != progress_event:
+            if (latest_progress := self.progress._event()) != progress_event:
                 yield latest_progress
 
-            async for message in subscription.listen():  # pragma: no cover
+            async for message in subscription.listen_with_gaps():  # pragma: no cover
+                if message is None:
+                    # Redis does not replay messages from before the move.
+                    await self.sync()
+                    if (state_event := self._state_event()) != latest_state:
+                        latest_state = state_event
+                        yield state_event
+                    if (progress_event := self.progress._event()) != latest_progress:
+                        latest_progress = progress_event
+                        yield progress_event
+                    continue
                 message_data = json.loads(message["data"])
                 if message_data["type"] == "state":
                     message_data["state"] = ExecutionState(message_data["state"])
+                    latest_state = message_data
+                else:
+                    latest_progress = message_data
                 yield message_data
 
 

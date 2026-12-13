@@ -239,6 +239,12 @@ async def read_listening(subscription: Subscription) -> Message:
     return await anext(subscription.listen())
 
 
+async def read_listening_with_gaps(subscription: Subscription) -> Message:
+    message = await anext(subscription.listen_with_gaps())
+    assert message is not None
+    return message
+
+
 Reader = Callable[[Subscription], Awaitable[Message]]
 
 PUBLISHED_MESSAGE = reply("message", b"published")
@@ -247,6 +253,7 @@ READERS = [
     pytest.param(read_timed, id="timed"),
     pytest.param(read_blocking, id="blocking"),
     pytest.param(read_listening, id="listen"),
+    pytest.param(read_listening_with_gaps, id="listen_with_gaps"),
 ]
 
 

@@ -202,6 +202,68 @@ async def test_worker_hears_cancels_after_its_old_primary_is_removed(
             await recovers([node for node in cluster.nodes if node is not old])
 
 
+async def answer(n: int) -> int:
+    return n
+
+
+async def test_a_waiting_get_result_hears_the_result_after_its_primary_is_removed():
+    """The caller's docket sends no commands while get_result() waits, so only
+    the subscription's own check can find the slot's new owner."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        name = docket_name_on(await old.slot_ranges())
+        url = f"redis+cluster://localhost:{stays.port}"
+
+        async with Docket(name=name, url=url) as caller:
+            execution = await caller.add(answer)(42)
+            waiting = asyncio.create_task(
+                execution.get_result(timeout=timedelta(seconds=60))
+            )
+
+            async def listening() -> bool:
+                [(_, count)] = await old.client.pubsub_numsub(
+                    caller.key(f"state:{execution.key}")
+                )
+                return count == 1
+
+            await wait_for(listening, timeout=10, description="result subscription")
+
+            await fail_over(cluster.nodes, old)
+            await forget(cluster.nodes, old)
+
+            async with Docket(name=name, url=url) as docket:
+                docket.register(answer)
+                async with Worker(docket) as worker:
+                    await worker.run_until_finished()
+
+            assert await waiting == 42
+
+
+async def test_progress_recovers_an_update_published_on_the_new_primary():
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        name = docket_name_on(await old.slot_ranges())
+        url = f"redis+cluster://localhost:{stays.port}"
+
+        async with Docket(name=name, url=url) as caller:
+            execution = await caller.add(answer)(42)
+            ready = asyncio.Event()
+            updates = execution.progress.subscribe(ready=ready)
+            async with asyncio.timeout(40), asyncio.TaskGroup() as tasks:
+                pending = tasks.create_task(anext(updates))
+                await ready.wait()
+                await fail_over(cluster.nodes, old)
+                await forget(cluster.nodes, old)
+
+                async with Docket(name=name, url=url) as producer:
+                    found = await producer.get_execution(execution.key)
+                    assert found is not None
+                    await found.progress.set_message("on the new primary")
+
+            assert pending.result()["message"] == "on the new primary"
+            await updates.aclose()
+
+
 async def pattern_subscribers(nodes: list[Node]) -> int:
     """How many connections to these nodes have a pattern subscription."""
     clients = [await node.client.client_list() for node in nodes]
