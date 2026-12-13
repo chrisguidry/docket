@@ -22,6 +22,7 @@ dev = [
     "zensical>=0.0.32",
     "mkdocstrings>=1.0.2",
     "mkdocstrings-python>=2.0.1",
+    "packaging>=26.4",
 ]
 examples = [
     "fastapi>=0.143.0",

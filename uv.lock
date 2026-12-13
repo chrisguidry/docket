@@ -24,6 +24,7 @@ dev = [
     { name = "loq", specifier = ">=0.1.0a3" },
     { name = "mkdocstrings", specifier = ">=1.0.2" },
     { name = "mkdocstrings-python", specifier = ">=2.0.1" },
+    { name = "packaging", specifier = ">=26.4" },
     { name = "prek", specifier = ">=0.5.5" },
     { name = "pydocket", editable = "python" },
     { name = "ty", specifier = ">=1" },
