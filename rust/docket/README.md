@@ -416,10 +416,12 @@ The names, arguments, and output follow pydocket's, with these differences:
   and has no `--tasks` option.
 - `strikes` lists the active rules. `strikes --reset` sends a restore for
   each listed rule. Both commands stop if the initial list takes longer
-  than 10 seconds to load. Workers can see restores one at a time. Upgrade
-  all workers and producers to 0.35 before deploying a writer that compacts
-  the strike stream. This version can read snapshots and still writes
-  individual instructions.
+  than 10 seconds to load. Workers can see restores one at a time.
+- Upgrade all workers and producers to 0.35 before deploying 0.36. After
+  100 strike or restore instructions, a writer tries to replace the
+  history with a snapshot of active rules. An empty snapshot clears stale
+  rules when a worker reconnects. Clients older than 0.35 cannot read a
+  snapshot, so they can miss strikes or restores after compaction.
 - A strike's value is JSON.  Text is a string, and `str:`, `int:`, `float:`,
   `bool:`, and `json:` prefixes give the type, such as `int:7`, or
   `json:[1,10]` for `between`.  pydocket takes any Python type there.

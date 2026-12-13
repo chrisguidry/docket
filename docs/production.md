@@ -799,14 +799,25 @@ times out, reset sends no restores.
 
 Reset reads the list once and sends a restore for each rule. Other workers
 can see those restores one at a time. A different rule added during the
-reset stays in force. Reset leaves queued tasks and the stream history in
-place. If it stops partway through, run `docket strikes` to see what remains.
+reset stays in force. Reset leaves queued tasks in place. If it stops
+partway through, run `docket strikes` to see what remains.
 
-Upgrade every client and worker to 0.35 before deploying a version that
-compacts strike history. This includes producers that only schedule tasks.
-Version 0.35 reads a snapshot of the active rules and applies later changes.
-It still writes individual strike and restore messages so earlier versions
-can follow the stream during the upgrade.
+### Upgrading a docket that uses strikes
+
+Upgrade **every producer and worker to 0.35 first**, including clients that
+only schedule tasks. Earlier versions cannot read snapshots. Once a writer
+has compacted the stream, rolling a client back below 0.35 can cause it to
+miss a strike or keep blocking a restored task.
+
+Starting in 0.36, after 100 strike or restore instructions, the writer
+tries to replace the history with one snapshot of the active rules. This
+happens automatically, including during `docket strikes --reset`. Even when
+the last rule has been restored, the writer leaves an empty snapshot so a
+disconnected worker can clear its old rules when it reconnects.
+
+If another writer gets there first, Redis rejects the stale snapshot. If a
+writer cannot read an entry, it leaves the history in place. Later strikes
+and restores still take effect.
 
 ## Built-in Utility Tasks
 

@@ -1,6 +1,7 @@
 //! Strikes block a task, or the calls whose arguments match a condition.
 //! They apply when a task is added and again before it runs.
 
+mod compact;
 mod monitor;
 
 use std::cmp::Ordering;
@@ -11,6 +12,7 @@ use serde_json::Value;
 
 use crate::task::Task;
 
+pub(crate) use compact::{COMPACT_AFTER, compact};
 pub(crate) use monitor::{Monitor, encode as instruction};
 
 /// The labels pydocket gives a strike on its spans and its in-effect gauge.

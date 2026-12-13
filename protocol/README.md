@@ -83,6 +83,17 @@ Values use the docket's usual encoding, pickle for Python and JSON for Rust.
 Zero rules clears the list. A reader skips a malformed snapshot as a whole
 and continues reading at the next ID.
 
-Readers must understand snapshots before writers can trim history. Until
-then, writers append only `strike` and `restore` instructions, including
-when an operator resets the list.
+Upgrade all readers to 0.35 before deploying 0.36 writers. The latter
+pipeline `XADD` and `XLEN` on each strike or restore. Once the stream has
+at least 100 entries, a writer replays it through the ID it just appended.
+It counts only instructions since the latest snapshot and leaves the
+history alone if it cannot decode an entry.
+
+After 100 instructions the writer appends a complete snapshot at the
+immediate successor of that ID. For example, after `1700000000000-7` it
+requests `1700000000000-8`. Redis rejects that ID if another writer has
+appended anything in the meantime. Only a successful append permits
+`XTRIM MINID <snapshot-id>`, which keeps both the snapshot and any newer
+entries. A crash between the two commands leaves redundant history that
+readers can replay safely. Never delete the last snapshot, even at count
+zero. A reader resuming from a trimmed ID needs it to clear its old rules.

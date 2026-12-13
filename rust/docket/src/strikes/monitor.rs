@@ -180,7 +180,7 @@ pub(crate) fn encode(strike: &Strike, restore: bool) -> Vec<(&'static str, Strin
     fields
 }
 
-fn text<'a>(fields: &'a HashMap<String, Value>, name: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(fields: &'a HashMap<String, Value>, name: &str) -> Option<&'a str> {
     match fields.get(name)? {
         Value::BulkString(bytes) => std::str::from_utf8(bytes).ok(),
         _ => None,
@@ -207,23 +207,31 @@ pub(super) fn snapshot(fields: &HashMap<String, Value>) -> Option<Vec<Strike>> {
     (0..count)
         .map(|index| {
             let row = rows.get(index.to_string().as_str())?;
-            // A whole-task strike has a null value and an equality operator.
-            // Missing fields can indicate a partial snapshot.
-            if !row.contains_key("parameter") {
-                Operator::parse(text(row, "operator")?)?;
-                serde_json::from_str::<serde_json::Value>(text(row, "value")?).ok()?;
-            }
-            rule(row)
+            complete_rule(row)
         })
         .collect()
 }
 
+/// Snapshots must preserve every rule. A monitor can match a whole task
+/// by name alone, but a writer must not replace a pickled value with JSON.
+pub(super) fn complete_rule(fields: &HashMap<String, Value>) -> Option<Strike> {
+    if !fields.contains_key("parameter") {
+        Operator::parse(text(fields, "operator")?)?;
+        serde_json::from_str::<serde_json::Value>(text(fields, "value")?).ok()?;
+    }
+    rule(fields)
+}
+
+pub(super) fn restore(fields: &HashMap<String, Value>) -> Option<bool> {
+    match text(fields, "direction")? {
+        "restore" => Some(true),
+        "strike" => Some(false),
+        _ => None,
+    }
+}
+
 pub(super) fn decode(fields: &HashMap<String, Value>) -> Option<(Strike, bool)> {
-    let restore = match text(fields, "direction")? {
-        "restore" => true,
-        "strike" => false,
-        _ => return None,
-    };
+    let restore = restore(fields)?;
     Some((rule(fields)?, restore))
 }
 
