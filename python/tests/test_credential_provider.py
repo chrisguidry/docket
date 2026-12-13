@@ -21,6 +21,7 @@ from redis.exceptions import AuthenticationError, ConnectionError
 
 from docket import Docket, Worker
 from docket._redis import RedisConnection
+from docket._redis_connection import docket_connection
 from docket._redis_credentials import ReauthenticatingPool, WithoutPubSubReauth
 from tests._container import ACLCredentials
 from tests.conftest import skip_cluster, skip_memory
@@ -233,21 +234,23 @@ async def test_a_rotation_during_the_auth_read_leaves_nothing_to_resend(
         # Wait for the AUTH to reach the peer, so the rotation lands while
         # re_auth() is suspended waiting for the reply, then close instead
         # of replying.
-        data = b""
-        while b"AUTH" not in data:
-            data += await peer_reader.read(1024)
+        await peer_reader.readuntil(b"AUTH")
         await pool.re_auth_callback(SimpleToken("fresh", -1, -1, {"oid": "user"}))
         peer_writer.close()
 
-    rotation = asyncio.create_task(rotate_then_close())
-    with pytest.raises(ConnectionError):
-        await pool.release(connection)
-    await rotation
+    try:
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            tasks.create_task(rotate_then_close())
+            with pytest.raises(ConnectionError):
+                await pool.release(connection)
 
-    assert connection in pool._available_connections
-    assert connection._re_auth_token is None
-    assert not connection.is_connected
-    await pool.aclose()
+        assert connection in pool._available_connections
+        assert connection._re_auth_token is None
+        assert not connection.is_connected
+    finally:
+        peer_writer.close()
+        await peer_writer.wait_closed()
+        await pool.aclose()
 
 
 async def test_a_closed_connection_comes_back_without_sending_its_auth(
@@ -264,6 +267,33 @@ async def test_a_closed_connection_comes_back_without_sending_its_auth(
     assert connection in pool._available_connections
     assert connection._re_auth_token is None
     assert not connection.is_connected
+    await pool.aclose()
+
+
+async def test_a_closed_connection_waiting_for_a_rotation_stays_closed(
+    pool: ReauthenticatingPool,
+):
+    """A refresh can still queue AUTH while release waits for the pool lock."""
+    pool.connection_class = docket_connection(Connection)
+    returning = pool.get_available_connection()
+    started = asyncio.Event()
+
+    async def return_connection() -> None:
+        started.set()
+        await pool.release(returning)
+
+    # redis-py holds this lock while refreshing idle sockets, then queues
+    # the token on connections still in use before releasing the lock.
+    async with asyncio.timeout(5):
+        async with pool._lock:
+            release = asyncio.create_task(return_connection())
+            await started.wait()
+            returning.set_re_auth_token(SimpleToken("fresh", -1, -1, {"oid": "user"}))
+        await release
+
+    assert returning in pool._available_connections
+    assert returning._re_auth_token is None
+    assert not returning.is_connected
     await pool.aclose()
 
 
