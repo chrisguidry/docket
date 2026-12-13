@@ -216,6 +216,18 @@ nothing more until that node stops or closes the connection.  The same is
 true of one that opens on the old primary within a second of the last check
 that confirmed it.
 
+docket-rs does not follow a URL whose host name starts leading to another
+cluster while the old cluster keeps running.  Connections that open after the
+change, such as a worker's reader after a lost connection, reach the new
+cluster.  The shared command connection stays on the old cluster until that
+connection closes.  A worker's cancellation listener subscribes on the old
+cluster again each time its subscription drops, for as long as the old cluster
+answers, and moves to the new one only after the shared command connection
+does.  Until then a worker can run tasks from the new cluster while it writes
+heartbeats and results to the old one, and it hears no cancel published on the
+new cluster.
+Restart workers and producers after you point the URL at another cluster.
+
 Every connection docket-rs opens to a Redis server gives up on a connect after
 10 seconds, and uses TCP keepalive to find a Redis that vanished without
 closing the connection.  As in pydocket, a command waits for Redis as long as
