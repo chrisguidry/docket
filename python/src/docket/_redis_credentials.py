@@ -117,10 +117,14 @@ class ReauthenticatingPool(ConnectionPool):
             # would send it again once the connection is available.  Without
             # the token and the socket, the next use reconnects with the
             # provider's current credentials instead.
-            connection.set_re_auth_token(None)  # ty: ignore[invalid-argument-type]
             await connection.disconnect(nowait=True)
             raise
         finally:
+            # Clear after the disconnect await: a rotation landing during it
+            # sets a fresh token on this still-in-use connection, and
+            # redis-py's release listener would then AUTH a connection that
+            # another task can already check out (redis-py#4433).
+            connection.set_re_auth_token(None)  # ty: ignore[invalid-argument-type]
             await super().release(connection)
 
 
