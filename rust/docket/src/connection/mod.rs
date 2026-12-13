@@ -179,6 +179,16 @@ impl Backend {
         self.connect_for(Purpose::Docket).await
     }
 
+    /// A CLUSTERDOWN reply can come from an isolated primary. Try its
+    /// peers before trusting the address in the URL again.
+    pub async fn connect_after(&self, cluster_down: bool) -> RedisResult<Connection> {
+        if cluster_down {
+            self.connect_for(Purpose::Recover).await
+        } else {
+            self.connect().await
+        }
+    }
+
     /// Opens a new connection for an application's own commands.  It has
     /// no response timeout whatever the docket's is, as pydocket's
     /// `docket.redis()` has none, so an application's blocking command waits
@@ -195,7 +205,7 @@ impl Backend {
 
     async fn open_for(&self, purpose: Purpose) -> RedisResult<Connection> {
         let response_timeout = match purpose {
-            Purpose::Docket => self.settings.response_timeout,
+            Purpose::Docket | Purpose::Recover => self.settings.response_timeout,
             Purpose::Application => None,
         };
         let config = AsyncConnectionConfig::new()
@@ -216,14 +226,19 @@ impl Backend {
                 topology,
             } => {
                 let client = match purpose {
-                    Purpose::Docket => client,
+                    Purpose::Docket | Purpose::Recover => client,
                     Purpose::Application => application,
                 };
                 // Boxed because it is large, and the future of every command
                 // holds it.
-                Box::pin(self.connect_to_cluster(client, topology, response_timeout))
-                    .await
-                    .map(Connection::Cluster)
+                Box::pin(self.connect_to_cluster(
+                    client,
+                    topology,
+                    response_timeout,
+                    matches!(purpose, Purpose::Recover),
+                ))
+                .await
+                .map(Connection::Cluster)
             }
             Kind::Sentinel(client) => {
                 // The master can move after a failover, so each new connection
@@ -246,19 +261,32 @@ impl Backend {
         client: &ClusterClient,
         topology: &Topology,
         response_timeout: Option<Duration>,
+        cluster_down: bool,
     ) -> RedisResult<ClusterConnection> {
+        let credentials = self.credentials.as_ref();
+        // redis-rs waits for every seed to answer. Ask peers in parallel
+        // ourselves, then give it just the primary they name. A remembered
+        // node can leave the cluster and accept connections without replying.
+        let from_peers = async |skip_owner| {
+            let owner = topology.owner_from_peers(credentials, skip_owner).await?;
+            cluster_client(
+                [owner.get_connection_info().clone()],
+                &self.settings,
+                response_timeout,
+                credentials,
+            )
+            .ok()
+        };
+        if cluster_down && let Some(recovering) = from_peers(true).await {
+            return self.connect_to_nodes(&recovering, response_timeout).await;
+        }
         let error = match self.connect_to_nodes(client, response_timeout).await {
             Ok(connection) => return Ok(connection),
             Err(error) => error,
         };
-        let nodes = topology.remembered();
-        let nodes = nodes.iter().map(|node| node.get_connection_info().clone());
-        let credentials = self.credentials.as_ref();
-        // redis-rs builds no client from an empty list, which is what the
-        // topology remembers before its first read.
-        match cluster_client(nodes, &self.settings, response_timeout, credentials) {
-            Ok(client) => self.connect_to_nodes(&client, response_timeout).await,
-            Err(_) => Err(error),
+        match from_peers(false).await {
+            Some(fallback) => self.connect_to_nodes(&fallback, response_timeout).await,
+            None => Err(error),
         }
     }
 
@@ -319,6 +347,7 @@ impl Backend {
 #[derive(Clone, Copy)]
 enum Purpose {
     Docket,
+    Recover,
     Application,
 }
 

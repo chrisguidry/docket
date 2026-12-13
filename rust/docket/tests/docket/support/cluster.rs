@@ -152,7 +152,7 @@ impl Cluster {
 
     /// The number of the docket's slot, which redis-rs compares and doesn't
     /// give.
-    fn slot(&self, docket: &Docket) -> u16 {
+    pub fn slot(&self, docket: &Docket) -> u16 {
         let slot = Some(Slot::for_key(format!("{{{}}}", docket.name())));
         let mut numbers = self.ranges.iter().flat_map(|range| range.0..=range.1);
         numbers.find(|number| Slot::new(*number) == slot).unwrap()

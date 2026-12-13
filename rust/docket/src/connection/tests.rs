@@ -102,7 +102,10 @@ fn url() -> String {
 
 #[tokio::test]
 async fn a_shared_connection_reports_its_database() {
-    let shared = Arc::new(Shared::new(Arc::new(open(&url(), None).unwrap())));
+    let shared = Arc::new(Shared::new(
+        Arc::new(open(&url(), None).unwrap()),
+        "channel",
+    ));
     let handle = shared.get().await.unwrap();
     assert_eq!(handle.get_db(), 0);
 }

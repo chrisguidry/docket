@@ -241,3 +241,213 @@ async fn a_subscription_to_one_server_does_not_ask_for_the_slots() {
     assert_eq!(proxy.count("HGETALL"), 2);
     assert_eq!(proxy.count("CLUSTER"), 0);
 }
+
+/// The old primary still answers commands, but no longer hears from its peers.
+/// It sees no new owner to redirect commands to.
+#[tokio::test]
+async fn commands_reach_the_new_primary_after_the_old_one_is_cut_off() {
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let later = Timestamp::now() + Duration::from_hours(1);
+    docket.add(Echo::new("before")).at(later).await.unwrap();
+
+    cluster
+        .owner(&docket)
+        .always_fail_with("EVALSHA", "CLUSTERDOWN The cluster is down");
+    let _old = cluster.fail_over(&docket).await;
+    let refused = docket.add(Echo::new("during")).at(later).await;
+    assert!(refused.is_err());
+
+    docket.add(Echo::new("after")).at(later).await.unwrap();
+    assert_eq!(docket.snapshot().await.unwrap().future.len(), 2);
+}
+
+/// Even the address in the URL leads to the cut-off primary. The old
+/// primary names itself as the owner of every slot.
+#[tokio::test]
+async fn a_cut_off_url_does_not_take_commands_back_to_the_old_primary() {
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let execution = docket.add(Echo::new("before")).await.unwrap();
+    let owner = cluster.owner(&docket);
+    owner.always_fail_with("HGETALL", "CLUSTERDOWN The cluster is down");
+    let port = owner.address().port();
+    let old = cluster.fail_over(&docket).await;
+    let stale = single_owner(port, 0, 16383);
+    cluster.url.answer_slots(&stale);
+    old.answer_slots(&stale);
+
+    assert!(execution.status().await.is_err());
+    assert!(execution.status().await.unwrap().is_some());
+}
+
+fn single_owner(port: u16, first: u16, last: u16) -> Vec<u8> {
+    format!("*1\r\n*3\r\n:{first}\r\n:{last}\r\n*3\r\n$9\r\n127.0.0.1\r\n:{port}\r\n+{port}\r\n")
+        .into_bytes()
+}
+
+/// The last complete reply listed a node that has since been removed. The
+/// newest reply is partial, so we still remember the removed node.
+#[tokio::test]
+async fn a_new_command_connection_does_not_wait_for_a_silent_removed_node() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster
+        .docket_without_a_response_timeout(Duration::from_secs(10))
+        .await;
+    let (execution, mut earlier) = subscribed(&docket).await;
+    let owner = cluster.owner(&docket);
+    let slot = cluster.slot(&docket);
+    cluster.answer_slots(&single_owner(owner.address().port(), slot, slot));
+    cluster.bystanders(&docket).next().unwrap().freeze();
+    owner.drop_subscribers();
+    within(10, async { while earlier.next().await.is_some() {} }).await;
+    cluster.url.cut();
+    let _events = within(15, execution.subscribe()).await.unwrap();
+
+    within(3, docket.redis()).await.unwrap();
+}
+
+#[tokio::test]
+async fn tryagain_leaves_the_command_connection_in_use() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket_with(|builder| builder.retries(0)).await;
+    let execution = docket.add(Echo::new("before")).await.unwrap();
+    let connections = cluster.url.count("PING");
+    cluster
+        .owner(&docket)
+        .fail_with("HGETALL", 1, "TRYAGAIN Slot is migrating");
+
+    assert!(execution.status().await.is_err());
+    assert!(execution.status().await.unwrap().is_some());
+    assert_eq!(cluster.url.count("PING"), connections);
+}
+
+#[tokio::test]
+async fn a_late_error_cannot_forget_the_new_command_connection() {
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let execution = docket.add(Echo::new("before")).await.unwrap();
+    let owner = cluster.owner(&docket);
+    owner.always_fail_with("HGETALL", "CLUSTERDOWN The cluster is down");
+    owner.always_fail_with("EVALSHA", "CLUSTERDOWN The cluster is down");
+    let mut reading = Box::pin(execution.status());
+    assert!(futures::poll!(reading.as_mut()).is_pending());
+    until(|| owner.count("HGETALL") > 0).await;
+    let _old = cluster.fail_over(&docket).await;
+    assert!(docket.add(Echo::new("during")).await.is_err());
+    let after = docket.add(Echo::new("after")).await.unwrap();
+
+    assert!(within(5, reading).await.is_err());
+    // Only the connection that already knows the new owner can reach it.
+    cluster.url.cut();
+    assert!(after.status().await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_worker_moves_its_reader_away_from_a_cut_off_url() {
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let run = crate::cluster::echoing(&docket).await;
+    let owner = cluster.owner(&docket);
+    owner.always_fail_with("XREADGROUP", "CLUSTERDOWN The cluster is down");
+    let stale = single_owner(owner.address().port(), 0, 16383);
+    let old = cluster.fail_over(&docket).await;
+    cluster.url.answer_slots(&stale);
+    old.answer_slots(&stale);
+
+    until(|| cluster.owner(&docket).count("XREADGROUP") > 0).await;
+    let execution = docket.add(Echo::new("after")).await.unwrap();
+    assert_eq!(within(10, execution.result()).await.unwrap(), "after");
+    run.abort();
+}
+
+/// The old node disappeared from a complete slot map. When it returns with
+/// its old configuration, it accepts commands again without redirecting them.
+#[tokio::test]
+async fn commands_leave_a_primary_missing_from_the_new_slot_map() {
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let (execution, mut earlier) = subscribed(&docket).await;
+    let owner = cluster.owner(&docket);
+    owner.always_fail_with("HGETALL", "ERR removed node");
+    let old = cluster.replace_owner(&docket).await;
+    old.drop_subscribers();
+    within(10, async { while earlier.next().await.is_some() {} }).await;
+
+    let events = execution.subscribe().await.unwrap();
+    assert!(execution.status().await.unwrap().is_some());
+    hear_the_run(&docket, vec![events]).await;
+}
+
+#[tokio::test]
+async fn a_producer_keeps_following_strikes_after_the_urls_primary_was_cut_off() {
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    within(5, docket.strikes_loaded()).await;
+    docket.add(Echo::new("before")).await.unwrap();
+    let owner = cluster.owner(&docket);
+    owner.always_fail_with("XREAD", "CLUSTERDOWN The cluster is down");
+    let stale = single_owner(owner.address().port(), 0, 16383);
+    let old = cluster.fail_over(&docket).await;
+    cluster.url.answer_slots(&stale);
+    old.answer_slots(&stale);
+
+    let other = Docket::connect(docket.name(), url()).await.unwrap();
+    other.strike(docket::Strike::task::<Echo>()).await.unwrap();
+
+    until(|| cluster.owner(&docket).count("XREAD") >= 2).await;
+    let execution = docket.add(Echo::new("after")).await.unwrap();
+    assert_eq!(execution.disposition(), &docket::Disposition::Struck);
+}
+
+/// Only the URL can answer while the cluster replaces its other nodes.
+#[tokio::test]
+async fn a_producer_reconnects_through_the_url_when_no_peer_answers() {
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let execution = docket.add(Echo::new("before")).await.unwrap();
+    cluster
+        .owner(&docket)
+        .always_fail_with("HGETALL", "CLUSTERDOWN The cluster is down");
+    let _old = cluster.fail_over(&docket).await;
+    cluster
+        .bystanders(&docket)
+        .for_each(|node| node.answer_slots(crate::cluster::NO_TOPOLOGY));
+
+    assert!(execution.status().await.is_err());
+    assert!(execution.status().await.unwrap().is_some());
+}
+
+/// A node can refuse the extra CLUSTER SLOTS on an open data connection.
+#[tokio::test]
+async fn a_producer_can_add_when_only_the_url_gives_the_topology() {
+    let Some(cluster) = Cluster::start().await else {
+        return;
+    };
+    cluster
+        .nodes()
+        .for_each(|node| node.answer_slots(crate::cluster::NO_TOPOLOGY));
+    let docket = cluster.docket().await;
+
+    let execution = docket.add(Echo::new("hello")).await.unwrap();
+
+    assert!(execution.status().await.unwrap().is_some());
+}

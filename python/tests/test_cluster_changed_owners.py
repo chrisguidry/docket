@@ -447,3 +447,19 @@ async def test_an_add_waits_out_clusterdown_after_the_urls_node_left():
 
             await adding
             assert "waits" in [e.key for e in (await docket.snapshot()).future]
+
+
+async def test_first_add_reaches_the_cluster_after_its_primary_is_cut_off():
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        stays, old = cluster.nodes[:2]
+        name = docket_name_on(await old.slot_ranges())
+        async with Docket(
+            name=name, url=f"redis+cluster://localhost:{stays.port}"
+        ) as docket:
+            await docket.add(task, when=later, key="before")()
+            await cut_off(cluster.nodes, old)
+
+            await docket.add(task, when=later, key="after")()
+
+            assert "after" in [e.key for e in (await docket.snapshot()).future]

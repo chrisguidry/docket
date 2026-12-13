@@ -73,9 +73,11 @@ struct Follower {
 impl Follower {
     async fn follow(self, loaded: watch::Sender<bool>) {
         let mut last_id = "0-0".to_owned();
+        let mut cluster_down = false;
         loop {
-            if let Ok(mut connection) = self.backend.connect().await {
-                self.read(&mut connection, &mut last_id, &loaded).await;
+            if let Ok(mut connection) = self.backend.connect_after(cluster_down).await {
+                let error = self.read(&mut connection, &mut last_id, &loaded).await;
+                cluster_down = error.code() == Some("CLUSTERDOWN");
             }
             self.telemetry
                 .metrics
@@ -92,7 +94,7 @@ impl Follower {
         connection: &mut crate::connection::Connection,
         last_id: &mut String,
         loaded: &watch::Sender<bool>,
-    ) {
+    ) -> redis::RedisError {
         let block = self.backend.block(BLOCK);
         loop {
             let mut options = StreamReadOptions::default().count(100);
@@ -104,7 +106,7 @@ impl Follower {
                 .await
             {
                 Ok(reply) => reply,
-                Err(_) => return,
+                Err(error) => return error,
             };
             let entries = reply
                 .into_iter()

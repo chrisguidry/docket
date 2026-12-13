@@ -172,3 +172,22 @@ async def test_a_node_is_closed_when_the_reads_caller_is_cancelled():
         with pytest.raises(asyncio.CancelledError):
             await reading
         assert not node.is_open
+
+
+async def test_only_slots_need_a_complete_topology():
+    async with running(Node(0, 100)) as nodes:
+        seed = TopologyNode(
+            nodes[0].host, nodes[0].port, protocol=2, require_complete=True
+        )
+        assert await seed.execute_command("PING") == b"OK"
+        with pytest.raises(ConnectionError, match="incomplete"):
+            await seed.execute_command("CLUSTER SLOTS")
+
+
+async def test_a_complete_seed_answer_reaches_the_data_client():
+    async with running(Node(0, 16383)) as nodes:
+        seed = TopologyNode(
+            nodes[0].host, nodes[0].port, protocol=2, require_complete=True
+        )
+        [slots] = await seed.execute_command("CLUSTER SLOTS")
+        assert slots[:2] == [0, 16383]

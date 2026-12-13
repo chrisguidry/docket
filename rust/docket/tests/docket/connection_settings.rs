@@ -102,9 +102,9 @@ async fn a_cluster_connect_ends_when_a_node_goes_silent_after_the_handshake(
     assert!(connected.is_ok(), "the connect still waits after 5 seconds");
 }
 
-/// The connect starts from the remembered nodes, and `CLUSTER SLOTS` names
-/// the same nodes, so redis-rs waits out the connection timeout for the
-/// frozen node twice, with a slow `CLUSTER SLOTS` in between.
+/// The remembered peers and then the primary itself answer CLUSTER SLOTS
+/// slowly. The frozen node is still listed in both replies, so redis-rs
+/// also waits out its connection timeout while connecting to the cluster.
 #[tokio::test]
 async fn a_cluster_connect_outlasts_a_remembered_node_that_never_answers() {
     let Some(cluster) = Cluster::start().await else {
@@ -121,7 +121,7 @@ async fn a_cluster_connect_outlasts_a_remembered_node_that_never_answers() {
 
     within(10, docket.redis()).await.unwrap();
 
-    assert!(started.elapsed() > timeout * 14 / 5);
+    assert!(started.elapsed() >= timeout * 13 / 5);
 }
 
 /// redis-rs asks the Sentinels for the master on connections of its own,

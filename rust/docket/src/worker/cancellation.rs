@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 use super::session::Shared;
-use crate::connection::{Subscription, Topics};
+use crate::connection::{Subscription, Topics, with_slots};
 use crate::error::Result;
 
 /// How long the listener keeps reading its old subscription after the new one
@@ -37,7 +37,7 @@ pub(super) async fn start(worker: &Arc<Shared>, infrastructure: &mut JoinSet<()>
 
 async fn listen(worker: Arc<Shared>, mut subscribed: Option<oneshot::Sender<()>>) {
     loop {
-        let pubsub = subscribe(&worker).await;
+        let pubsub = subscribe(&worker, subscribed.is_some()).await;
         if let Some(subscribed) = subscribed.take() {
             let _ = subscribed.send(());
         }
@@ -56,10 +56,25 @@ async fn listen(worker: Arc<Shared>, mut subscribed: Option<oneshot::Sender<()>>
     }
 }
 
-async fn subscribe(worker: &Shared) -> RedisResult<Subscription> {
+async fn subscribe(worker: &Shared, starting: bool) -> RedisResult<Subscription> {
     let docket = &worker.docket;
     let topics = Topics::Pattern(docket.keys().cancel_pattern());
-    docket.backend().subscribe(topics).await
+    let pubsub = docket.backend().subscribe(topics.clone()).await?;
+    // A removed primary can answer with a complete but stale slot map.
+    // Check with the node serving our keys before letting the worker run a
+    // task. Its cancel could come before even the first heartbeat.
+    if starting && docket.backend().is_cluster() {
+        let mut check = redis::pipe();
+        check.xlen(docket.keys().stream());
+        let checked = with_slots::<(u64,)>(check, &mut docket.handle(), true).await;
+        if let Ok((_, Some(slots))) = checked
+            && pubsub.left_owner(slots).is_some()
+            && let Ok(next) = docket.backend().subscribe_on_owner(topics).await
+        {
+            return Ok(next);
+        }
+    }
+    Ok(pubsub)
 }
 
 /// Subscribes on the primary of the docket's slot, or says why it could not.
@@ -200,7 +215,7 @@ mod tests {
         let settings = Worker::new(docket.clone()).settings;
         let worker = Shared::new(docket.clone(), settings, docket.limit_runs(&HashMap::new()));
         let active = worker.start("1-0", "the-task");
-        let old = subscribe(&worker).await.unwrap();
+        let old = subscribe(&worker, true).await.unwrap();
 
         docket.cancel("the-task").await.unwrap();
         overlap(&worker, old).await;

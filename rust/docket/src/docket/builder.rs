@@ -184,8 +184,8 @@ impl DocketBuilder {
         Ok(Docket {
             inner: Arc::new(Inner {
                 name: self.name,
+                shared: Arc::new(Shared::new(backend, keys.prefix())),
                 keys,
-                shared: Arc::new(Shared::new(backend)),
                 registry: RwLock::new(Registry::default()),
                 strikes,
                 monitor,

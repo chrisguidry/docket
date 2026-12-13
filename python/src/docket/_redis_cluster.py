@@ -19,21 +19,16 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-import inspect
 import logging
+from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager, ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Any, AsyncGenerator, Callable, Iterable, Sequence
+from typing import Any
 
 from redis.asyncio import ConnectionPool, Redis
 from redis.asyncio.client import PubSub
-from redis.asyncio.cluster import (
-    ClusterNode,
-    ClusterPipeline,
-    NodesManager,
-    RedisCluster,
-)
+from redis.asyncio.cluster import ClusterNode, ClusterPipeline, RedisCluster
 from redis.cluster import REDIS_CLUSTER_HASH_SLOTS
 from redis.exceptions import (
     ConnectionError,
@@ -49,12 +44,14 @@ from ._redis import (
     close_resource,
     without_repeated_arguments,
 )
+from ._redis_cluster_failover import Command, blocking_time, checking_owner, on_owner
 from ._redis_cluster_topology import (
     Slots,
     TopologyNode,
     nodes_in,
     primaries_in,
     read_slots,
+    watch_moves,
 )
 from ._redis_connection import docket_connection
 from ._redis_credentials import Rotation, WithoutPubSubReauth
@@ -141,46 +138,6 @@ def as_outage(error: RedisClusterException) -> Exception:
     return error
 
 
-def watch_moves(manager: NodesManager, moved: Callable[[int], None]) -> None:
-    """Call ``moved`` with the slot of each MOVED reply, once ``manager`` has
-    changed that slot in ``slots_cache``.
-
-    redis-py has no hook for this.  ``NodesManager`` has ``__slots__``, so this
-    gives ``manager`` a subclass of its own class, with no slots of its own,
-    that wraps the method that applies a MOVED reply.  That method is
-    ``move_slot(error)`` from redis-py 7.2, and a coroutine from 8.0.  Before
-    7.2 it is ``_update_moved_slots()``, which applies the reply that a command
-    left in ``_moved_exception``.
-    """
-    base = type(manager)
-    if "move_slot" not in dir(base):  # pragma: no cover - redis-py 7.1 and earlier
-        update_moved_slots: Any = getattr(base, "_update_moved_slots")
-
-        def apply_moved_exception(self: Any) -> None:
-            slot = self._moved_exception.slot_id
-            update_moved_slots(self)
-            moved(slot)
-
-        methods: dict[str, Any] = {"_update_moved_slots": apply_moved_exception}
-    # redis-py 8.0 and later
-    elif inspect.iscoroutinefunction(base.move_slot):  # pragma: no cover
-
-        async def move_slot(self: Any, error: Any) -> None:
-            await base.move_slot(self, error)
-            moved(error.slot_id)
-
-        methods = {"move_slot": move_slot}
-    else:  # pragma: no cover - redis-py 7.2 to 7.4
-        move_slot_now: Any = base.move_slot
-
-        def move_slot_then_report(self: Any, error: Any) -> None:
-            move_slot_now(self, error)
-            moved(error.slot_id)
-
-        methods = {"move_slot": move_slot_then_report}
-    manager.__class__ = type(base.__name__, (base,), {"__slots__": (), **methods})
-
-
 class DocketClusterPipeline(ClusterPipeline):  # pragma: no cover - needs a cluster
     """A ``ClusterPipeline`` that reports an outage as a ``RedisError``."""
 
@@ -217,8 +174,10 @@ class DocketRedisCluster(RedisCluster):
         # The client and its nodes manager share these options, and each node
         # it finds later takes its connection class from them.
         connection_class = docket_connection(self.connection_kwargs["connection_class"])
-        self.connection_kwargs["connection_class"] = connection_class
         self.url_node.connection_class = connection_class
+        # A topology probe can run in the context of an overdue command.
+        # Only data connections should start probes of their own.
+        self.connection_kwargs["connection_class"] = checking_owner(connection_class)
         self._has_connected = False
         self._reading = asyncio.Lock()
         self._own_slots = self._pubsub_slots = self.nodes_manager.slots_cache
@@ -233,7 +192,18 @@ class DocketRedisCluster(RedisCluster):
 
     async def initialize(self, *args: Any, **kwargs: Any) -> RedisCluster:
         async with self._reading, self._asking_every_known_node():
-            return await super().initialize(*args, **kwargs)
+            try:
+                return await super().initialize(*args, **kwargs)
+            except RedisClusterException:
+                # Before redis-py 7.2 a concurrent command can remove the
+                # only startup node while initialize waits for the client
+                # lock. Restore the seeds and retry just the topology read.
+                if (
+                    self._has_connected and not self.nodes_manager.startup_nodes
+                ):  # pragma: no cover - redis-py before 7.2
+                    self._ask_every_known_node()
+                    return await super().initialize(*args, **kwargs)
+                raise
 
     async def _refresh_topology(
         self, *args: Any, **kwargs: Any
@@ -338,14 +308,27 @@ class DocketRedisCluster(RedisCluster):
         }
 
     def _to_ask(
-        self, known: dict[str, ClusterNode], limit: float
+        self,
+        known: dict[str, ClusterNode],
+        limit: float,
+        *,
+        require_complete: bool = False,
     ) -> dict[str, TopologyNode]:
         """The ``known`` nodes, with connections that are used only to read the
         topology and that wait ``limit`` seconds.  The client's other
         connections wait without a limit, because they block on streams."""
-        options = self.nodes_manager.connection_kwargs
+        options = {
+            **self.nodes_manager.connection_kwargs,
+            "connection_class": self.url_node.connection_class,
+        }
         return {
-            name: TopologyNode(node.host, node.port, limit=limit, **options)
+            name: TopologyNode(
+                node.host,
+                node.port,
+                limit=limit,
+                require_complete=require_complete,
+                **options,
+            )
             for name, node in known.items()
         }
 
@@ -356,7 +339,10 @@ class DocketRedisCluster(RedisCluster):
         rest."""
         known = self._known_nodes()
         limit = max(CONNECT_TIMEOUT / len(known), MINIMUM_NODE_TIMEOUT)
-        self.nodes_manager.startup_nodes = {**self._to_ask(known, limit)}
+        seeds = self._to_ask(
+            known, limit, require_complete=self.nodes_manager.require_full_coverage
+        )
+        self.nodes_manager.startup_nodes = {**seeds}
         return len(known) * 2 * limit
 
     @asynccontextmanager
@@ -402,6 +388,35 @@ class DocketRedisCluster(RedisCluster):
         self, transaction: Any | None = None, shard_hint: Any | None = None
     ) -> ClusterPipeline:  # pragma: no cover - needs a cluster
         return DocketClusterPipeline(self, transaction)
+
+    async def _execute_command(
+        self, target_node: ClusterNode, *args: Any, **kwargs: Any
+    ) -> Any:  # pragma: no cover - needs a cluster
+        command = Command(CONNECT_TIMEOUT + blocking_time(args), self._replaced)
+        return await on_owner(
+            self, target_node, super()._execute_command, args, kwargs, command
+        )
+
+    async def _replaced(self, node: str) -> bool:  # pragma: no cover - needs a cluster
+        """Only a complete topology from a peer can retire a silent primary."""
+        known = self._known_nodes()
+        known.pop(node, None)
+        if not known:
+            return False
+        others = self._to_ask(known, CONNECT_TIMEOUT / SHARES)
+        slots = await read_slots(
+            others.values(), 0, CONNECT_TIMEOUT, nodes_in(self._complete_slots)
+        )
+        if (
+            len(slots) != REDIS_CLUSTER_HASH_SLOTS
+            or node in primaries_in(slots).values()
+        ):
+            return False
+        # Ask redis-py for a new topology on the next command. Closing it
+        # here would interrupt commands on the other shards too.
+        if node in primaries_in(self.nodes_manager.slots_cache).values():
+            self._initialize = True
+        return True
 
     async def _determine_slot(self, command: str, *args: Any) -> int:
         keys = stream_keys(command, args)

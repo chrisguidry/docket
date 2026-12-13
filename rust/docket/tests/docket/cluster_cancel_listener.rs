@@ -272,3 +272,35 @@ async fn a_worker_on_one_server_does_not_ask_for_the_slots() {
     assert_eq!(proxy.count("CLUSTER"), 0);
     run.abort();
 }
+
+/// The old primary came back claiming all its slots. Only its reply covers
+/// the whole cluster. The first heartbeat fails before it can move the listener.
+#[tokio::test]
+async fn a_worker_hears_a_cancel_before_its_first_heartbeat() {
+    use crate::support::Echo;
+    use futures::StreamExt;
+
+    let Some(mut cluster) = Cluster::start().await else {
+        return;
+    };
+    let docket = cluster.docket().await;
+    let execution = docket.add(Echo::new("hello")).await.unwrap();
+    let mut earlier = execution.subscribe().await.unwrap();
+    docket.cancel(execution.key()).await.unwrap();
+    let old = cluster.replace_owner(&docket).await;
+    cluster.unassign_a_slot(&docket, &old);
+    old.drop_subscribers();
+    within(10, async { while earlier.next().await.is_some() {} }).await;
+    cluster
+        .owner(&docket)
+        .always_fail_with("ZREMRANGEBYSCORE", "ERR heartbeat refused");
+
+    let (execution, run) = running(&docket).await;
+    docket.cancel(execution.key()).await.unwrap();
+
+    within(10, run).await.unwrap().unwrap();
+    assert_eq!(
+        execution.status().await.unwrap().unwrap().state,
+        State::Cancelled
+    );
+}

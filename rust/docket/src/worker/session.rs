@@ -122,9 +122,12 @@ pub(crate) struct Delivery {
 pub(super) async fn run(worker: Arc<Shared>, until: Until) -> Result<()> {
     startup_log(&worker);
     let mut tasks = JoinSet::new();
+    let mut cluster_down = false;
     loop {
-        match session(&worker, &until, &mut tasks).await {
+        match session(&worker, &until, &mut tasks, cluster_down).await {
             Err(error) if error.is_redis_unavailable() => {
+                cluster_down =
+                    matches!(&error, Error::Redis(error) if error.code() == Some("CLUSTERDOWN"));
                 worker.disrupted();
                 tracing::warn!(
                     %error,
@@ -171,13 +174,14 @@ async fn session(
     worker: &Arc<Shared>,
     until: &Until,
     tasks: &mut JoinSet<Result<()>>,
+    cluster_down: bool,
 ) -> Result<()> {
     let shutdown = shutdown_token(until);
     let mut infrastructure = JoinSet::new();
     let result = async {
         // Opening the reader first makes an unreachable Redis an error here,
         // which the reconnect loop handles, rather than a silent wait below.
-        let mut reader = worker.docket.backend().connect().await?;
+        let mut reader = worker.docket.backend().connect_after(cluster_down).await?;
         worker.docket.ensure_group(&mut reader).await?;
         cancellation::start(worker, &mut infrastructure).await;
         // A strike written before the worker started must stop its tasks, so

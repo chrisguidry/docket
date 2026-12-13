@@ -149,7 +149,7 @@ async fn commands_recover_from_an_outage_after_the_urls_node_is_reset() {
 }
 
 /// A worker that has run one task and waits for more.
-async fn echoing(docket: &Docket) -> JoinHandle<docket::Result<()>> {
+pub async fn echoing(docket: &Docket) -> JoinHandle<docket::Result<()>> {
     docket.register(|_ctx, args: Echo| async move { Ok::<_, std::io::Error>(args.text) });
     let run = tokio::spawn(
         worker(docket)

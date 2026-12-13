@@ -1,12 +1,13 @@
-//! Finds the node that a cluster subscription opens on.
+//! Finds a cluster node for a subscription or a new command connection.
 //!
 //! Every node of a cluster relays every published message, so a
 //! subscription works on any node that is up.  It opens on the primary that
 //! owns the docket's hash slot, because the docket's data needs that node
 //! too.
 //!
-//! Docket remembers the last `CLUSTER SLOTS` reply, and reads it again only
-//! after a subscription fails to open or loses its connection.  A read asks
+//! Docket remembers peers from the first shared command connection, so a
+//! producer can reconnect even if it never subscribes. A subscription reads
+//! the topology on first use and after losing a connection. A read asks
 //! every remembered node and the URL's address at once, because either the
 //! URL's address or all of the remembered nodes can be gone.  It takes the
 //! first reply that covers every slot and comes from a node that the last
@@ -93,6 +94,8 @@ struct State {
     /// The nodes in the last complete reply.  When `known` is partial, they
     /// are the way back to the rest of the cluster.
     complete: Vec<Client>,
+    /// How many complete replies have dropped the last known owner.
+    removals: u64,
     /// Whether subscriptions can use `known` without another read.
     current: bool,
     /// How many reads have finished, whether they succeeded or failed, and
@@ -254,10 +257,57 @@ impl Topology {
         distinct(state.complete.iter().chain(known).cloned())
     }
 
+    pub fn removals(&self) -> u64 {
+        self.state().removals
+    }
+
+    /// An add-only producer may never open a subscription. Keep peers for
+    /// its first reconnect, without changing how subscriptions choose a node.
+    pub async fn remember(&self, slot: Slot, connection: &mut impl ConnectionLike) {
+        if self.state().known.is_some() {
+            return;
+        }
+        let mut slots = cmd("CLUSTER");
+        slots.arg("SLOTS");
+        let reply = tokio::time::timeout(self.share, slots.query_async(connection)).await;
+        if let Ok(Ok(reply)) = reply
+            && let Ok(known) = learn(&self.url, slot, reply)
+        {
+            // A concurrent subscription's own reply takes precedence.
+            self.state().known.get_or_insert(known);
+        }
+    }
+
+    fn old_owner(&self) -> Option<Client> {
+        self.state()
+            .known
+            .as_ref()
+            .and_then(|known| known.owner.clone())
+    }
+
+    /// A primary to connect through, from a fresh reply by a remembered
+    /// peer. After CLUSTERDOWN the old owner may still name itself.
+    pub async fn owner_from_peers(
+        &self,
+        credentials: Option<&Checked>,
+        skip_owner: bool,
+    ) -> Option<Client> {
+        let slot = self.state().known.as_ref()?.slot;
+        let old = self.old_owner();
+        let peers = self
+            .remembered()
+            .into_iter()
+            .filter(|node| !skip_owner || !includes(old.as_slice(), node));
+        let asking =
+            peers.map(|node| async move { Ok((ask(node, slot, credentials).await?, true)) });
+        let deadline = tokio::time::Instant::now() + self.share * SHARES;
+        most_complete(asking.collect(), deadline).await?.owner
+    }
+
     /// The servers to check new credentials against, in order: the URL's
     /// address, then the slot's last known owner.
     pub fn checking(&self) -> Vec<Client> {
-        let owner = self.state().known.as_ref().and_then(|k| k.owner.clone());
+        let owner = self.old_owner();
         [self.url.clone()].into_iter().chain(owner).collect()
     }
 
@@ -304,6 +354,14 @@ impl State {
         self.confirmed = None;
         if let Some(found) = found {
             if found.is_complete() {
+                // While a node is down, redis-rs can reach the new owner
+                // by chance without a MOVED. It then returns to the old
+                // primary as soon as that node accepts connections again.
+                if let Some(old) = self.known.as_ref().and_then(|known| known.owner.as_ref())
+                    && !includes(&found.nodes, old)
+                {
+                    self.removals += 1;
+                }
                 self.complete.clone_from(&found.nodes);
             }
             self.known = Some(found);
@@ -318,7 +376,7 @@ impl State {
 /// or failed, the one that covers the most, and the earliest of equals.
 /// Returning drops the other requests, which closes their connections.
 ///
-/// The first read asks only the URL's address, so it ends with that answer.
+/// Without any remembered peers, the URL's answer ends the read.
 async fn most_complete(
     mut asking: FuturesUnordered<impl Future<Output = RedisResult<(Known, bool)>>>,
     mut deadline: tokio::time::Instant,

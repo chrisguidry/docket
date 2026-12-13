@@ -4,17 +4,30 @@ The node here is a server of the test's own, so these run without a cluster.
 """
 
 import asyncio
+import builtins
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 
 import pytest
-from redis.asyncio.cluster import ClusterNode
-from redis.exceptions import RedisClusterException, TimeoutError
-
 from docket import Docket
 from docket._redis_cluster import DocketRedisCluster
+from docket._redis_cluster_failover import (
+    Command,
+    Redirect,
+    blocking_time,
+    routed,
+    until_failover,
+)
 from docket._redis_cluster_topology import TopologyNode
+from redis.asyncio.cluster import ClusterNode
+from redis.exceptions import (
+    AskError,
+    ConnectionError,
+    RedisClusterException,
+    RedisError,
+    TimeoutError,
+)
 
 
 async def read_command(reader: asyncio.StreamReader) -> str:
@@ -125,3 +138,122 @@ async def test_a_cancel_reaches_a_topology_read_at_any_step(delay: int):
             with pytest.raises(asyncio.CancelledError):
                 await reading
             assert not is_open(node)
+
+
+@pytest.fixture
+def primary() -> str:
+    return "127.0.0.1:1234"
+
+
+async def test_a_command_can_finish_while_a_peer_has_yet_to_answer(primary: str):
+    waiting = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def checking(node: str) -> bool:
+        waiting.set()
+        try:
+            return await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    assert await until_failover(waiting.wait(), primary, 0, checking)
+    assert closed.is_set()
+
+
+async def test_cancelling_a_slow_command_stops_its_topology_read(primary: str):
+    checking = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def check(node: str) -> bool:
+        checking.set()
+        try:
+            return await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    task = asyncio.create_task(
+        until_failover(asyncio.Event().wait(), primary, 0, check)
+    )
+    await checking.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert closed.is_set()
+
+
+async def test_a_slow_command_waits_until_a_peer_confirms_the_failover(primary: str):
+    replies = iter([False, True])
+
+    async def peer(node: str) -> bool:
+        return next(replies)
+
+    with pytest.raises(RedisError, match="127.0.0.1:1234"):
+        await until_failover(asyncio.Event().wait(), primary, 0, peer)
+
+
+async def test_an_unreachable_peer_cannot_interrupt_a_write(primary: str):
+    checked = asyncio.Event()
+
+    async def unreachable(node: str) -> bool:
+        checked.set()
+        raise ConnectionError("the peer left")
+
+    assert await until_failover(checked.wait(), primary, 0, unreachable)
+
+
+async def test_a_commands_own_timeout_reaches_its_caller(primary: str):
+    async def expired() -> None:
+        raise builtins.TimeoutError("command deadline")
+
+    with pytest.raises(builtins.TimeoutError, match="command deadline"):
+        await until_failover(
+            expired(), primary, 1, lambda node: asyncio.sleep(0, False)
+        )
+
+
+@pytest.mark.parametrize(
+    ("command", "seconds"),
+    [
+        (("SET", "BLOCK", 60_000), 0),
+        (("XREAD",), 0),
+        (("XREAD", b"BLOCK", "60000", b"STREAMS", "s", "$"), 60),
+        (
+            (
+                "XREADGROUP",
+                b"GROUP",
+                "BLOCK",
+                "user",
+                "COUNT",
+                "5",
+                b"BLOCK",
+                250,
+                b"STREAMS",
+                "s",
+                ">",
+            ),
+            0.25,
+        ),
+        (("XREAD", b"STREAMS", "BLOCK", "123"), 0),
+        (("XREAD", b"BLOCK", "wrong", b"STREAMS", "s", "$"), 0),
+    ],
+)
+def test_stream_block_before_checking_for_failover(
+    command: tuple[str | bytes | int, ...], seconds: float
+):
+    assert blocking_time(command) == seconds
+
+
+def test_ask_with_no_host_uses_the_host_that_redirected_the_command():
+    redirect = Redirect(AskError("1234 :7001"), "localhost")
+    assert (redirect.host, redirect.port) == ("localhost", 7001)
+
+
+async def test_a_topology_probe_never_starts_another_probe():
+    async with silent_at("CLUSTER") as port:
+        async with asked_for_the_topology(port, limit=0.2) as node:
+            token = routed.set(Command(0, lambda node: asyncio.sleep(0, True)))
+            try:
+                with pytest.raises(TimeoutError):
+                    await node.slots()
+            finally:
+                routed.reset(token)
