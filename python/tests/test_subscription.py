@@ -21,7 +21,7 @@ from redis.exceptions import ConnectionError
 from docket import Docket
 from docket._redis import PubSubClient, RedisConnection
 from docket._subscription import Message, Probe, Subscription, no_probe, ping
-from tests._container import PROVIDER_ENABLED
+from tests._container import CLUSTER_ENABLED, PROVIDER_ENABLED
 from tests.conftest import skip_cluster, skip_memory
 
 
@@ -468,9 +468,10 @@ async def test_pongs_that_never_drain_do_not_raise(  # pragma: no cover
 
 @skip_memory
 @pytest.mark.skipif(PROVIDER_ENABLED, reason="the URL carries no credentials")
-async def test_idle_reads_send_nothing(  # pragma: no cover
+async def test_idle_reads_send_nothing_but_one_owner_check(  # pragma: no cover
     redis_url: str, make_docket_name: Callable[[], str], monkeypatch: pytest.MonkeyPatch
 ):
+    """On a cluster, an empty read sends EXISTS once per CONNECT_TIMEOUT."""
     sent: list[Any] = []
     send = AbstractConnection.send_packed_command
 
@@ -486,5 +487,14 @@ async def test_idle_reads_send_nothing(  # pragma: no cover
             assert sent
             sent.clear()
             await read_idle(subscription, 5)
+
+            if CLUSTER_ENABLED:
+                packed = b"".join(
+                    args[0] if isinstance(args[0], bytes) else b"".join(args[0])
+                    for args in sent
+                )
+                assert packed.count(b"EXISTS") == 1 and channel.encode() in packed
+                sent.clear()
+                await read_idle(subscription, 5)
 
             assert sent == []
