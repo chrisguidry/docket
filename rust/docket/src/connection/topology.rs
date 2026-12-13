@@ -65,13 +65,15 @@ const COMPLETE_REPLY_WAIT: Duration = Duration::from_secs(1);
 const RECENT: Duration = Duration::from_secs(1);
 
 /// How long one subscription's check of the slot's owner, by
-/// [`Topology::moved`], counts for the others that open on that owner.
+/// [`Topology::moved`], counts for the others that open on that owner or are
+/// open there.
 ///
-/// Without it, every `result()` would cost the owner a `CLUSTER SLOTS`.  It
-/// gives up little: a `result()` that opens this soon after a confirmed one is
-/// in the same position as that one, which is already open and doesn't move
-/// when the slot does.  A worker's cancellation listener moves, so it checks
-/// every reply.
+/// Without it, every `result()` would cost the owner a `CLUSTER SLOTS` when
+/// it opens, and again at each heartbeat interval while it waits.  It gives up
+/// little: a `result()` that skips a check is in the same position as the
+/// subscription that confirmed the owner, and moves at its next check after
+/// this has passed.  A worker's cancellation listener checks every heartbeat
+/// reply.
 const CONFIRMED: Duration = Duration::from_secs(1);
 
 pub(crate) struct Topology {

@@ -56,7 +56,9 @@ impl DocketBuilder {
     }
 
     /// How often each worker reports that it is alive.  The default is 2
-    /// seconds.
+    /// seconds.  On a cluster, an open [`crate::Execution::subscribe`] or
+    /// [`crate::Execution::result`] checks the slot's primary at the same
+    /// interval.
     #[must_use]
     pub fn heartbeat_interval(mut self, interval: Duration) -> Self {
         self.settings.heartbeat_interval = interval;

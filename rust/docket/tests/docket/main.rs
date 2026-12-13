@@ -21,6 +21,7 @@ mod cluster_broken_subscriptions;
 mod cluster_cancel_listener;
 mod cluster_changed_owners;
 mod cluster_url_options;
+mod cluster_waiting;
 mod concurrency;
 mod connection_settings;
 mod context;

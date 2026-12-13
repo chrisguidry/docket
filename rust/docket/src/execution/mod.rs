@@ -298,6 +298,10 @@ impl<O> Execution<O> {
     /// stream starts with the current state and progress, and it can repeat
     /// an event.  A run whose record cannot be read returns
     /// [`Error::Undecodable`].
+    ///
+    /// On a cluster, the stream moves to the slot's new primary when a check
+    /// at each heartbeat interval finds one.  It then repeats the current
+    /// state and progress, and can skip a change in between.
     pub async fn subscribe(&self) -> Result<Events> {
         events::subscribe(&self.docket, &self.key, &Unneeded::default()).await
     }

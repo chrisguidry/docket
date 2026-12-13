@@ -219,6 +219,15 @@ impl Subscription {
         })
     }
 
+    /// Whether the subscription is open on the slot's owner, and another
+    /// check found within the last second that the slot still has that owner.
+    pub fn is_confirmed(&self) -> bool {
+        self.owner.as_ref().is_some_and(|owner| {
+            let id = owner.id.as_deref().filter(|_| owner.reached);
+            id.is_some_and(|id| owner.topology.confirmed(&owner.key, id))
+        })
+    }
+
     /// Whether the slot has another owner than when the subscription opened,
     /// by the `CLUSTER SLOTS` reply of the node that serves the docket's keys.
     /// The old owner can have left the cluster and still run, and then this
