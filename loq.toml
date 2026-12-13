@@ -20,7 +20,7 @@ max_lines = 1007
 
 [[rules]]
 path = "python/src/docket/execution.py"
-max_lines = 1161
+max_lines = 1173
 
 [[rules]]
 path = "python/src/docket/docket.py"
@@ -33,3 +33,7 @@ max_lines = 1079
 [[rules]]
 path = "python/tests/instrumentation/test_counters.py"
 max_lines = 549
+
+[[rules]]
+path = "python/src/docket/_redis_cluster.py"
+max_lines = 814

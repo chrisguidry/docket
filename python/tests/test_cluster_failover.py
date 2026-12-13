@@ -202,6 +202,36 @@ async def test_worker_hears_cancels_after_its_old_primary_is_removed(
             await recovers([node for node in cluster.nodes if node is not old])
 
 
+async def answer(n: int) -> int:
+    return n
+
+
+async def test_a_waiting_get_result_hears_the_result_after_its_primary_is_removed():
+    """The caller's docket sends no commands while get_result() waits, so only
+    the subscription's own check can find the slot's new owner."""
+    async with own_cluster(nodes=6, replicas=1) as cluster:
+        old, stays = cluster.nodes[:2]
+        name = docket_name_on(await old.slot_ranges())
+        url = f"redis+cluster://localhost:{stays.port}"
+
+        async with Docket(name=name, url=url) as caller:
+            execution = await caller.add(answer)(42)
+            waiting = asyncio.create_task(
+                execution.get_result(timeout=timedelta(seconds=60))
+            )
+            await asyncio.sleep(1)  # get_result() has subscribed on ``old``
+
+            await fail_over(cluster.nodes, old)
+            await forget(cluster.nodes, old)
+
+            async with Docket(name=name, url=url) as docket:
+                docket.register(answer)
+                async with Worker(docket) as worker:
+                    await worker.run_until_finished()
+
+            assert await waiting == 42
+
+
 async def pattern_subscribers(nodes: list[Node]) -> int:
     """How many connections to these nodes have a pattern subscription."""
     clients = [await node.client.client_list() for node in nodes]

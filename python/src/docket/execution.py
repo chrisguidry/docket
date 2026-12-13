@@ -1069,7 +1069,10 @@ class Execution:
         appear twice: once from the second read and once as a real-time update.
         A cancel can also arrive twice as real-time updates: once from
         ``Docket.cancel()`` and once from a worker that refuses to claim the
-        cancelled task.  A token refresh from a streaming credential provider
+        cancelled task.  On a Redis Cluster, a subscription that moves to the
+        slot's new primary reads the state and progress again, and emits each
+        one that changed since the last read, which can repeat an update.
+        A token refresh from a streaming credential provider
         re-authenticates the subscribed connection without reconnecting it, so
         the refresh loses no update and repeats none.
 
@@ -1116,7 +1119,18 @@ class Execution:
             if latest_progress != progress_event:
                 yield latest_progress
 
-            async for message in subscription.listen():  # pragma: no cover
+            async for message in subscription.listen_with_gaps():  # pragma: no cover
+                if message is None:  # pragma: no cover - needs a cluster
+                    # The subscription moved to another node, and the messages
+                    # published before the move are lost, so read them again.
+                    state_event = self._state_event()
+                    progress_event = self._progress_event()
+                    await self.sync()
+                    if (latest_state := self._state_event()) != state_event:
+                        yield latest_state
+                    if (latest_progress := self._progress_event()) != progress_event:
+                        yield latest_progress
+                    continue
                 message_data = json.loads(message["data"])
                 if message_data["type"] == "state":
                     message_data["state"] = ExecutionState(message_data["state"])

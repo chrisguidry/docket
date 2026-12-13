@@ -20,7 +20,13 @@ from __future__ import annotations
 import asyncio
 import builtins
 import logging
-from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Callable,
+    Iterable,
+    Sequence,
+)
 from contextlib import AbstractAsyncContextManager, ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from types import TracebackType
@@ -85,6 +91,10 @@ OVERLAP = 0.1
 
 # The host of a node whose address the node that replied doesn't know
 UNKNOWN_HOST = "?"
+
+# How long, in seconds, each read in ``ClusterSubscription.listen()`` waits, so
+# that the subscription checks the slot's owner between reads
+LISTEN_READ_TIMEOUT = 1.0
 
 # The number of arguments after the command name that come before the
 # ``STREAMS`` keyword can appear, as in the commands' key specifications:
@@ -536,6 +546,17 @@ class PubSubNodes:  # pragma: no cover - needs a cluster
         if self._refreshing is not None:
             await asyncio.wait([self._refreshing], timeout=CONNECT_TIMEOUT)
 
+    async def check_owner(self, channel: str) -> None:
+        """Send ``EXISTS`` on ``channel``'s name through the cluster client.
+        The client routes the command by the channel's hash slot, so if the
+        slot has moved, the MOVED reply updates the topology that ``owner``
+        reads.  A failure is logged and not raised."""
+        try:
+            async with asyncio.timeout(CONNECT_TIMEOUT / SHARES):
+                await self._cluster.exists(channel)
+        except (RedisError, RedisClusterException, builtins.TimeoutError):
+            logger.debug("Could not check the owner of %s", channel, exc_info=True)
+
     def start_refresh(self, channel: str | None, since: int) -> None:
         """Start a refresh in a task of its own, so that a caller that gives up
         doesn't end a read that others wait for.
@@ -609,13 +630,17 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
     A connection error that ends an open subscription also reads the topology
     again, so the reader's next subscription goes to the slot's current owner.
 
-    While the reader reads with a timeout, an open subscription also moves when
-    the slot's owner is not the node that it is on: another primary took over
-    the slot, or it opened at the URL's address and the topology now names an
-    owner.  The old primary can leave the cluster and keep running, and then
-    its connection stays open and silent.  The subscription sends nothing to
-    find this out: it uses what the connection's other commands learned.  A
-    message can arrive twice during a move.
+    After a read with a timeout returns nothing, an open subscription also
+    moves when the slot's owner is not the node that it is on: another primary
+    took over the slot, or it opened at the URL's address and the topology now
+    names an owner.  The old primary can leave the cluster and keep running,
+    and then its connection stays open and silent, and the messages published
+    there before the move are lost: ``listen_with_gaps()`` yields None after
+    each move.  The subscription uses what the connection's other commands
+    learned, and at most once every ``CONNECT_TIMEOUT`` it sends ``EXISTS`` on
+    its channel's name through the cluster client, so that a caller that sends
+    no other commands still gets the MOVED reply.  ``listen()`` reads with a
+    timeout for the same reason.  A message can arrive twice during a move.
     """
 
     def __init__(
@@ -634,6 +659,9 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
         # The node that this subscription is on
         self._node_name: str | None = None
         self._next_move = 0.0
+        self._next_owner_check = 0.0
+        # How many times the subscription has moved to another node
+        self._moves = 0
         # The last owner that refused a move, so each owner warns only once
         self._refused_by: str | None = None
         super().__init__(
@@ -668,10 +696,45 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
     async def get_message(self, timeout: float | None) -> Message | None:
         message = await super().get_message(timeout)
         if message is None and timeout:
-            owner = self._nodes.owner(self._slot)
-            if owner is not None and owner.name != self._node_name:
-                await self._move(owner.name)
+            if self._new_owner() is None:
+                await self._check_owner()
+            if (owner := self._new_owner()) is not None:
+                await self._move(owner)
         return message
+
+    async def listen(self) -> AsyncIterator[Message]:
+        """Every published message, read ``LISTEN_READ_TIMEOUT`` at a time so
+        that the subscription can move between reads."""
+        async for message in self.listen_with_gaps():
+            if message is not None:
+                yield message
+
+    async def listen_with_gaps(self) -> AsyncIterator[Message | None]:
+        """Every published message, as ``listen()`` reads them, and None after
+        each move to another node."""
+        moves = self._moves
+        while True:
+            message = await self.get_message(timeout=LISTEN_READ_TIMEOUT)
+            if moves != self._moves:
+                moves = self._moves
+                yield None
+            if message is not None:
+                yield message
+
+    def _new_owner(self) -> str | None:
+        """The slot's owner if it is known and is not the node that this
+        subscription is on."""
+        owner = self._nodes.owner(self._slot)
+        if owner is None or owner.name == self._node_name:
+            return None
+        return owner.name
+
+    async def _check_owner(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._channel is None or loop.time() < self._next_owner_check:
+            return
+        self._next_owner_check = loop.time() + CONNECT_TIMEOUT
+        await self._nodes.check_owner(self._channel)
 
     async def _move(self, owner: str) -> None:
         """Subscribe on the slot's new owner, and then close the subscription on
@@ -702,6 +765,7 @@ class ClusterSubscription(Subscription):  # pragma: no cover - needs a cluster
                     without_repeated_arguments(error),
                 )
             return
+        self._moves += 1
         logger.info(
             "The subscription to %s moved to the slot's new primary %s",
             self._channel,
