@@ -34,6 +34,18 @@ The chaos job installs the newest tagged pydocket from PyPI. If the tag
 exists before the package does, the job can fail. Once the package is on
 PyPI, use `gh run rerun <run id> --failed` to run the failed jobs again.
 
+From a checkout of the target commit, compare the Python requirements with
+the [Conda recipe](https://github.com/conda-forge/pydocket-feedstock).
+
+```bash
+uv run --locked python release/check_conda.py
+```
+
+The check uses the locked packages to expand extras and checks the oldest
+Python build on each platform. If it prints a diff, prepare the recipe
+changes before tagging. Coordinate them with the version PR if they only
+apply to the new release.
+
 Summarize the changes since the previous release. Tell the developer about
 first-time contributors so they can thank them. Ask for their tagline and
 the line or two they want above GitHub's generated notes. Use their words
@@ -61,6 +73,15 @@ versions on the registries.
 curl -fsS https://pypi.org/pypi/pydocket/X.Y.Z/json | jq -r .info.version
 curl -fsS https://crates.io/api/v1/crates/docket-rs-macros/X.Y.Z | jq -r .version.num
 curl -fsS https://crates.io/api/v1/crates/docket-rs/X.Y.Z | jq -r .version.num
+```
+
+Once the source archive appears on PyPI, conda-forge opens a version PR
+and merges it when CI passes. Check the feedstock for a failed build or
+missing dependency if the version hasn't appeared on the channel.
+
+```bash
+gh pr list -R conda-forge/pydocket-feedstock
+curl -fsS https://api.anaconda.org/release/conda-forge/pydocket/X.Y.Z | jq -r '.distributions[].basename'
 ```
 
 ## Recover a failed publish
