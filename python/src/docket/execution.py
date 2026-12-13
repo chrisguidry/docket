@@ -19,6 +19,7 @@ from typing import (
     Sequence,
     get_origin,
 )
+from uuid import uuid4
 
 import cloudpickle
 import opentelemetry.context
@@ -322,7 +323,7 @@ class Execution:
         self.state: ExecutionState = ExecutionState.SCHEDULED
         self.worker: str | None = None
         self.started_at: datetime | None = None
-        self._claim_started_at = ""
+        self._claim_started_at = self._claim_id = ""
         self.completed_at: datetime | None = None
         self.error: str | None = None
         self.result_key: str | None = None
@@ -664,12 +665,11 @@ class Execution:
     async def claim(self, worker: str) -> bool:
         """Atomically check supersession and claim task in a single round-trip.
 
-        This consolidates worker operations when claiming a task into a single
-        atomic Lua script that:
+        The claim script:
         - Checks if the task has been superseded by a newer generation
         - Refuses a cancelled task and publishes its cancelled state
         - Sets state to RUNNING with worker name and timestamp
-        - Initializes progress tracking (current=0, total=100)
+        - Records the claim ID and resets progress (current=0, total=100)
         - Deletes known/stream_id fields to allow task rescheduling
         - Cleans up legacy keys for backwards compatibility
         - Reads the runs hash and the progress hash back
@@ -679,9 +679,8 @@ class Execution:
         ``sync()`` would.  That holds on both paths: a claimed task reports its
         own running state and reset progress, and a refused one reports what
         the newer generation or the cancel left on the key (or the ``sync()``
-        defaults, if the key is gone).  Callers on the delivery path can
-        therefore skip the ``sync()`` in ``from_message`` and let the claim
-        fill the attributes in.
+        defaults, if the key is gone). Callers can skip ``sync()`` in
+        ``from_message`` and let the claim fill the attributes in.
 
         Args:
             worker: Name of the worker claiming the task
@@ -691,7 +690,8 @@ class Execution:
             cancelled.
         """
         # Shutdown can interrupt the reply after Redis commits the claim.
-        # Keep our timestamp even if sync() later reads a different worker's.
+        # Keep our own ID even if sync() later reads another worker's claim.
+        self._claim_id = uuid4().hex
         self._claim_started_at = datetime.now(timezone.utc).isoformat()
 
         # Pre-build the running-state payload, because cjson isn't available on
@@ -726,6 +726,7 @@ class Execution:
                     key_json=json.dumps(self.key),
                     worker_group_name=self.docket.worker_group_name,
                     message_id=self.message_id or b"",
+                    token=self._claim_id,
                 )
 
         self._apply_runs_data(_hash_reply(runs_data))

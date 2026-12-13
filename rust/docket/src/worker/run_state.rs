@@ -108,6 +108,7 @@ impl Run<'_> {
             key_json: serde_json::Value::from(key).to_string(),
             worker_group_name: WORKER_GROUP.to_owned(),
             message_id: self.delivery.id.clone(),
+            token: uuid::Uuid::now_v7().to_string(),
         }
         .call();
         let mut connection = self.docket.handle();

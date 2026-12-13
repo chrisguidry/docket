@@ -11,6 +11,7 @@ local state_payload = ARGV[4]
 local key_json = ARGV[5]
 local worker_group_name = ARGV[6]
 local message_id = ARGV[7]
+local token = ARGV[8]
 
 -- TODO: Remove known_key / stream_id_key handling in v0.14.0
 -- (legacy key locations).
@@ -90,7 +91,8 @@ redis.call('HSET', runs_key,
 redis.call('HSET', progress_key,
     'current', '0',
     'total', '100',
-    'generation', generation
+    'generation', generation,
+    'claim_id', token
 )
 redis.call('HDEL', progress_key, 'message', 'updated_at')
 

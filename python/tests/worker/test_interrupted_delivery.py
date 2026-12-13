@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
@@ -148,14 +148,29 @@ async def test_a_handoff_keeps_a_replacement(
     assert await replacement.get_result(timeout=timedelta(seconds=5)) == "new"
 
 
+@pytest.fixture
+def stopped_clock(monkeypatch: pytest.MonkeyPatch, claimed: Execution) -> None:
+    """Make every claim read the same time, as Windows can before Python 3.13."""
+    assert claimed.started_at is not None
+    frozen = claimed.started_at.timestamp()
+
+    class StoppedClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> "StoppedClock":
+            return cls.fromtimestamp(frozen, tz)
+
+    monkeypatch.setattr(execution_module, "datetime", StoppedClock)
+
+
 @pytest.mark.parametrize("owner", ["next-worker", "dead-worker"])
 async def test_a_handoff_leaves_another_workers_claim_alone(
-    docket: Docket, claimed: Execution, owner: str
+    docket: Docket, claimed: Execution, owner: str, stopped_clock: None
 ):
     async with docket.redis() as redis:
         [(message_id, message)] = await redis.xrange(docket.stream_key, count=1)
     later = await Execution.from_message(docket, message, message_id=message_id)
     assert await later.claim(owner)
+    assert later.started_at == claimed.started_at
     await return_delivery(docket, claimed)
 
     await claimed.sync()
