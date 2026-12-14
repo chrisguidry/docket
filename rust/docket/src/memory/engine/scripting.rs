@@ -1,9 +1,9 @@
 use bytes::Bytes;
 use mlua::prelude::*;
-use ordered_float::OrderedFloat;
 use sha1::{Digest, Sha1};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Bound;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
@@ -1103,39 +1103,14 @@ fn dispatch_command_inner(
                 None => Ok(RedisValue::Array(Vec::new())),
                 Some(entry) => match &entry.data {
                     ValueData::SortedSet(zset) => {
-                        let lower = min.lower_btree_bound();
-                        let max_val = max.value();
-                        let max_inclusive = max.is_inclusive();
-                        let base: Vec<_> = zset
-                            .by_score
-                            .range((lower, std::ops::Bound::Unbounded))
-                            // Skip members at the lower-bound score when it is exclusive
-                            .skip_while(|((score, _), _)| {
-                                !min.is_inclusive() && score.0 == min.value()
-                            })
-                            .take_while(|((score, _), _)| {
-                                if max_inclusive {
-                                    score.0 <= max_val
-                                } else {
-                                    score.0 < max_val
-                                }
-                            })
-                            .collect();
-
-                        // Apply LIMIT if present
-                        let limited: Box<dyn Iterator<Item = &_>> = match zbs_limit {
-                            Some((offset, count)) => {
-                                if count < 0 {
-                                    Box::new(base.iter().skip(offset))
-                                } else {
-                                    Box::new(base.iter().skip(offset).take(count as usize))
-                                }
-                            }
-                            None => Box::new(base.iter()),
-                        };
-
-                        let result: Vec<RedisValue> = limited
-                            .flat_map(|((score, member), _)| {
+                        let (offset, count) = zbs_limit.unwrap_or((0, -1));
+                        // Redis treats a negative count as all remaining members.
+                        let count = usize::try_from(count).unwrap_or(usize::MAX);
+                        let result: Vec<RedisValue> = zset
+                            .range(min, max)
+                            .skip(offset)
+                            .take(count)
+                            .flat_map(|(score, member)| {
                                 if zbs_withscores {
                                     vec![
                                         RedisValue::BulkString(member.clone()),
@@ -1180,24 +1155,9 @@ fn dispatch_command_inner(
                 None => Ok(RedisValue::Integer(0)),
                 Some(entry) => match entry.data {
                     ValueData::SortedSet(ref mut zset) => {
-                        let lower = min.lower_btree_bound();
-                        let max_val = max.value();
-                        let max_inclusive = max.is_inclusive();
                         let to_remove: Vec<Bytes> = zset
-                            .by_score
-                            .range((lower, std::ops::Bound::Unbounded))
-                            // Skip members at the lower-bound score when it is exclusive
-                            .skip_while(|((score, _), _)| {
-                                !min.is_inclusive() && score.0 == min.value()
-                            })
-                            .take_while(|((score, _), _)| {
-                                if max_inclusive {
-                                    score.0 <= max_val
-                                } else {
-                                    score.0 < max_val
-                                }
-                            })
-                            .map(|((_, member), _)| member.clone())
+                            .range(min, max)
+                            .map(|(_, member)| member.clone())
                             .collect();
 
                         let count = to_remove.len() as i64;
@@ -2923,49 +2883,22 @@ fn format_redis_score(score: f64) -> String {
     }
 }
 
-/// Represents an inclusive or exclusive score bound for range queries.
-enum ScoreBound {
-    Inclusive(f64),
-    Exclusive(f64),
-}
-
-impl ScoreBound {
-    /// Return the underlying f64 value.
-    fn value(&self) -> f64 {
-        match self {
-            ScoreBound::Inclusive(v) | ScoreBound::Exclusive(v) => *v,
-        }
-    }
-
-    /// Whether this bound is inclusive.
-    fn is_inclusive(&self) -> bool {
-        matches!(self, ScoreBound::Inclusive(_))
-    }
-
-    /// Return the BTreeMap lower-bound. Since the BTreeMap key is
-    /// `(OrderedFloat<f64>, Bytes)` and members can have arbitrary bytes,
-    /// exclusive lower bounds cannot be represented by a single BTreeMap key.
-    /// Instead, we always return `Included((v, Bytes::new()))` (the smallest
-    /// possible key at score v) and rely on a `.skip_while` filter at the call
-    /// site to drop members whose score equals v when the bound is exclusive.
-    fn lower_btree_bound(&self) -> std::ops::Bound<(OrderedFloat<f64>, Bytes)> {
-        std::ops::Bound::Included((OrderedFloat(self.value()), Bytes::new()))
-    }
-}
-
 /// Parse a score argument string (supports "-inf", "+inf", "inf", "(" exclusive prefix).
-fn parse_score_arg(arg: &Bytes) -> ScoreBound {
+fn parse_score_arg(arg: &Bytes) -> Bound<f64> {
     let s = String::from_utf8_lossy(arg);
     let s = s.trim();
     match s {
-        "-inf" => ScoreBound::Inclusive(f64::NEG_INFINITY),
-        "+inf" | "inf" => ScoreBound::Inclusive(f64::INFINITY),
+        "-inf" => Bound::Included(f64::NEG_INFINITY),
+        "+inf" | "inf" => Bound::Included(f64::INFINITY),
         _ => {
             if let Some(stripped) = s.strip_prefix('(') {
-                ScoreBound::Exclusive(stripped.parse::<f64>().unwrap_or(0.0))
+                Bound::Excluded(stripped.parse::<f64>().unwrap_or(0.0))
             } else {
-                ScoreBound::Inclusive(s.parse::<f64>().unwrap_or(0.0))
+                Bound::Included(s.parse::<f64>().unwrap_or(0.0))
             }
         }
     }
 }
+
+#[cfg(test)]
+mod range_tests;
