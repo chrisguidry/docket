@@ -61,8 +61,10 @@ fn format_score(score: f64) -> Bytes {
 }
 
 /// A ZRANGEBYSCORE-style bound.  `Store` takes inclusive bounds only, so an
-/// exclusive bound such as `(5` becomes the next float past 5.
-fn bound(value: &[u8], low: bool) -> Result<f64> {
+/// exclusive bound such as `(5` becomes the next float past 5.  `(+inf` as a
+/// minimum and `(-inf` as a maximum have no next float and admit no score, so
+/// they are `None`.
+fn bound(value: &[u8], low: bool) -> Result<Option<f64>> {
     let (exclusive, number) = match value.strip_prefix(b"(") {
         Some(number) => (true, number),
         None => (false, value),
@@ -71,14 +73,19 @@ fn bound(value: &[u8], low: bool) -> Result<f64> {
         .filter(|number| !number.is_nan())
         .ok_or_else(|| Error::new("ERR min or max is not a float"))?;
     Ok(match (exclusive, low) {
-        (false, _) => number,
-        (true, true) => number.next_up(),
-        (true, false) => number.next_down(),
+        (false, _) => Some(number),
+        (true, true) if number.is_infinite() && number.is_sign_positive() => None,
+        (true, true) => Some(number.next_up()),
+        (true, false) if number.is_infinite() && number.is_sign_negative() => None,
+        (true, false) => Some(number.next_down()),
     })
 }
 
 fn range_bounds(args: &mut Args) -> Result<(f64, f64)> {
-    Ok((bound(&args.next()?, true)?, bound(&args.next()?, false)?))
+    let (min, max) = (bound(&args.next()?, true)?, bound(&args.next()?, false)?);
+    // An inverted range selects nothing but still makes `Store` check the
+    // key's type, as Redis does.
+    Ok(min.zip(max).unwrap_or((f64::INFINITY, f64::NEG_INFINITY)))
 }
 
 fn members_reply(members: Vec<(Bytes, Option<f64>)>) -> Reply {
