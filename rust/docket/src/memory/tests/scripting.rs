@@ -38,6 +38,14 @@ fn eval(script: &str, keys: &[&str], args: &[&str]) -> redis::Cmd {
     "redis.call('DEL', KEYS[1]); redis.call('HSET', KEYS[1], 'f', 'x'); return redis.pcall('HINCRBY', KEYS[1], 'f', 1)",
     "-ERR hash value is not an integer"
 )]
+#[case::zrangebyscore_exclusive_lower_bound_with_limit(
+    "redis.call('DEL', KEYS[1]); redis.call('ZADD', KEYS[1], 1, 'a', 1, 'b', 2, 'c', 3, 'd', 4, 'e'); return redis.call('ZRANGEBYSCORE', KEYS[1], '(1', '+inf', 'LIMIT', 1, 2)",
+    "[\"d\", \"e\"]"
+)]
+#[case::zrangebyscore_above_positive_infinity(
+    "redis.call('DEL', KEYS[1]); redis.call('ZADD', KEYS[1], 'inf', 'a'); return redis.call('ZRANGEBYSCORE', KEYS[1], '(inf', '+inf')",
+    "[]"
+)]
 #[tokio::test]
 async fn eval_replies(#[case] script: &str, #[case] expected: &str) {
     let (_server, mut connection) = connect().await;

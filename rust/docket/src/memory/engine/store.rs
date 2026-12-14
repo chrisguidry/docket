@@ -33,6 +33,30 @@ impl SortedSet {
         self.by_member.len()
     }
 
+    pub(crate) fn range(
+        &self,
+        min: Bound<f64>,
+        max: Bound<f64>,
+    ) -> impl Iterator<Item = &(OrderedFloat<f64>, Bytes)> {
+        // Seek past all tied members. Positive infinity has no successor.
+        let first = match min {
+            Bound::Included(lo) => lo,
+            Bound::Excluded(lo) => lo.next_up(),
+            Bound::Unbounded => f64::NEG_INFINITY,
+        };
+        let empty = min == Bound::Excluded(f64::INFINITY);
+        self.by_score
+            .range((OrderedFloat(first), Bytes::new())..)
+            .map(|(key, _)| key)
+            .take_while(move |(score, _)| {
+                !empty && match max {
+                    Bound::Included(hi) => score.0 <= hi,
+                    Bound::Excluded(hi) => score.0 < hi,
+                    Bound::Unbounded => true,
+                }
+            })
+    }
+
     /// Insert a member with a score. Returns true if the member is NEW (not an update).
     /// Handles removing old score entry from by_score when updating.
     pub fn insert(&mut self, member: Bytes, score: f64) -> bool {
@@ -1023,12 +1047,9 @@ impl Store {
             None => Ok(Vec::new()),
             Some(entry) => match &entry.data {
                 ValueData::SortedSet(zset) => {
-                    let lower = Bound::Included((OrderedFloat(min), Bytes::new()));
                     let result: Vec<(Bytes, Option<f64>)> = zset
-                        .by_score
-                        .range((lower, Bound::Unbounded))
-                        .take_while(|((score, _), _)| score.0 <= max)
-                        .map(|((score, member), _)| {
+                        .range(Bound::Included(min), Bound::Included(max))
+                        .map(|(score, member)| {
                             let s = if withscores { Some(score.0) } else { None };
                             (member.clone(), s)
                         })
@@ -1065,11 +1086,9 @@ impl Store {
             None => Vec::new(),
             Some(entry) => match &entry.data {
                 ValueData::SortedSet(zset) => {
-                    let lower = Bound::Included((OrderedFloat(min), Bytes::new()));
-                    zset.by_score
-                        .range((lower, Bound::Unbounded))
-                        .take_while(|((score, _), _)| score.0 <= max)
-                        .map(|((score, member), _)| (score.0, member.clone()))
+                    zset
+                        .range(Bound::Included(min), Bound::Included(max))
+                        .map(|(score, member)| (score.0, member.clone()))
                         .collect()
                 }
                 _ => return Err(StoreError::WrongType),
@@ -1124,12 +1143,9 @@ impl Store {
             Some(entry) => match entry.data {
                 ValueData::SortedSet(ref mut zset) => {
                     // Collect members to remove
-                    let lower = Bound::Included((OrderedFloat(min), Bytes::new()));
                     let to_remove: Vec<Bytes> = zset
-                        .by_score
-                        .range((lower, Bound::Unbounded))
-                        .take_while(|((score, _), _)| score.0 <= max)
-                        .map(|((_, member), _)| member.clone())
+                        .range(Bound::Included(min), Bound::Included(max))
+                        .map(|(_, member)| member.clone())
                         .collect();
 
                     let count = to_remove.len() as i64;
@@ -1209,11 +1225,8 @@ impl Store {
             None => Ok(0),
             Some(entry) => match &entry.data {
                 ValueData::SortedSet(zset) => {
-                    let lower = Bound::Included((OrderedFloat(min), Bytes::new()));
                     let count = zset
-                        .by_score
-                        .range((lower, Bound::Unbounded))
-                        .take_while(|((score, _), _)| score.0 <= max)
+                        .range(Bound::Included(min), Bound::Included(max))
                         .count();
                     Ok(count as i64)
                 }
