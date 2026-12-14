@@ -41,6 +41,10 @@ use super::last_reply;
 #[case::zrangebyscore_negative_offset(&["ZADD z 1 a", "ZRANGEBYSCORE z -inf +inf LIMIT -1 5"], "[]")]
 #[case::zrangebyscore_unknown_option(&["ZRANGEBYSCORE z 0 1 REV"], "-ERR syntax error")]
 #[case::zremrangebyscore(&["ZADD z 1 a 2 b 3 c", "ZREMRANGEBYSCORE z (1 +inf", "ZRANGE z 0 -1"], "[\"a\"]")]
+#[case::zrangebyscore_above_positive_infinity(&["ZADD z +inf a", "ZRANGEBYSCORE z (+inf +inf"], "[]")]
+#[case::zcount_below_negative_infinity(&["ZADD z -inf a", "ZCOUNT z -inf (-inf"], "0")]
+#[case::zremrangebyscore_above_positive_infinity(&["ZADD z inf a", "ZREMRANGEBYSCORE z (inf +inf", "ZCARD z"], "1")]
+#[case::empty_range_still_checks_the_type(&["SET z v", "ZCOUNT z (+inf +inf"], "-WRONGTYPE Operation against a key holding the wrong kind of value")]
 #[case::zremrangebyscore_extra(&["ZREMRANGEBYSCORE z 1 2 3"], "-ERR syntax error")]
 #[tokio::test]
 async fn sorted_sets(#[case] lines: &[&str], #[case] expected: &str) {
