@@ -14,33 +14,30 @@ base class. Docket layers on task-specific context (`CurrentDocket`,
 
 ### Accessing the Current Docket
 
-Tasks often need to schedule more work. The `CurrentDocket` dependency gives you access to the same docket the worker is processing:
+Tasks often need to schedule other tasks. The `CurrentDocket` dependency gives you access to the same docket the worker is processing:
 
 ```python
-from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from docket import Docket, CurrentDocket
 
-def now() -> datetime:
-    return datetime.now(timezone.utc)
-
-async def poll_for_file(
-    file_path: str,
-    docket: Docket = CurrentDocket()
+async def process_order(
+    order_id: int,
+    customer_email: str,
+    docket: Docket = CurrentDocket(),
 ) -> None:
-    path = Path(file_path)
-    if path.exists():
-        print(f"File {file_path} found!")
-        return
+    await charge_order(order_id)
 
-    # Schedule another check in 30 seconds
+    # Fan out follow-up work to other tasks
+    await docket.add(send_receipt, key=f"receipt-{order_id}")(
+        order_id, customer_email
+    )
+    follow_up = datetime.now(timezone.utc) + timedelta(days=7)
     await docket.add(
-        poll_for_file,
-        when=now() + timedelta(seconds=30)
-    )(file_path)
+        request_review, when=follow_up, key=f"review-{order_id}"
+    )(order_id, customer_email)
 ```
 
-For fixed-interval recurring tasks, prefer [`Perpetual`](task-behaviors.md#perpetual-tasks) instead of rescheduling manually — reach for `CurrentDocket` when a task needs to schedule a different task or decide the next delay dynamically.
+For a task that reschedules *itself* — whether on a fixed interval or with a dynamic delay via `perpetual.after()` or `perpetual.at()` — use [`Perpetual`](task-behaviors.md#perpetual-tasks) instead of scheduling from `CurrentDocket`.
 
 ### Getting Your Task Key
 

@@ -77,29 +77,30 @@ When something replaces the task's key while the task runs, the cancel leaves th
 
 ### Dynamic Parameters
 
-Perpetual tasks can change their arguments or timing for the next execution:
+Perpetual tasks can change their arguments (`perpetuate()`) or choose when the next run happens dynamically (`after()` for a relative delay, or `at()` for a specific timestamp):
 
 ```python
 async def adaptive_rate_limiter(
     api_endpoint: str,
     requests_per_minute: int = 60,
-    perpetual: Perpetual = Perpetual(every=timedelta(minutes=1))
+    perpetual: Perpetual = Perpetual(every=timedelta(minutes=1)),
 ) -> None:
-    # Check current API load
     current_load = await check_api_load(api_endpoint)
 
     if current_load > 0.8:  # High load
         new_rate = max(30, requests_per_minute - 10)
-        perpetual.every = timedelta(seconds=30)  # Check more frequently
+        perpetual.after(timedelta(seconds=30))  # Check back sooner
         print(f"High load detected, reducing rate to {new_rate} req/min")
     else:  # Normal load
         new_rate = min(120, requests_per_minute + 5)
-        perpetual.every = timedelta(minutes=1)  # Normal check interval
+        perpetual.after(timedelta(minutes=1))
         print(f"Normal load, increasing rate to {new_rate} req/min")
 
-    # Schedule next run with updated parameters
+    # Schedule next run with updated arguments
     perpetual.perpetuate(api_endpoint, new_rate)
 ```
+
+Use `perpetual.at(some_datetime)` when you want to schedule the next run at a specific UTC timestamp instead of a relative delay.
 
 ### Error Resilience
 
