@@ -7,6 +7,7 @@ use std::time::Duration;
 use docket::{Docket, Strike, Worker};
 use futures::FutureExt;
 use futures::future::BoxFuture;
+use redis::{ErrorKind, ServerErrorKind};
 use rstest::rstest;
 
 use crate::logs::Logs;
@@ -108,12 +109,21 @@ fn sentinel_hosts() -> Option<String> {
 }
 
 #[rstest]
-#[case::unknown_service("{hosts}/nosuchmaster", "Master with given name not found")]
-#[case::wrong_password(":wrong@{hosts}/mymaster", "AuthenticationFailed")]
-#[case::missing_database("{hosts}/mymaster/99", "DB index is out of range")]
+#[case::unknown_service(
+    "{hosts}/nosuchmaster",
+    ErrorKind::MasterNameNotFoundBySentinel,
+    "master with given name not found"
+)]
+#[case::wrong_password(":wrong@{hosts}/mymaster", ErrorKind::AuthenticationFailed, "password")]
+#[case::missing_database(
+    "{hosts}/mymaster/99",
+    ErrorKind::Server(ServerErrorKind::ResponseError),
+    "db index is out of range"
+)]
 #[tokio::test]
 async fn a_sentinel_docket_reports_why_it_cannot_reach_the_master(
     #[case] path: &str,
+    #[case] kind: ErrorKind,
     #[case] expected: &str,
 ) {
     let Some(hosts) = sentinel_hosts() else {
@@ -122,7 +132,14 @@ async fn a_sentinel_docket_reports_why_it_cannot_reach_the_master(
     let url = format!("redis+sentinel://{}", path.replace("{hosts}", &hosts));
     let docket = Docket::connect("sentinel", url).await.unwrap();
     let error = docket.add(Noop).await.unwrap_err();
-    assert!(error.to_string().contains(expected), "{error}");
+    assert!(
+        matches!(&error, docket::Error::Redis(e) if e.kind() == kind),
+        "{error}"
+    );
+    assert!(
+        error.to_string().to_ascii_lowercase().contains(expected),
+        "{error}"
+    );
 }
 
 #[tokio::test]
