@@ -180,9 +180,12 @@ impl Docket {
             )
         };
         match pipeline.query_async(&mut self.handle()).await {
-            Err(error) if moving(&error) => {}
-            replies => return replies.map_err(crate::Error::from),
+            Err(error) if moving(&error) => self.read_individually(pipeline).await,
+            replies => replies.map_err(crate::Error::from),
         }
+    }
+
+    async fn read_individually(&self, pipeline: &redis::Pipeline) -> Result<Vec<redis::Value>> {
         // redis-rs sends ASKING separately from the redirected command.
         // Only the next command on that connection can read the moved key,
         // so neither another read nor another caller may get in between.
