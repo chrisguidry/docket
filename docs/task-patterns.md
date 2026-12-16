@@ -234,7 +234,7 @@ await daily_cleanup_agenda.scatter(
 
 `scatter()` validates `over` and resolves every task name before scheduling anything, so an unregistered task name raises `KeyError` and leaves your docket untouched.
 
-Once validation passes, `scatter()` schedules each task one by one. If something goes wrong partway through, like a Redis hiccup, the tasks added before the error stay scheduled and the rest never get sent. Giving each task an explicit `key` makes retrying `scatter()` safe, because anything that already landed turns into a harmless `ALREADY_SCHEDULED` no-op:
+Once validation passes, `scatter()` schedules each task one by one. If something goes wrong partway through, like a Redis hiccup, the tasks added before the error stay scheduled and the rest never get sent. Giving each task an explicit `key` keeps a retry from duplicating anything still scheduled, queued, or running, because those keys return `ALREADY_SCHEDULED`. Once a task finishes, its key can be scheduled again, so make `process_item` idempotent (or skip completed items) if a retry might land after earlier tasks have finished:
 
 ```python
 agenda = Agenda()
@@ -244,7 +244,7 @@ for item in items:
 try:
     await agenda.scatter(docket, over=timedelta(minutes=10))
 except RedisError:
-    # Safe to retry later: keys already scheduled become ALREADY_SCHEDULED no-ops
+    # Keys still scheduled or running become ALREADY_SCHEDULED no-ops
     raise
 ```
 
@@ -277,7 +277,7 @@ async def process_data(job_id: str, file_path: str) -> None:
     await transform_and_store(file_path)
 ```
 
-Giving each downstream task a deterministic `key` makes the handoff safe to retry: if a step schedules its successor and then crashes or retries, the second `docket.add()` with the same key is a no-op instead of queueing a duplicate downstream run.
+Giving each downstream task a deterministic `key` stops a retry from queueing a duplicate while that downstream run is still scheduled, queued, or running. Because a key becomes reusable as soon as a task finishes, a parent that retries after its successor has already completed will schedule it again. Make downstream steps idempotent or record completion durably whenever repeating a step would cause unwanted side effects.
 
 ### Fan-out Processing
 
@@ -301,7 +301,7 @@ async def process_large_dataset(
 
 Docket doesn't ship a built-in barrier or chord to wait on a dynamic set of subtasks. It's tempting to schedule `finalize_dataset` two hours out and hope the chunks beat the clock, until a slow batch finalizes half-finished, or a fast batch finishes in two minutes and sits around waiting for the timer. Two better ways to close the loop:
 
-1. **Track completion in your database or Redis**, and let the last chunk to finish schedule `finalize_dataset` with a deterministic key so concurrent or retried chunks never schedule it twice:
+1. **Track completion in your database or Redis**, and let the last chunk to finish schedule `finalize_dataset` with a deterministic key so concurrent chunks don't overlap while finalization is still scheduled or running (and make `finalize_dataset` idempotent, or guard it with a durable finalized flag, in case a retry arrives after it finishes):
 
 ```python
 async def process_chunk(
@@ -319,11 +319,11 @@ async def process_chunk(
         )(dataset_id)
 ```
 
-2. **Use a `Perpetual` watcher task** that checks whether all chunks are done, schedules `finalize_dataset` with `key=f"finalize:{dataset_id}"` once they are, and calls `perpetual.cancel()` to bow out.
+2. **Use a `Perpetual` watcher task** that checks whether all chunks are done, schedules `finalize_dataset` with `key=f"finalize:{dataset_id}"` once they are, and calls `perpetual.cancel()` to bow out (with the same idempotent finalizer or durable completion flag in case the watcher retries after finalization finishes).
 
 ### Conditional Workflows
 
-Tasks can decide what to schedule next based on what they find. Deterministic keys keep retries from firing off duplicate campaigns if something fails partway through:
+Tasks can decide what to schedule next based on what they find. Deterministic keys stop retries from overlapping with a campaign that is still queued or running, and making each campaign task idempotent (or checking a durable record) protects you if a retry happens after the campaign already completed:
 
 ```python
 async def analyze_user_behavior(
