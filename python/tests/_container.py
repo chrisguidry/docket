@@ -410,9 +410,8 @@ def cleanup_stale_containers(docker_client: DockerClient) -> None:
         try:
             created_str = c.attrs.get("Created", "")  # ty: ignore[missing-union-attribute]
             if created_str:
-                created_str = created_str.split(".")[0] + "+00:00"
                 created = datetime.fromisoformat(created_str)
-                if now - created > stale_threshold:
+                if created.tzinfo is not None and now - created > stale_threshold:
                     c.remove(force=True)
         except Exception:
             # Ignore errors - container may already be removed or in use
