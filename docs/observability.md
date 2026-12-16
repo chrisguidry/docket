@@ -1,6 +1,6 @@
 # Task Observability
 
-Docket stores execution state, progress, and results in Redis for every task, so producers, workers, and the CLI can inspect or follow work from any process—including across Python and Rust clients sharing a docket. The examples below use the Python API.
+Docket keeps execution state, progress, and results in Redis for every task, so any producer, worker, or CLI connected to the same docket can follow along, even across languages like Python and Rust. The examples below use `pydocket`.
 
 ## Tracking Execution State
 
@@ -32,7 +32,7 @@ async with Docket() as docket:
 
 ### Looking Up an Execution by Key
 
-If you only kept the task key—for example, in a database row or an HTTP response—call `await docket.get_execution(key)` to load the current execution. It reads the arguments, attempt, generation, and state together in one round-trip so a concurrent replacement cannot pair old arguments with new state. If another caller replaces the task afterward, `await execution.is_superseded()` on that lookup tells you whether a newer generation now holds the key.
+If all you kept was the task key (say, in a database row or an HTTP response), `await docket.get_execution(key)` loads the current execution in a single round-trip, reading arguments, attempt, generation, and state together so a concurrent replacement can't mix old arguments with new state. Later, `await execution.is_superseded()` tells you whether a newer run has taken over that key.
 
 ## Monitoring Progress in Real-Time
 
@@ -367,4 +367,4 @@ Message: Processing records...
 Updated: 2025-01-15 10:30:15
 ```
 
-`docket watch` subscribes over Redis pub/sub rather than polling.
+`docket watch` listens over Redis pub/sub instead of polling, so you can leave it open on long-running jobs without hammering Redis.

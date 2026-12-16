@@ -1,11 +1,12 @@
-Docket (`pydocket`) is a distributed background task system for Python
-functions backed by Redis or Valkey. Use the same API to run a function now or
-schedule it for later.
+Docket is a distributed background task system for Python functions, backed by
+Redis or Valkey. Use the same API to run a function now or schedule it for
+later.
 
-`pydocket` is the Python implementation in the
-[Docket monorepo](https://github.com/chrisguidry/docket), sharing its Redis
-data model and Lua protocol with Rust (`docket-rs`) and future language
-implementations.
+`pydocket` is the Python home for
+[Docket](https://github.com/chrisguidry/docket). It shares the same Redis data
+model and Lua scripts as Rust's `docket-rs` (and future language
+implementations), so the concepts and operational habits carry over if your
+stack spans languages.
 
 [![PyPI - Version](https://img.shields.io/pypi/v/pydocket)](https://pypi.org/project/pydocket/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/pydocket)](https://pypi.org/project/pydocket/)
@@ -54,8 +55,8 @@ reference](https://docket.lol/en/latest/api-reference/).
 
 ## Why `docket`?
 
-- Run fire-and-forget background tasks or await persisted results
-  (`get_result()`) on Redis streams.
+- Run fire-and-forget tasks on Redis streams, or await results (`get_result()`)
+  when you need a return value.
 - Schedule immediate or future work through the same interface.
 - Skip a task entirely, or only when its arguments match, without redeploying.
 - Check the arguments you pass to a task with your Python type checker.
@@ -83,11 +84,11 @@ pip install pydocket
 ```
 
 Docket requires [Redis](https://redis.io/) 6.2 or later, or
-[Valkey](https://valkey.io/) 8.0 or later. `pydocket` is tested in CI with:
+[Valkey](https://valkey.io/) 8.0 or later. We test `pydocket` against:
 
-- Redis 6.2 and 8.10 (standalone, Cluster, ACLs, and credential providers)
+- Redis 6.2 and 8.10: standalone, Cluster, ACLs, and rotating credential providers
 - Valkey 8.0 and 9.1 (including ACLs)
-- In-memory backend (`memory://`) via [burner-redis](https://github.com/prefectlabs/burner-redis) for testing
+- `memory://` via [burner-redis](https://github.com/prefectlabs/burner-redis) for testing without a Redis server
 
 For testing without Redis, use the in-memory backend:
 

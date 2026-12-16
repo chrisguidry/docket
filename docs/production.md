@@ -1,6 +1,6 @@
 # Docket in Production
 
-This page covers configuring workers, connecting to Redis, managing state and results, monitoring, and operational tools for running Docket in production. Docket for Python (`pydocket`) and Docket for Rust (`docket-rs`) share the same Redis data model, Lua scripts, and metric and trace names, so operational settings carry across implementations; where the clients differ, the sections below call it out.
+This page covers configuring workers, connecting to Redis, managing state and results, monitoring, and operational tools for running Docket in production. Because `pydocket`, `docket-rs`, and future language implementations share one Redis data model, one set of Lua scripts, and the same metric and trace names, almost everything here applies across languages. Where a client behaves differently, we'll call it out.
 
 ## Worker Configuration
 
@@ -146,9 +146,7 @@ URLs always turn it on; with an older redis-py and a plain URL, add
 
 ### Redis Cluster Support
 
-Docket supports Redis Cluster using the `redis+cluster://` URL scheme.
-
-**Scaling constraint:** All Docket data for a single docket name lives on one cluster shard, using hash-tagged keys (`{docket_name}:*`) so Lua scripts remain atomic. An individual docket does not distribute its keys across shards; to spread load across a cluster, use separate docket names for independent workloads.
+Docket supports Redis Cluster using the `redis+cluster://` URL scheme. Every key for a given docket name lives on a single cluster shard (hash-tagged as `{docket_name}:*`) so its Lua scripts stay atomic. That means one docket won't spread its keys across shards. To distribute load across a cluster, give independent workloads their own docket names.
 
 ```python
 # Connect to Redis Cluster
@@ -674,11 +672,11 @@ Available metrics include:
 - `docket_redis_disruptions` - Times Redis dropped, timed out, or refused a command that the worker then retried
 - `docket_strikes_in_effect` - Active strike rules
 
-Python (`pydocket`) and Rust (`docket-rs`) export the same metric names and OpenTelemetry attributes (`docket.name`, `docket.worker`, and `docket.task`, exported as `docket_name`, `docket_worker`, and `docket_task` in Prometheus), scoped to what each metric measures:
+`pydocket` and `docket-rs` export the same metric names and OpenTelemetry attributes (`docket.name`, `docket.worker`, and `docket.task`, exported in Prometheus as `docket_name`, `docket_worker`, and `docket_task`), scoped to what each metric measures:
 
-- **Worker task metrics** (`docket_tasks_started`, `docket_tasks_succeeded`, `docket_tasks_failed`, `docket_tasks_retried`, `docket_tasks_running`, `docket_task_duration`, `docket_task_punctuality`, and worker-side `docket_tasks_stricken`) carry `docket.name`, `docket.worker`, and `docket.task`.
-- **Producer metrics** (`docket_tasks_added`, `docket_tasks_replaced`, `docket_tasks_scheduled`, and producer-side `docket_tasks_stricken`) carry `docket.name` and `docket.task`; `docket_tasks_cancelled` from `cancel()` or `cancel_many()` carries `docket.name`.
-- **System health metrics**: depth gauges (`docket_queue_depth`, `docket_schedule_depth`, `docket_parked_depth`) carry `docket.name`; `docket_redis_disruptions` carries `docket.name` and `docket.worker` on workers (not `docket.task`); `docket_strikes_in_effect` carries `docket.name` along with the strike rule's labels (`docket.task`, `docket.parameter`, `docket.operator`, and `docket.value` when set).
+- **Worker task metrics** (starts, completions, retries, running count, duration, punctuality, and worker-side strikes) carry `docket.name`, `docket.worker`, and `docket.task`.
+- **Producer metrics** (adds, replaces, schedules, and producer-side strikes) carry `docket.name` and `docket.task`; `docket_tasks_cancelled` from `cancel()` or `cancel_many()` carries `docket.name`.
+- **System health metrics**: the depth gauges carry `docket.name`; `docket_redis_disruptions` carries `docket.name` and `docket.worker` on workers; `docket_strikes_in_effect` carries `docket.name` plus the strike rule's labels (`docket.task`, `docket.parameter`, `docket.operator`, and `docket.value` when set).
 
 ### Health Checks
 
@@ -849,7 +847,7 @@ Reset reads the list once and sends a restore for each rule. Other workers
 can see those restores one at a time. A different rule added during the
 reset stays in force. Reset leaves queued tasks in place. If it stops
 partway through, run `docket strikes` to see what remains. Because reset writes
-restore instructions, it can trigger automatic compaction on 0.36+—see
+restore instructions, it can trigger automatic compaction on 0.36+; see
 [Upgrading a docket that uses strikes](#upgrading-a-docket-that-uses-strikes)
 before running it in a mixed-version fleet.
 

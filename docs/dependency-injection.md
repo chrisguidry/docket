@@ -380,7 +380,7 @@ share one result; declarations with different bindings each get their own.
 
 ### Shared
 
-While `Depends` resolves a fresh instance for each task execution, `Shared` resolves lazily on first use within a worker, caches that instance for all subsequent tasks on the same worker, and cleans up context managers when the worker shuts down. This is useful for expensive resources like connection pools, loaded configuration, or shared clients.
+While `Depends` gives each task execution a fresh value, `Shared` creates a resource lazily the first time a task on that worker asks for it and reuses it across every task that follows. If the factory is an async context manager, Docket cleans it up when the worker shuts down. It's the right home for expensive resources like connection pools, loaded configuration, or shared HTTP clients.
 
 #### Async Context Manager (with cleanup)
 
@@ -458,7 +458,7 @@ This resolves exactly like `db: Connection = Depends(get_db_connection)`. Both f
 
 ### Error Handling
 
-When a `Depends` factory raises, the task function does not run. Docket raises an `ExceptionGroup` containing the dependency failure(s) and logs which parameter failed:
+When a `Depends` factory raises, the task function never runs. Docket wraps the dependency errors in an `ExceptionGroup` and logs which parameter failed:
 
 ```python
 async def unreliable_dependency():
@@ -472,7 +472,7 @@ async def dependent_task(
     print(f"Got value: {value}")
 ```
 
-If the task declares a `Retry` (and `Retry` itself resolved), Docket retries the task as usual — re-running `Depends` factories on each attempt while keeping `Shared` dependencies cached on the worker.
+If the task has a `Retry` (and `Retry` itself resolved), Docket retries it just like a task-body failure: `Depends` factories run fresh on the next attempt, while `Shared` resources stay cached on the worker.
 
 ## Subclassing Dependency
 

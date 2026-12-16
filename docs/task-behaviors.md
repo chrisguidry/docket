@@ -214,7 +214,7 @@ async def fetch_report(
     await download_report(report_id)
 ```
 
-Each retry runs on a worker as a fresh execution of the whole task function from the start, and may run on a different worker. `Depends` factories re-run on each attempt (while `Shared` dependencies stay cached for the worker's lifetime), `Timeout` resets its deadline on each attempt, and `retry.attempt` increments with each attempt. Any side effects that ran before the failure can happen again, so keep retried tasks idempotent.
+Each retry starts the whole function over from the top, and it may land on a different worker. Your `Depends` factories run fresh on each attempt (while `Shared` resources stay cached on the worker), `Timeout` gets a fresh deadline, and `retry.attempt` counts up. Anything with side effects before the exception can run again, so keep retried tasks idempotent.
 
 ### Exponential Backoff
 
@@ -410,9 +410,9 @@ For more details on progress monitoring patterns and real-time observation, see 
 
 ## Concurrency Control
 
-Concurrency limits cap how many executions of a task can run at the same time, either across the whole task or per argument value. Like the other admission controls below (`Cooldown`, `Debounce`, and `RateLimit`), `docket.add()` still enqueues the task immediately — the limit is enforced on the **worker** when it picks up a delivery.
+Concurrency limits cap how many copies of a task can run at the same time, either across the whole task or per argument value. Like `Cooldown`, `Debounce`, and `RateLimit` below, `docket.add()` still puts the task in Redis right away, and the worker enforces the limit when it picks up a delivery.
 
-A task can declare at most one `ConcurrencyLimit` (`single=True`).
+A task can have at most one `ConcurrencyLimit` (see [`single=True` dependencies](dependency-injection.md#singletrue-dependencies)).
 
 ### Per-Argument Concurrency
 
@@ -512,7 +512,7 @@ async def monitor_concurrency_usage() -> None:
 
 ## Cooldown
 
-Cooldown executes the first delivery immediately, then drops duplicates within a window. `docket.add()` always enqueues the task; the worker checks the cooldown window when it picks up a delivery. If another delivery arrives before the window expires, the worker drops it with a `DEBUG`-level log and marks the execution `CANCELLED` (so a caller waiting on `get_result()` or `subscribe()` sees cancellation).
+Cooldown runs the first delivery right away, then drops duplicates until the window expires. Because the check happens on the worker rather than inside `docket.add()`, every call still gets enqueued. If a duplicate arrives while the window is open, the worker logs it at `DEBUG` and marks the execution `CANCELLED` (which is also what a caller waiting on `get_result()` or `subscribe()` will see).
 
 ### Per-Task Cooldown
 
@@ -529,7 +529,7 @@ async def process_webhooks(
 # First call starts immediately and sets a 30-second window
 await docket.add(process_webhooks)()
 
-# Arrives 5 seconds later — dropped (DEBUG log) and marked CANCELLED
+# Arrives 5 seconds later — quietly dropped
 await docket.add(process_webhooks)()
 ```
 
@@ -548,7 +548,7 @@ async def sync_customer(
 # First sync for customer 1001 starts immediately
 await docket.add(sync_customer)(customer_id=1001)
 
-# Duplicate for 1001 within 30s — dropped and marked CANCELLED
+# Duplicate for 1001 within 30s — dropped
 await docket.add(sync_customer)(customer_id=1001)
 
 # Different customer — runs immediately
@@ -557,7 +557,7 @@ await docket.add(sync_customer)(customer_id=2002)
 
 ### Multiple Cooldowns
 
-`Cooldown` allows multiple annotations on the same task (`single=False`), each scoped to its own parameter value. A task must pass *all* of its cooldown checks to start — if any one blocks, the delivery is dropped and marked `CANCELLED`:
+You can annotate multiple parameters with `Cooldown` on the same task, each scoped to its own parameter value. A task has to clear *all* of its cooldown windows to start. If any one blocks, the delivery is dropped:
 
 ```python
 from typing import Annotated
@@ -583,9 +583,9 @@ await docket.add(sync_data)(customer_id=2, region="eu")
 
 ## Debounce
 
-Debounce waits for submissions to settle before firing. When rapid-fire events arrive, only one task runs — after a quiet period equal to the settle window. This is a trailing-edge debounce: each new delivery resets the settle timer, and the winner runs once things calm down.
+Debounce waits for submissions to settle before firing. When rapid-fire events arrive, only one task runs — after a quiet period equal to the settle window. This is the classic "trailing-edge" debounce: keep resetting the timer on each new event, then fire once things calm down.
 
-As with `Cooldown`, `docket.add()` enqueues every submission and workers evaluate the debounce on pickup. The first delivery becomes the winner and reschedules itself; later deliveries during the settle window reset the timer, log at `DEBUG`, and are marked `CANCELLED`. Only one `Debounce` is allowed per task (`single=True`).
+Workers evaluate the debounce on pickup: the first delivery becomes the winner and reschedules itself, while later deliveries during the quiet window reset the timer, log at `DEBUG`, and finish as `CANCELLED`. You can attach only one `Debounce` per task.
 
 ### Per-Task Debounce
 
@@ -602,7 +602,7 @@ async def process_webhooks(
 # First submission becomes the "winner" and gets rescheduled
 await docket.add(process_webhooks)()
 
-# More events arrive — they reset the settle timer, log at DEBUG, and are marked CANCELLED
+# More events arrive — they reset the settle timer and get dropped
 await docket.add(process_webhooks)()
 await docket.add(process_webhooks)()
 
@@ -629,9 +629,7 @@ await docket.add(sync_customer)(customer_id=2002)  # independent window
 
 ## Rate Limiting
 
-Rate limiting caps how many times a task can execute within a sliding time window. `docket.add()` enqueues the task as usual, and the worker checks the sliding window when it picks up a delivery.
-
-By default, excess deliveries are rescheduled to when a slot opens. With `drop=True`, excess deliveries are logged at `DEBUG` and marked `CANCELLED` instead. Like `Cooldown`, you can attach multiple per-parameter `RateLimit` annotations to the same task (`single=False`).
+Rate limiting caps how many times a task can run within a sliding time window, checked on the worker when each delivery is picked up. By default, excess deliveries are rescheduled for when the next slot opens; pass `drop=True` to drop and cancel them instead (logged at `DEBUG`). Like `Cooldown`, you can stack multiple per-parameter `RateLimit` annotations on the same task.
 
 ### Per-Task Rate Limit
 
@@ -666,7 +664,7 @@ async def process_customer(
 
 ### Dropping Excess Tasks
 
-When rescheduling isn't appropriate, use `drop=True` to discard excess deliveries:
+When rescheduling doesn't make sense, pass `drop=True` to discard excess deliveries:
 
 ```python
 async def fire_webhook(
@@ -675,7 +673,7 @@ async def fire_webhook(
     await send_webhook(endpoint)
 
 # After 100 webhook calls to the same endpoint in an hour,
-# additional calls are dropped (DEBUG log) and marked CANCELLED.
+# additional calls are dropped and marked CANCELLED.
 ```
 
 ### Rate Limit vs. Cooldown vs. Debounce
@@ -685,12 +683,12 @@ async def fire_webhook(
 | **Behavior** | Allow N per window | Execute first, drop rest | Wait for quiet, then execute |
 | **Window anchored to** | Sliding (each execution) | First execution | Last submission |
 | **Over-limit default** | Reschedule | Drop (`CANCELLED`) | Drop losers (`CANCELLED`) / Reschedule winner |
-| **Multiple per task** | Yes (`single=False`) | Yes (`single=False`) | No (`single=True`) |
+| **Multiple per task** | Yes | Yes | No |
 | **Good for** | Enforcing throughput caps | Deduplicating rapid-fire | Batching bursts into one action |
 
 ### Combining with Other Controls
 
-`ConcurrencyLimit`, `Cooldown`, `Debounce`, and `RateLimit` can coexist on the same task (`ConcurrencyLimit` and `Debounce` at most once each; `Cooldown` and `RateLimit` as many times as needed across parameters):
+`ConcurrencyLimit`, `Cooldown`, `Debounce`, and `RateLimit` all play nicely together on the same task (up to one `ConcurrencyLimit` and one `Debounce`, plus as many per-parameter `Cooldown` and `RateLimit` annotations as you need):
 
 ```python
 from typing import Annotated

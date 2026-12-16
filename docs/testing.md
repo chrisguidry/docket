@@ -1,10 +1,10 @@
 # Testing with Docket
 
-Docket runs tasks in-process with an in-memory Redis backend or against a real Redis server, so you can test task logic, scheduling, retries, and workflows without extra infrastructure. The examples below use `pydocket` and `pytest`.
+Testing background tasks shouldn't mean spinning up a whole Redis stack just to run a unit test. Docket lets you call tasks directly as plain async functions, run full worker loops in-process with an in-memory backend, or point the exact same tests at a real Redis server. (The examples below use `pydocket` and `pytest`.)
 
 ## Using In-Memory Backend (No Redis Required)
 
-For fast, isolated tests without a Redis server, use the `memory://` backend powered by [burner-redis](https://github.com/prefectlabs/burner-redis). `burner-redis` is a standard dependency of `pydocket`, so no extra installation is needed.
+For fast, isolated tests without a Redis server, use the `memory://` backend powered by [burner-redis](https://github.com/prefectlabs/burner-redis). It's a standard dependency of `pydocket`, so there's nothing extra to install.
 
 ### Usage
 
@@ -46,7 +46,7 @@ For integration tests, multi-process setups, or cross-language tests (for exampl
 
 ## Testing Tasks as Simple Functions
 
-Docket tasks are ordinary Python `async` functions, so you can call them directly in unit tests and pass test values for dependency parameters:
+Often you don't even need a worker to test a task. Docket tasks are just `async` Python functions, so you can call them directly and hand them whatever test doubles you like for their dependencies:
 
 ```python
 from unittest.mock import AsyncMock
@@ -78,11 +78,11 @@ async def test_process_order_logic() -> None:
     mock_docket.add.assert_called_once()
 ```
 
-Direct calls cover business logic cleanly; bring in a `Docket` and `Worker` when you want to test scheduling, retries, concurrency limits, or cancellation.
+Direct calls are fast and easy for business logic; reach for a `Docket` and `Worker` when you want to test scheduling, retries, concurrency limits, or cancellation.
 
 ## Testing with Pytest Fixtures
 
-For end-to-end task tests, set up pytest fixtures for a `Docket` and `Worker` with a unique docket name per test and fast polling intervals.
+For end-to-end tests (the style Docket's own test suite uses), set up a pair of pytest fixtures with a unique docket name per test and snappy polling intervals:
 
 ### Basic Fixture Setup
 
@@ -116,6 +116,8 @@ async def test_worker(test_docket: Docket) -> AsyncGenerator[Worker, None]:
 ```
 
 ### Using Fixtures in Tests
+
+With those two fixtures in place, a full end-to-end task test is only a few lines:
 
 ```python
 async def send_notification(user_id: int, message: str) -> None:
@@ -330,7 +332,7 @@ async def test_order_processing_failure(test_docket: Docket, test_worker: Worker
 
 ### Test Idempotency
 
-`docket.add(..., key=key)` is a no-op when a task with that key is already scheduled or running—it keeps the first call's arguments and returns `Disposition.ALREADY_SCHEDULED`. Use `docket.replace(..., key=key)` when you want a newer call to overwrite the existing one.
+`docket.add(..., key=key)` is a no-op when a task with that key is already scheduled or running: it keeps the first call's arguments and returns `Disposition.ALREADY_SCHEDULED`. Use `docket.replace(..., key=key)` when you want a newer call to overwrite the existing one.
 
 `snapshot.future` holds both future-scheduled tasks and immediate tasks that no worker has claimed yet, so you can inspect either before starting a worker:
 

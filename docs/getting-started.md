@@ -25,7 +25,7 @@ With `pip`:
 pip install pydocket
 ```
 
-You'll also need [Redis](https://redis.io/) 6.2 or later, or [Valkey](https://valkey.io/) 8.0 or later. `pydocket` is tested in CI with Redis 6.2 and 8.10 (standalone, Cluster, ACLs, and credential providers) and Valkey 8.0 and 9.1 (including ACLs).
+You'll also need [Redis](https://redis.io/) 6.2 or later, or [Valkey](https://valkey.io/) 8.0 or later. We test `pydocket` against Redis 6.2 and 8.10 (standalone, Cluster, ACLs, and credential providers) and Valkey 8.0 and 9.1 (including ACLs).
 
 To try docket without setting up Redis, you can use the in-memory backend — see [Testing with Docket](testing.md) for details.
 
@@ -71,7 +71,7 @@ async with Docket() as docket:
 
 Sometimes though, you want to control whether multiple tasks represent the same logical work. For example, if a user clicks "process my order" multiple times, you probably only want to process that order once.
 
-Custom keys make scheduling idempotent. While a key has an active run—scheduled, queued, parked behind a concurrency limit, or running—a second `add()` with that key keeps the existing schedule and arguments and returns an execution with `disposition` set to `Disposition.ALREADY_SCHEDULED`. Once the task reaches a terminal state (`COMPLETED`, `FAILED`, or `CANCELLED`), the key can be scheduled again.
+Custom keys make scheduling idempotent. As long as a task with that key is still scheduled, queued, waiting on a concurrency limit, or running, another `add()` leaves it alone, and the first call's schedule and arguments win. Once that run finishes (completes, fails, or is cancelled), the key is free to use again.
 
 ```python
 async def process_order(order_id: int) -> None:
@@ -109,9 +109,9 @@ async def api_process_order(order_id: int):
     return {"status": "scheduled"}
 ```
 
-Custom keys also let you update or remove scheduled work with `replace()` and `cancel()`.
+Custom keys also let you reschedule or cancel work you've already queued.
 
-`docket.replace()` overwrites a scheduled, queued, or concurrency-parked task with new timing and arguments. If a previous run with that key is already running, `replace()` does not cancel it—it supersedes that run (bumping the key's generation so the older run's ending or retries won't overwrite the replacement or announce completion for the key) and schedules the new run.
+`docket.replace()` swaps in new timing and arguments for a task that hasn't started yet (whether it's scheduled, queued, or waiting on a concurrency limit). If an earlier run with that key is already executing, `replace()` lets it finish in the background while scheduling your new run. The older run is marked superseded, so its result or retries won't overwrite the replacement or announce completion for the key.
 
 ```python
 key = f"reminder-{customer_id}"
@@ -132,7 +132,7 @@ await docket.replace(send_reminder, when=next_month, key=key)(
 await docket.cancel(key)
 ```
 
-`docket.cancel(key)` removes a queued or scheduled task atomically and publishes a cancellation signal so each worker that receives it tries to stop every run currently executing under that key, including an older run that a replacement superseded. A run may finish before the signal arrives.
+`docket.cancel(key)` removes any queued or scheduled task atomically and signals workers to stop every active run under that key, including an older run that a replacement superseded. A run may still finish before the signal reaches its worker.
 
 When you're scheduling many tasks at once, `add_many` and `replace_many`
 send the whole batch to Redis in a single pipelined round-trip instead of
@@ -226,13 +226,13 @@ async def flaky_api_call(
     print(f"Success on attempt {retry.attempt}")
 ```
 
-Tasks use a dependency injection pattern similar to FastAPI. The `Retry` dependency tells Docket how to handle failures for that specific task. Each retry runs the entire task function again from the start, so any side effects that ran before the exception can happen again.
+Tasks use a dependency injection pattern similar to FastAPI, and `Retry` tells Docket how to handle failures for that task. Keep in mind that each retry runs the whole function again from the top, so any side effects before the exception can happen twice.
 
 ## Worker Configuration
 
-Workers handle task delivery guarantees and fault tolerance. By default, workers process up to 10 tasks simultaneously, which you can adjust with the `concurrency=` parameter or `--concurrency` CLI option.
+Workers handle task delivery guarantees and fault tolerance. By default, each worker runs up to 10 tasks at a time, which you can tune with `concurrency=` or `--concurrency`.
 
-While a task runs, its worker periodically renews its lease in Redis (four times per `redelivery_timeout`). If a worker crashes or stops renewing leases, another worker picks up the task after `redelivery_timeout` elapses (5 minutes by default). `redelivery_timeout` controls failover time, not how long a task is allowed to run—for a runtime cap, use `Timeout`.
+While a task is running, its worker keeps renewing its lease in Redis (four times per `redelivery_timeout`), so long-running tasks stay owned as long as the worker is healthy. If a worker crashes or goes dark, another worker picks up the task once `redelivery_timeout` passes (5 minutes by default). To cap how long a task is allowed to run, reach for [`Timeout`](task-behaviors.md#task-timeouts).
 
 Docket provides at-least-once delivery semantics, meaning tasks may be delivered more than once if workers crash, so design your tasks to be idempotent when possible.
 
@@ -292,7 +292,9 @@ For detailed information on state tracking, progress monitoring, result retrieva
 
 ## What's Next?
 
-- **[Task Behaviors](task-behaviors.md)** - `Perpetual` and `Cron` schedules, retries, timeouts, progress reporting, concurrency control, cooldown, debounce, and `RateLimit`
+Ready to go deeper?
+
+- **[Task Behaviors](task-behaviors.md)** - Perpetual and cron schedules, retries, timeouts, progress reporting, concurrency limits, cooldown, debounce, and rate limits
 - **[Dependency Injection](dependency-injection.md)** - Access current docket, custom dependencies, shared resources
 - **[Testing with Docket](testing.md)** - In-memory backend and testing utilities for unit and integration tests
 - **[Task Design Patterns](task-patterns.md)** - Find & flood, task scattering, logging, and task chains

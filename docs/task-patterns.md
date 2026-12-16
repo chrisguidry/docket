@@ -1,6 +1,6 @@
 # Task Design Patterns
 
-These patterns cover common ways to structure background work in Docket, from batch fan-out and time-scattered jobs to multi-step task chains.
+Background queues shine once you start composing small tasks into bigger shapes. The patterns below cover the ones Docket was built around, from find-and-flood batching and time-scattered jobs to multi-step task chains.
 
 ## Find & Flood Pattern
 
@@ -29,7 +29,7 @@ async def process_single_order(order_id: int) -> None:
     await send_confirmation_email(order_id)
 ```
 
-When discovery returns hundreds of items, swap the loop for `add_many` below so you don't pay a Redis round-trip per task.
+Separating discovery from execution keeps the perpetual task quick and lightweight while spreading the real work across your worker fleet. Once discovery starts returning hundreds of items, swap the loop for `add_many` below so you don't pay a Redis round-trip per task.
 
 ## Batch Scheduling with add_many and replace_many
 
@@ -232,9 +232,9 @@ await daily_cleanup_agenda.scatter(
 
 ### Failure Behavior
 
-`scatter()` validates `over` and resolves every task name before scheduling anything. If a task name isn't registered, it raises `KeyError` and leaves the docket untouched.
+`scatter()` validates `over` and resolves every task name before scheduling anything, so an unregistered task name raises `KeyError` and leaves your docket untouched.
 
-Once validation passes, `scatter()` calls `docket.add()` sequentially for each task. If an error occurs partway through scheduling — such as a Redis connection failure — tasks added before the failure remain scheduled, and the remaining tasks are not sent. Passing explicit `key` values lets you retry `scatter()` safely after a partial failure without duplicating tasks that already landed:
+Once validation passes, `scatter()` schedules each task one by one. If something goes wrong partway through, like a Redis hiccup, the tasks added before the error stay scheduled and the rest never get sent. Giving each task an explicit `key` makes retrying `scatter()` safe, because anything that already landed turns into a harmless `ALREADY_SCHEDULED` no-op:
 
 ```python
 agenda = Agenda()
@@ -299,9 +299,9 @@ async def process_large_dataset(
     )
 ```
 
-Docket does not have a built-in barrier or chord that automatically waits for a dynamic set of subtasks to finish. Avoid guessing a completion time like `now + timedelta(hours=2)` — a slow batch will finalize early with missing chunks, and a fast batch will sit idle waiting for the timer. Instead, coordinate finalization explicitly in one of two ways:
+Docket doesn't ship a built-in barrier or chord to wait on a dynamic set of subtasks. It's tempting to schedule `finalize_dataset` two hours out and hope the chunks beat the clock, until a slow batch finalizes half-finished, or a fast batch finishes in two minutes and sits around waiting for the timer. Two better ways to close the loop:
 
-1. **Track completion in your database or Redis**, and have the last chunk to finish schedule `finalize_dataset` with a deterministic key so concurrent or retried chunks never schedule it twice:
+1. **Track completion in your database or Redis**, and let the last chunk to finish schedule `finalize_dataset` with a deterministic key so concurrent or retried chunks never schedule it twice:
 
 ```python
 async def process_chunk(
@@ -319,11 +319,11 @@ async def process_chunk(
         )(dataset_id)
 ```
 
-2. **Schedule a `Perpetual` watcher task** that checks whether all chunks are done, schedules `finalize_dataset` with `key=f"finalize:{dataset_id}"` once they are, and calls `perpetual.cancel()` to stop polling.
+2. **Use a `Perpetual` watcher task** that checks whether all chunks are done, schedules `finalize_dataset` with `key=f"finalize:{dataset_id}"` once they are, and calls `perpetual.cancel()` to bow out.
 
 ### Conditional Workflows
 
-Tasks can decide which follow-up work to schedule based on what they find. As with sequential chains, give downstream tasks deterministic keys so a retry after a transient failure doesn't schedule duplicate campaigns:
+Tasks can decide what to schedule next based on what they find. Deterministic keys keep retries from firing off duplicate campaigns if something fails partway through:
 
 ```python
 async def analyze_user_behavior(
