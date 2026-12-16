@@ -63,22 +63,64 @@ jobs:
           python3 ../release/version.py rust v0.0.1
           cargo publish --dry-run --locked --allow-dirty -p docket-rs-macros -p docket-rs
 
-  # The backends run the same test binaries, so each job builds them once and
-  # runs them against its backends in turn.  One job for every backend would
-  # take about as long as the slowest Python job, so the backends are split
-  # between two.
+  # Every backend runs the same test binaries, so this job builds them once and
+  # the jobs below download them.
+  build-tests:
+    name: Build the Rust tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the tests
+        run: cargo nextest archive --workspace --all-features --locked --archive-file rust-tests.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-tests
+          path: rust/rust-tests.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      # nextest does not run documentation tests.  None of ours reads
+      # DOCKET_TEST_URL, so one run covers every backend.
+      - name: Run the documentation tests
+        run: cargo test --workspace --all-features --locked --doc
+
   test:
-    name: Rust, ${{ matrix.name }}
+    name: Rust, ${{ matrix.backend.name }}
+    needs: build-tests
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Redis
-            backends: redis-6 redis-8 redis-8-cluster redis-8-acl redis-8-sentinel
-          - name: Memory and Valkey
-            backends: memory valkey-8 valkey-9
+        backend:
+          - { name: Memory, image: "", mode: "" }
+          - { name: Redis 6, image: "redis:6.2", mode: plain }
+          - { name: Redis 8, image: "redis:8.10", mode: plain }
+          - { name: Redis 8 Cluster, image: "redis:8.10", mode: cluster }
+          - { name: Redis 8 with ACL, image: "redis:8.10", mode: acl }
+          - { name: Redis 8 with Sentinel, image: "redis:8.10", mode: sentinel }
+          - { name: Valkey 8, image: "valkey/valkey:8.0", mode: plain }
+          - { name: Valkey 9, image: "valkey/valkey:9.1", mode: plain }
     defaults:
       run:
         working-directory: rust
@@ -89,22 +131,26 @@ jobs:
 
       - uses: ./.github/actions/docker-hub-mirror
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          workspaces: rust
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          tool: cargo-nextest
 
-      - name: Build the tests
-        run: cargo test --workspace --all-features --locked --no-run
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-tests
+          path: rust
 
-      # Each backend's output is in a log group named for it, and a backend
-      # that fails leaves an annotation with its name.
-      - name: Run the tests on each backend
-        env:
-          BACKENDS: ${{ matrix.backends }}
-        run: scripts/test-backends.sh $BACKENDS
+      - name: Start ${{ matrix.backend.name }}
+        if: matrix.backend.image != ''
+        run: echo "DOCKET_TEST_URL=$(scripts/test-redis.sh ${{ matrix.backend.image }} ${{ matrix.backend.mode }})" >> "$GITHUB_ENV"
+
+      # The tests hold the absolute paths of the build job's checkout, such as
+      # the path of the docket-rs binary, so the archive unpacks into the same
+      # place here.  cargo-nextest is called by its own name because `cargo`
+      # would first install the toolchain that rust-toolchain.toml pins, and
+      # this job compiles nothing.
+      - name: Run the tests
+        run: cargo-nextest nextest run --archive-file rust-tests.tar.zst --extract-to . --no-fail-fast
 
   # GitHub's Windows runners cannot run Redis containers, so memory:// stands
   # in for Redis, as it does in Python's Windows jobs.  The conformance agent
