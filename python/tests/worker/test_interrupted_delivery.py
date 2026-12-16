@@ -156,7 +156,7 @@ def stopped_clock(monkeypatch: pytest.MonkeyPatch, claimed: Execution) -> None:
 
     class StoppedClock(datetime):
         @classmethod
-        def now(cls, tz: tzinfo | None = None) -> "StoppedClock":
+        def now(cls, tz: tzinfo | None = None) -> datetime:
             return cls.fromtimestamp(frozen, tz)
 
     monkeypatch.setattr(execution_module, "datetime", StoppedClock)
