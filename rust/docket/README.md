@@ -441,5 +441,12 @@ cargo test --workspace --all-features
 DOCKET_TEST_URL=$(scripts/test-redis.sh redis:8.10 cluster) cargo test --workspace --all-features
 ```
 
+`scripts/test-backends.sh` runs them against several backends in turn, as CI
+does, and starts and removes each backend's Redis around its run:
+
+```bash
+scripts/test-backends.sh memory redis-8 redis-8-cluster redis-8-sentinel
+```
+
 CI measures coverage on nightly across `memory://`, Redis, a cluster, and
 Sentinel together, and requires 100% of lines, regions, and functions.

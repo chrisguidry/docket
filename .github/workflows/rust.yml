@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# Line tables are enough for a panic's backtrace, and they keep the cached
+# dependencies small enough that GitHub does not evict them.  The test
+# profile takes this from the dev profile.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   lint:
     name: Rust lints
@@ -29,6 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -56,22 +63,22 @@ jobs:
           python3 ../release/version.py rust v0.0.1
           cargo publish --dry-run --locked --allow-dirty -p docket-rs-macros -p docket-rs
 
+  # The backends run the same test binaries, so each job builds them once and
+  # runs them against its backends in turn.  One job for every backend would
+  # take about as long as the slowest Python job, so the backends are split
+  # between two.
   test:
-    name: Rust, ${{ matrix.backend.name }}
+    name: Rust, ${{ matrix.name }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        backend:
-          - { name: Memory, image: "", mode: "" }
-          - { name: Redis 6, image: "redis:6.2", mode: plain }
-          - { name: Redis 8, image: "redis:8.10", mode: plain }
-          - { name: Redis 8 Cluster, image: "redis:8.10", mode: cluster }
-          - { name: Redis 8 with ACL, image: "redis:8.10", mode: acl }
-          - { name: Redis 8 with Sentinel, image: "redis:8.10", mode: sentinel }
-          - { name: Valkey 8, image: "valkey/valkey:8.0", mode: plain }
-          - { name: Valkey 9, image: "valkey/valkey:9.1", mode: plain }
+        include:
+          - name: Redis
+            backends: redis-6 redis-8 redis-8-cluster redis-8-acl redis-8-sentinel
+          - name: Memory and Valkey
+            backends: memory valkey-8 valkey-9
     defaults:
       run:
         working-directory: rust
@@ -87,13 +94,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Start ${{ matrix.backend.name }}
-        if: matrix.backend.image != ''
-        run: echo "DOCKET_TEST_URL=$(scripts/test-redis.sh ${{ matrix.backend.image }} ${{ matrix.backend.mode }})" >> "$GITHUB_ENV"
+      - name: Build the tests
+        run: cargo test --workspace --all-features --locked --no-run
 
-      - name: Run the tests
-        run: cargo test --workspace --all-features --locked
+      # Each backend's output is in a log group named for it, and a backend
+      # that fails leaves an annotation with its name.
+      - name: Run the tests on each backend
+        env:
+          BACKENDS: ${{ matrix.backends }}
+        run: scripts/test-backends.sh $BACKENDS
 
   # GitHub's Windows runners cannot run Redis containers, so memory:// stands
   # in for Redis, as it does in Python's Windows jobs.  The conformance agent
@@ -116,6 +127,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run the tests
         run: cargo test --workspace --exclude docket-conformance-agent --all-features --locked
@@ -125,9 +137,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     # Coverage runs on nightly, where `coverage(off)` works.  This overrides
-    # the release that rust/rust-toolchain.toml pins.
+    # the release that rust/rust-toolchain.toml pins.  The nightly is dated
+    # because rust-cache's key includes the compiler's version, and each new
+    # nightly would start the cache over.  Move it here and in the toolchain
+    # step together; nothing moves it for us.
     env:
-      RUSTUP_TOOLCHAIN: nightly
+      RUSTUP_TOOLCHAIN: nightly-2026-12-15
     defaults:
       run:
         working-directory: rust
@@ -138,8 +153,9 @@ jobs:
 
       - uses: ./.github/actions/docker-hub-mirror
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # nightly
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: nightly-2026-12-15
           components: llvm-tools-preview
 
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
@@ -149,6 +165,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Each backend reaches code the others do not, so the gate applies to
       # their runs together.
