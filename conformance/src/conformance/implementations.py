@@ -4,11 +4,13 @@ An implementation is named ``language@version``.  For Python, ``main`` is the
 working tree, ``release`` is the newest pydocket tag, and anything else is a
 version on PyPI.  Each one gets its own virtual environment, and all of them
 run the agent from the working tree.  For Rust, ``main`` is the working tree,
-built with Cargo.
+built with Cargo, or the binaries in ``CONFORMANCE_RUST_BINARIES`` when that
+names a directory that holds a build of it.
 """
 
 import asyncio
 import logging
+import os
 import sys
 import urllib.request
 from dataclasses import dataclass
@@ -110,25 +112,32 @@ async def prepare_python(version: str, workdir: Path) -> Implementation:
 async def prepare_rust(version: str) -> Implementation:
     if version != "main":
         raise SystemExit("docket-rs runs only from the working tree, as rust@main")
-    logger.info("Building docket-rs's agent")
-    await run(
-        "cargo",
-        "build",
-        "--quiet",
-        "--release",
-        "--manifest-path",
-        str(REPOSITORY / "rust" / "Cargo.toml"),
-        "--package",
-        "docket-conformance-agent",
-        "--package",
-        "docket-rs",
-        "--features",
-        "docket-rs/cli,docket-rs/tls-ring",
-        "--bins",
-    )
-    agent = REPOSITORY / "rust" / "target" / "release" / "docket-conformance-agent"
+    # CI builds the agent in one job and hands it to each job that runs it, so
+    # the release build happens once rather than in every one of them.
+    if prebuilt := os.environ.get("CONFORMANCE_RUST_BINARIES"):
+        binaries = Path(prebuilt)
+        logger.info("Using docket-rs's agent from %s", binaries)
+    else:
+        logger.info("Building docket-rs's agent")
+        await run(
+            "cargo",
+            "build",
+            "--quiet",
+            "--release",
+            "--manifest-path",
+            str(REPOSITORY / "rust" / "Cargo.toml"),
+            "--package",
+            "docket-conformance-agent",
+            "--package",
+            "docket-rs",
+            "--features",
+            "docket-rs/cli,docket-rs/tls-ring",
+            "--bins",
+        )
+        binaries = REPOSITORY / "rust" / "target" / "release"
+    agent = binaries / "docket-conformance-agent"
     return Implementation(
-        "rust@main", [str(agent)], agent.with_name("docket-rs"), working_tree=True
+        "rust@main", [str(agent)], binaries / "docket-rs", working_tree=True
     )
 
 

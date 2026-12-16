@@ -7,8 +7,45 @@ permissions:
   contents: read
 
 jobs:
+  # The jobs that run docket-rs's agent take it from this job, so the release
+  # build happens once rather than in each of them.
+  rust-agent:
+    name: Build the Rust agent
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The driver's own build, from prepare_rust in
+      # conformance/src/conformance/implementations.py.
+      - name: Build the agent and the CLI
+        run: >
+          cargo build --release --manifest-path rust/Cargo.toml
+          --package docket-conformance-agent --package docket-rs
+          --features docket-rs/cli,docket-rs/tls-ring --bins
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-agent
+          path: |
+            rust/target/release/docket-conformance-agent
+            rust/target/release/docket-rs
+          if-no-files-found: error
+          retention-days: 1
+
   conformance:
     name: Conformance, ${{ matrix.implementation }}
+    needs: rust-agent
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     strategy:
@@ -36,15 +73,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --upgrade-package redis
 
-      - name: Install Rust
+      # Artifacts do not keep the executable bit.
+      - name: Download the Rust agent
         if: startsWith(matrix.implementation, 'rust')
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-
-      - name: Cache the Rust build
-        if: startsWith(matrix.implementation, 'rust')
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          workspaces: rust
+          name: rust-agent
+          path: ${{ runner.temp }}/rust-agent
+
+      - name: Use the downloaded Rust agent
+        if: startsWith(matrix.implementation, 'rust')
+        run: |
+          chmod +x "$RUNNER_TEMP"/rust-agent/*
+          echo "CONFORMANCE_RUST_BINARIES=$RUNNER_TEMP/rust-agent" >> "$GITHUB_ENV"
 
       - name: backoff
         run: uv run python -m conformance backoff --implementation ${{ matrix.implementation }}
@@ -93,6 +134,7 @@ jobs:
 
   telemetry:
     name: Telemetry and operator commands, python@main and rust@main
+    needs: rust-agent
     runs-on: ubuntu-26.04
     timeout-minutes: 10
 
@@ -114,11 +156,17 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --upgrade-package redis
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Artifacts do not keep the executable bit.
+      - name: Download the Rust agent
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          workspaces: rust
+          name: rust-agent
+          path: ${{ runner.temp }}/rust-agent
+
+      - name: Use the downloaded Rust agent
+        run: |
+          chmod +x "$RUNNER_TEMP"/rust-agent/*
+          echo "CONFORMANCE_RUST_BINARIES=$RUNNER_TEMP/rust-agent" >> "$GITHUB_ENV"
 
       - name: telemetry
         run: uv run python -m conformance telemetry --implementation python@main --implementation rust@main
@@ -181,6 +229,7 @@ jobs:
 
   chaos-rust:
     name: Chaos tests, rust@main
+    needs: rust-agent
     runs-on: ubuntu-26.04
     timeout-minutes: 10
 
@@ -202,11 +251,17 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --upgrade-package redis
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Artifacts do not keep the executable bit.
+      - name: Download the Rust agent
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          workspaces: rust
+          name: rust-agent
+          path: ${{ runner.temp }}/rust-agent
+
+      - name: Use the downloaded Rust agent
+        run: |
+          chmod +x "$RUNNER_TEMP"/rust-agent/*
+          echo "CONFORMANCE_RUST_BINARIES=$RUNNER_TEMP/rust-agent" >> "$GITHUB_ENV"
 
       - name: chaos
         run: uv run python -m conformance chaos --implementation rust@main

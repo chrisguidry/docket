@@ -22,6 +22,11 @@ An implementation is named `language@version`.
 | `python@0.25.2` | That version of pydocket, from PyPI. |
 | `rust@main` | docket-rs from the working tree, built with Cargo. |
 
+When `CONFORMANCE_RUST_BINARIES` names a directory, `rust@main` runs the
+`docket-conformance-agent` and `docket-rs` binaries in it and builds nothing.
+CI builds them once and hands them to each job that runs them.  The driver does
+not check that they match the working tree.
+
 Each Python implementation gets its own virtual environment. Every implementation
 runs its language’s agent from the working tree.  When you give more than one, the
 driver chooses one at random for each agent it starts.

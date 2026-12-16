@@ -11,6 +11,15 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request cancels the run it replaces.  Every other run
+# gets a group of its own, so a run on main is never cancelled or held back
+# behind another.  The group belongs here, in the calling workflow.  Inside
+# the workflows it calls, github.workflow is also CI, so a group there would
+# be shared by all of them.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   python:
     name: Python

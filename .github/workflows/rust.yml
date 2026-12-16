@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# Line tables are enough for a panic's backtrace, and they keep the cached
+# dependencies small enough that GitHub does not evict them.  The test
+# profile takes this from the dev profile.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   lint:
     name: Rust lints
@@ -29,6 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -56,8 +63,50 @@ jobs:
           python3 ../release/version.py rust v0.0.1
           cargo publish --dry-run --locked --allow-dirty -p docket-rs-macros -p docket-rs
 
+  # Every backend runs the same test binaries, so this job builds them once and
+  # the jobs below download them.
+  build-tests:
+    name: Build the Rust tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the tests
+        run: cargo nextest archive --workspace --all-features --locked --archive-file rust-tests.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-tests
+          path: rust/rust-tests.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      # nextest does not run documentation tests.  None of ours reads
+      # DOCKET_TEST_URL, so one run covers every backend.
+      - name: Run the documentation tests
+        run: cargo test --workspace --all-features --locked --doc
+
   test:
     name: Rust, ${{ matrix.backend.name }}
+    needs: build-tests
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
@@ -82,18 +131,26 @@ jobs:
 
       - uses: ./.github/actions/docker-hub-mirror
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          workspaces: rust
+          tool: cargo-nextest
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-tests
+          path: rust
 
       - name: Start ${{ matrix.backend.name }}
         if: matrix.backend.image != ''
         run: echo "DOCKET_TEST_URL=$(scripts/test-redis.sh ${{ matrix.backend.image }} ${{ matrix.backend.mode }})" >> "$GITHUB_ENV"
 
+      # The tests hold the absolute paths of the build job's checkout, such as
+      # the path of the docket-rs binary, so the archive unpacks into the same
+      # place here.  cargo-nextest is called by its own name because `cargo`
+      # would first install the toolchain that rust-toolchain.toml pins, and
+      # this job compiles nothing.
       - name: Run the tests
-        run: cargo test --workspace --all-features --locked
+        run: cargo-nextest nextest run --archive-file rust-tests.tar.zst --extract-to . --no-fail-fast
 
   # GitHub's Windows runners cannot run Redis containers, so memory:// stands
   # in for Redis, as it does in Python's Windows jobs.  The conformance agent
@@ -116,6 +173,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run the tests
         run: cargo test --workspace --exclude docket-conformance-agent --all-features --locked
@@ -125,9 +183,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     # Coverage runs on nightly, where `coverage(off)` works.  This overrides
-    # the release that rust/rust-toolchain.toml pins.
+    # the release that rust/rust-toolchain.toml pins.  The nightly is dated
+    # because rust-cache's key includes the compiler's version, and each new
+    # nightly would start the cache over.  Move it here and in the toolchain
+    # step together; nothing moves it for us.
     env:
-      RUSTUP_TOOLCHAIN: nightly
+      RUSTUP_TOOLCHAIN: nightly-2026-12-15
     defaults:
       run:
         working-directory: rust
@@ -138,8 +199,9 @@ jobs:
 
       - uses: ./.github/actions/docker-hub-mirror
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # nightly
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: nightly-2026-12-15
           components: llvm-tools-preview
 
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
@@ -149,6 +211,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Each backend reaches code the others do not, so the gate applies to
       # their runs together.
