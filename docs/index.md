@@ -1,7 +1,15 @@
 # Welcome to docket
 
-Docket is a distributed background task system for Python functions with a focus
-on the scheduling of future work as seamlessly and efficiently as immediate work.
+Docket runs background functions across your machines, now or later, with Redis
+or Valkey keeping the queue. Use the same API whether a task runs right away or
+next Tuesday.
+
+Docket speaks Python (`pydocket`) and Rust (`docket-rs`) today, with more
+languages on the way. Every implementation shares one Redis data model, one set
+of Lua scripts, and one conformance suite. This site focuses on Python
+(`pydocket`); if you're here for Rust, head to the
+[`docket-rs` README](https://github.com/chrisguidry/docket/blob/main/rust/docket/README.md)
+or [docs.rs/docket-rs](https://docs.rs/docket-rs).
 
 [![PyPI - Version](https://img.shields.io/pypi/v/pydocket)](https://pypi.org/project/pydocket/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/pydocket)](https://pypi.org/project/pydocket/)
@@ -62,15 +70,14 @@ Howdy, John at 2025-03-05 13:58:24.550773!
 
 ## Why docket?
 
-⚡️ Snappy one-way background task processing without any bloat
-
-📅 Schedule immediate or future work seamlessly with the same interface
-
-⏭️ Skip problematic tasks or parameters without redeploying
-
-🌊 Purpose-built for Redis streams
-
-🧩 Fully type-complete and type-aware for your background task functions
+- Run fire-and-forget tasks on Redis streams, or await results (`get_result()`)
+  when you need an answer back.
+- Schedule immediate or future work through the same interface.
+- Skip a problematic task, or just one set of arguments, without redeploying.
+- Catch bad task arguments with your Python type checker before a worker ever
+  sees them.
+- Inject dependencies and attach retries, timeouts, cron schedules, and rate or
+  concurrency limits right in your function signature.
 
 ## How It Works
 
@@ -80,7 +87,9 @@ docket integrates two modes of task execution:
 2. **Scheduled tasks** are pushed onto a Redis sorted set with a schedule time. A loop within each worker moves scheduled tasks onto the stream when their schedule time has arrived. A Lua script moves them atomically, at most 1000 tasks per call, and the loop calls it again until no due task is left, so a large backlog does not block Redis for the whole move.
 
 Docket requires [Redis](https://redis.io/) 6.2 or later, or
-[Valkey](https://valkey.io/) 8.0 or later. Docket is tested with Redis 6.2 and
-8.10, Redis 8.10 in cluster mode, and Valkey 8.0 and 9.1.
+[Valkey](https://valkey.io/) 8.0 or later. We test it against Redis 6.2 and
+8.10 (standalone, Cluster, ACLs, credential providers, plus Sentinel in
+`docket-rs`), Valkey 8.0 and 9.1 (including ACLs in `pydocket`), and an
+in-memory `memory://` backend for running tests without a server.
 
 For more detailed information, check out our [Getting Started](getting-started.md) guide or dive into the [API Reference](api-reference.md).

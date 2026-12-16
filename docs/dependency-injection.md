@@ -2,45 +2,42 @@
 
 Docket includes a dependency injection system that provides access to context, configuration, and custom resources. It's similar to FastAPI's dependency injection but tailored for background task patterns.
 
-As of version 0.18.0, Docket's dependency injection is built on the
+Docket's dependency injection is built on the
 [`uncalled-for`](https://github.com/chrisguidry/uncalled-for) package
 ([PyPI](https://pypi.org/project/uncalled-for/)), which provides the core
 resolution engine, `Depends`, `Shared`, `CallArgument`, and the `Dependency`
-base class.  Docket
-layers on task-specific context (`CurrentDocket`, `CurrentWorker`, etc.) and
-behavioral dependencies (`Retry`, `Perpetual`, `Timeout`, etc.).
+base class. Docket layers on task-specific context (`CurrentDocket`,
+`CurrentWorker`, etc.) and behavioral dependencies (`Retry`, `Perpetual`,
+`Timeout`, etc.).
 
 ## Contextual Dependencies
 
 ### Accessing the Current Docket
 
-Tasks often need to schedule more work. The `CurrentDocket` dependency gives you access to the same docket the worker is processing:
+Tasks often need to schedule other tasks. The `CurrentDocket` dependency gives you access to the same docket the worker is processing:
 
 ```python
-from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from docket import Docket, CurrentDocket
 
-def now() -> datetime:
-    return datetime.now(timezone.utc)
-
-async def poll_for_file(
-    file_path: str,
-    docket: Docket = CurrentDocket()
+async def process_order(
+    order_id: int,
+    customer_email: str,
+    docket: Docket = CurrentDocket(),
 ) -> None:
-    path = Path(file_path)
-    if path.exists():
-        print(f"File {file_path} found!")
-        return
+    await charge_order(order_id)
 
-    # Schedule another check in 30 seconds
+    # Fan out follow-up work to other tasks
+    await docket.add(send_receipt, key=f"receipt-{order_id}")(
+        order_id, customer_email
+    )
+    follow_up = datetime.now(timezone.utc) + timedelta(days=7)
     await docket.add(
-        poll_for_file,
-        when=now() + timedelta(seconds=30)
-    )(file_path)
+        request_review, when=follow_up, key=f"review-{order_id}"
+    )(order_id, customer_email)
 ```
 
-This is especially useful for self-perpetuating tasks that create chains of future work.
+For a task that reschedules *itself* — whether on a fixed interval or with a dynamic delay via `perpetual.after()` or `perpetual.at()` — use [`Perpetual`](task-behaviors.md#perpetual-tasks) instead of scheduling from `CurrentDocket`.
 
 ### Getting Your Task Key
 
@@ -381,7 +378,9 @@ Caching still applies per task execution, keyed by the function and its
 bindings. Two `Depends(same_function)` declarations with the same bindings
 share one result; declarations with different bindings each get their own.
 
-While `Depends` resolves a fresh instance for each task, `Shared` resolves once at worker startup and provides the same instance to all tasks for the worker's lifetime. This is useful for expensive resources like connection pools, loaded configuration, or shared clients.
+### Shared
+
+While `Depends` gives each task execution a fresh value, `Shared` creates a resource lazily the first time a task on that worker asks for it and reuses it across every task that follows. If the factory is an async context manager, Docket cleans it up when the worker shuts down. It's the right home for expensive resources like connection pools, loaded configuration, or shared HTTP clients.
 
 #### Async Context Manager (with cleanup)
 
@@ -459,7 +458,7 @@ This resolves exactly like `db: Connection = Depends(get_db_connection)`. Both f
 
 ### Error Handling
 
-When dependencies fail, the entire task fails with detailed error information:
+When a `Depends` factory raises, the task function never runs. Docket wraps the dependency errors in an `ExceptionGroup` and logs which parameter failed:
 
 ```python
 async def unreliable_dependency():
@@ -473,7 +472,7 @@ async def dependent_task(
     print(f"Got value: {value}")
 ```
 
-If `unreliable_dependency` fails, the task won't execute and the error will be logged with context about which dependency failed. This prevents tasks from running with incomplete or invalid dependencies.
+If the task has a `Retry` (and `Retry` itself resolved), Docket retries it just like a task-body failure: `Depends` factories run fresh on the next attempt, while `Shared` resources stay cached on the worker.
 
 ## Subclassing Dependency
 
@@ -683,9 +682,21 @@ the other worker settings.
 
 ### `single=True` dependencies
 
-`Timeout`, `Retry`, `Perpetual`, `ConcurrencyLimit`, and `Debounce` are
-`single=True`: a task may have at most one of each in scope. That rule
-applies across task- and worker-level declarations together, so
-declaring (for example) a `Timeout` on both the task and the worker
-fails the task with a `ValueError` naming both sources. Declare each
-one in exactly one place.
+These dependency families are `single=True`, meaning a task may have at
+most one of each in scope:
+
+- `Runtime`: `Timeout`
+- `FailureHandler`: `Retry`, `ExponentialRetry`
+- `CompletionHandler`: `Perpetual`, `Cron`
+- `ConcurrencyLimit`
+- `Debounce`
+
+Everything else (`RateLimit`, `Cooldown`, `Progress`, `Depends`, `Shared`,
+and contextual dependencies) has `single=False` and may appear multiple
+times on a task.
+
+The `single=True` rule applies across task- and worker-level declarations
+together, and across subclasses of the same base (such as `Retry` with
+`ExponentialRetry`, or `Perpetual` with `Cron`). Declaring a conflict
+fails the task with a `ValueError` naming both sources. Declare each one
+in exactly one place.
