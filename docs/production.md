@@ -319,6 +319,19 @@ async with Docket(name="orders", url="myscheme:///some/where") as docket:
 A URL whose scheme no installed package provides fails with an error naming the
 entry-point group. Docket for Rust doesn't load these backends.
 
+For example, [pionlite](https://pypi.org/project/pionlite/) registers `pion://`,
+which runs a Redis-compatible engine inside the Python process and keeps its
+data in the URL's path, with no Redis server. Only one process can open a
+directory, so the code that schedules tasks and the workers that run them share
+that process. It has wheels for macOS on Apple silicon and for Linux on x86-64
+and ARM64:
+
+```python
+# pip install pionlite 'pydocket>=0.35'
+async with Docket(name="orders", url="pion:///var/lib/orders") as docket:
+    ...
+```
+
 ### Redis Outages
 
 A worker keeps running through Redis trouble. When Redis drops the connection,
