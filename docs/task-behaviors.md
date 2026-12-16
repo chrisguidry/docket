@@ -4,7 +4,7 @@ Docket tasks can declare behavioral defaults like retries, timeouts, progress re
 
 ## Perpetual Tasks
 
-Perpetual tasks automatically reschedule themselves, making them well-suited for recurring work like health checks, data synchronization, or periodic cleanup operations.
+Perpetual tasks automatically reschedule themselves after each run for recurring work like health checks, data synchronization, or periodic cleanup.
 
 ### Basic Perpetual Tasks
 
@@ -103,19 +103,16 @@ async def adaptive_rate_limiter(
 
 ### Error Resilience
 
-Perpetual tasks automatically reschedule themselves regardless of success or failure:
+Perpetual tasks reschedule themselves whether they succeed or raise an exception, so you don't need a `try`/`except` block to keep the schedule going:
 
 ```python
 async def resilient_sync(
     source_url: str,
     perpetual: Perpetual = Perpetual(every=timedelta(minutes=15))
 ) -> None:
-    # This will ALWAYS reschedule, whether it succeeds or fails
     await sync_data_from_source(source_url)
     print(f"Successfully synced data from {source_url}")
 ```
-
-You don't need try/except blocks to ensure rescheduling - Docket handles this automatically. Whether the task completes successfully or raises an exception, the next execution will be scheduled according to the `every` interval.
 
 ### Testing perpetual tasks
 
@@ -201,6 +198,22 @@ docket.register(daily_cleanup)
 Since cron tasks are automatic by default, they must not require any arguments.
 
 ## Retrying Tasks
+
+Add a `Retry` dependency to retry a task when it raises an exception. By default `Retry` waits a fixed delay between attempts:
+
+```python
+from datetime import timedelta
+from docket import Retry
+
+async def fetch_report(
+    report_id: str,
+    retry: Retry = Retry(attempts=3, delay=timedelta(seconds=5)),
+) -> None:
+    # Runs up to 3 times total, waiting 5 seconds between attempts
+    await download_report(report_id)
+```
+
+Each retry runs on a worker as a fresh execution of the whole task function from the start, and may run on a different worker. `Depends` factories re-run on each attempt (while `Shared` dependencies stay cached for the worker's lifetime), `Timeout` resets its deadline on each attempt, and `retry.attempt` increments with each attempt. Any side effects that ran before the failure can happen again, so keep retried tasks idempotent.
 
 ### Exponential Backoff
 
@@ -396,7 +409,9 @@ For more details on progress monitoring patterns and real-time observation, see 
 
 ## Concurrency Control
 
-Docket provides fine-grained concurrency control that limits how many tasks can run at the same time, based on specific argument values. This is useful for protecting shared resources, preventing overwhelming external services, and managing database connections.
+Concurrency limits cap how many executions of a task can run at the same time, either across the whole task or per argument value. Like the other admission controls below (`Cooldown`, `Debounce`, and `RateLimit`), `docket.add()` still enqueues the task immediately — the limit is enforced on the **worker** when it picks up a delivery.
+
+A task can declare at most one `ConcurrencyLimit` (`single=True`).
 
 ### Per-Argument Concurrency
 
@@ -421,6 +436,8 @@ await docket.add(process_customer_data)(customer_id=1001)
 await docket.add(process_customer_data)(customer_id=2001)  # Runs in parallel
 ```
 
+You can also declare a per-argument limit as a default parameter (`ConcurrencyLimit("customer_id", max_concurrent=1)`), though `Annotated` avoids repeating the parameter name as a string.
+
 A task that waits for a slot keeps its place in line until it runs or is cancelled. When `docket.replace()` replaces it, the task leaves the line, and the replacement runs with its own arguments at its own time, waiting for a slot again if the limit is still full.
 
 ### Per-Task Concurrency
@@ -438,7 +455,7 @@ async def expensive_computation(
 
 ### Database Connection Pooling
 
-Limit concurrent database operations to prevent overwhelming your database:
+Raise the limit above `1` to bound concurrent access to a shared resource per target, such as capping parallel backups per database:
 
 ```python
 async def backup_database_table(
@@ -449,31 +466,10 @@ async def backup_database_table(
     await create_table_backup(db_name, table_name)
     await verify_backup_integrity(db_name, table_name)
 
-# Schedule many backup tasks - only 2 per database will run concurrently
-tables = ["users", "orders", "products", "analytics", "logs"]
-for table in tables:
+# Only 2 tables per database run at once; production and staging run in parallel
+for table in ["users", "orders", "products", "analytics", "logs"]:
     await docket.add(backup_database_table)("production", table)
     await docket.add(backup_database_table)("staging", table)
-```
-
-### API Rate Limiting
-
-Protect external APIs from being overwhelmed:
-
-```python
-async def sync_user_with_external_service(
-    user_id: int,
-    service_name: Annotated[str, ConcurrencyLimit(5)],
-) -> None:
-    # Limit to 5 concurrent API calls per external service
-    api_client = get_api_client(service_name)
-    user_data = await fetch_user_data(user_id)
-    await api_client.sync_user(user_data)
-
-# These respect per-service limits
-await docket.add(sync_user_with_external_service)(123, "salesforce")
-await docket.add(sync_user_with_external_service)(456, "salesforce")  # Will queue if needed
-await docket.add(sync_user_with_external_service)(789, "hubspot")     # Different service, runs in parallel
 ```
 
 ### Custom Scopes
@@ -513,16 +509,9 @@ async def monitor_concurrency_usage() -> None:
             print(f"{key.decode()}: {count} active tasks")
 ```
 
-!!! note "Legacy default-parameter style"
-    Prior to 0.18, `ConcurrencyLimit` required passing the argument name as a
-    string: `ConcurrencyLimit("customer_id", max_concurrent=1)`. This style
-    still works but `Annotated` is preferred — it avoids the string-name
-    duplication and is consistent with Debounce, Cooldown, and other
-    dependencies.
-
 ## Cooldown
 
-Cooldown executes the first submission immediately, then drops duplicates within a window. If another submission arrives before the window expires, it's quietly dropped with an INFO-level log.
+Cooldown executes the first delivery immediately, then drops duplicates within a window. `docket.add()` always enqueues the task; the worker checks the cooldown window when it picks up a delivery. If another delivery arrives before the window expires, the worker drops it with a `DEBUG`-level log and marks the execution `CANCELLED` (so a caller waiting on `get_result()` or `subscribe()` sees cancellation).
 
 ### Per-Task Cooldown
 
@@ -539,7 +528,7 @@ async def process_webhooks(
 # First call starts immediately and sets a 30-second window
 await docket.add(process_webhooks)()
 
-# This one arrives 5 seconds later — quietly dropped
+# Arrives 5 seconds later — dropped (DEBUG log) and marked CANCELLED
 await docket.add(process_webhooks)()
 ```
 
@@ -558,16 +547,44 @@ async def sync_customer(
 # First sync for customer 1001 starts immediately
 await docket.add(sync_customer)(customer_id=1001)
 
-# Duplicate for 1001 within 30s — dropped
+# Duplicate for 1001 within 30s — dropped and marked CANCELLED
 await docket.add(sync_customer)(customer_id=1001)
 
 # Different customer — runs immediately
 await docket.add(sync_customer)(customer_id=2002)
 ```
 
+### Multiple Cooldowns
+
+`Cooldown` allows multiple annotations on the same task (`single=False`), each scoped to its own parameter value. A task must pass *all* of its cooldown checks to start — if any one blocks, the delivery is dropped and marked `CANCELLED`:
+
+```python
+from typing import Annotated
+
+async def sync_data(
+    customer_id: Annotated[int, Cooldown(timedelta(seconds=30))],
+    region: Annotated[str, Cooldown(timedelta(seconds=60))],
+) -> None:
+    await refresh_data(customer_id, region)
+
+# Runs immediately — both windows are clear
+await docket.add(sync_data)(customer_id=1, region="us")
+
+# Blocked — customer_id=1 is still in cooldown
+await docket.add(sync_data)(customer_id=1, region="eu")
+
+# Blocked — region="us" is still in cooldown
+await docket.add(sync_data)(customer_id=2, region="us")
+
+# Runs — both customer_id=2 and region="eu" are clear
+await docket.add(sync_data)(customer_id=2, region="eu")
+```
+
 ## Debounce
 
-Debounce waits for submissions to settle before firing. When rapid-fire events arrive, only one task runs — after a quiet period equal to the settle window. This is the classic "trailing-edge" debounce: keep resetting the timer on each new event, then fire once things calm down.
+Debounce waits for submissions to settle before firing. When rapid-fire events arrive, only one task runs — after a quiet period equal to the settle window. This is a trailing-edge debounce: each new delivery resets the settle timer, and the winner runs once things calm down.
+
+As with `Cooldown`, `docket.add()` enqueues every submission and workers evaluate the debounce on pickup. The first delivery becomes the winner and reschedules itself; later deliveries during the settle window reset the timer, log at `DEBUG`, and are marked `CANCELLED`. Only one `Debounce` is allowed per task (`single=True`).
 
 ### Per-Task Debounce
 
@@ -584,7 +601,7 @@ async def process_webhooks(
 # First submission becomes the "winner" and gets rescheduled
 await docket.add(process_webhooks)()
 
-# More events arrive — they reset the settle timer but are dropped
+# More events arrive — they reset the settle timer, log at DEBUG, and are marked CANCELLED
 await docket.add(process_webhooks)()
 await docket.add(process_webhooks)()
 
@@ -609,47 +626,11 @@ await docket.add(sync_customer)(customer_id=1001)  # resets 1001's timer
 await docket.add(sync_customer)(customer_id=2002)  # independent window
 ```
 
-### Debounce vs. Cooldown
-
-| | Cooldown | Debounce |
-|---|---|---|
-| **Behavior** | Execute first, drop duplicates | Wait for quiet, then execute |
-| **Window anchored to** | First execution | Last submission |
-| **Good for** | Deduplicating rapid-fire events | Batching bursts into one action |
-
-### Multiple Cooldowns
-
-You can annotate multiple parameters with `Cooldown` on the same task. Each gets its own independent window scoped to that parameter's value. A task must pass *all* of its cooldown checks to start — if any one blocks, the task is dropped:
-
-```python
-from typing import Annotated
-
-async def sync_data(
-    customer_id: Annotated[int, Cooldown(timedelta(seconds=30))],
-    region: Annotated[str, Cooldown(timedelta(seconds=60))],
-) -> None:
-    await refresh_data(customer_id, region)
-
-# Runs immediately — both windows are clear
-await docket.add(sync_data)(customer_id=1, region="us")
-
-# Blocked — customer_id=1 is still in cooldown
-await docket.add(sync_data)(customer_id=1, region="eu")
-
-# Blocked — region="us" is still in cooldown
-await docket.add(sync_data)(customer_id=2, region="us")
-
-# Runs — both customer_id=2 and region="eu" are clear
-await docket.add(sync_data)(customer_id=2, region="eu")
-```
-
-Only one `Debounce` is allowed per task — its reschedule mechanism requires a single settle window.
-
 ## Rate Limiting
 
-Rate limiting caps how many times a task can execute within a sliding time window. Unlike cooldown (which drops duplicates) or debounce (which waits for quiet), rate limiting counts executions and blocks when the count exceeds a threshold.
+Rate limiting caps how many times a task can execute within a sliding time window. `docket.add()` enqueues the task as usual, and the worker checks the sliding window when it picks up a delivery.
 
-By default, excess tasks are rescheduled to exactly when a slot opens. With `drop=True`, they're quietly dropped instead.
+By default, excess deliveries are rescheduled to when a slot opens. With `drop=True`, excess deliveries are logged at `DEBUG` and marked `CANCELLED` instead. Like `Cooldown`, you can attach multiple per-parameter `RateLimit` annotations to the same task (`single=False`).
 
 ### Per-Task Rate Limit
 
@@ -684,7 +665,7 @@ async def process_customer(
 
 ### Dropping Excess Tasks
 
-When rescheduling isn't appropriate, use `drop=True` to silently discard excess tasks:
+When rescheduling isn't appropriate, use `drop=True` to discard excess deliveries:
 
 ```python
 async def fire_webhook(
@@ -693,7 +674,7 @@ async def fire_webhook(
     await send_webhook(endpoint)
 
 # After 100 webhook calls to the same endpoint in an hour,
-# additional calls are dropped with an INFO log.
+# additional calls are dropped (DEBUG log) and marked CANCELLED.
 ```
 
 ### Rate Limit vs. Cooldown vs. Debounce
@@ -702,12 +683,13 @@ async def fire_webhook(
 |---|---|---|---|
 | **Behavior** | Allow N per window | Execute first, drop rest | Wait for quiet, then execute |
 | **Window anchored to** | Sliding (each execution) | First execution | Last submission |
-| **Over-limit default** | Reschedule | Drop | Drop (losers) / Reschedule (winner) |
+| **Over-limit default** | Reschedule | Drop (`CANCELLED`) | Drop losers (`CANCELLED`) / Reschedule winner |
+| **Multiple per task** | Yes (`single=False`) | Yes (`single=False`) | No (`single=True`) |
 | **Good for** | Enforcing throughput caps | Deduplicating rapid-fire | Batching bursts into one action |
 
 ### Combining with Other Controls
 
-Debounce, cooldown, and concurrency limits can all coexist on the same task:
+`ConcurrencyLimit`, `Cooldown`, `Debounce`, and `RateLimit` can coexist on the same task (`ConcurrencyLimit` and `Debounce` at most once each; `Cooldown` and `RateLimit` as many times as needed across parameters):
 
 ```python
 from typing import Annotated
@@ -719,4 +701,4 @@ async def process_order(
     await finalize_order(order_id)
 ```
 
-Each admission control is checked independently. A task must satisfy all of them to start.
+Each admission control is checked independently on the worker. A task must satisfy all of them to start.

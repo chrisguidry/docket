@@ -1,6 +1,6 @@
 # Task Observability
 
-Docket tracks execution state, progress, and results for every task. These features let you observe task execution in real-time, report progress to users, and retrieve results from completed tasks.
+Docket stores execution state, progress, and results in Redis for every task, so producers, workers, and the CLI can inspect or follow work from any process—including across Python and Rust clients sharing a docket. The examples below use the Python API.
 
 ## Tracking Execution State
 
@@ -30,9 +30,13 @@ async with Docket() as docket:
         print(f"Task running on {execution.worker} since {execution.started_at}")
 ```
 
+### Looking Up an Execution by Key
+
+If you only kept the task key—for example, in a database row or an HTTP response—call `await docket.get_execution(key)` to load the current execution. It reads the arguments, attempt, generation, and state together in one round-trip so a concurrent replacement cannot pair old arguments with new state. If another caller replaces the task afterward, `await execution.is_superseded()` on that lookup tells you whether a newer generation now holds the key.
+
 ## Monitoring Progress in Real-Time
 
-Subscribe to progress updates programmatically:
+Subscribe to state and progress updates programmatically:
 
 ```python
 async def monitor_task_progress(execution: Execution) -> None:
@@ -42,7 +46,11 @@ async def monitor_task_progress(execution: Execution) -> None:
             state = event["state"]
             print(f"State changed to: {state}")
 
-            if state in (ExecutionState.COMPLETED, ExecutionState.FAILED):
+            if state in (
+                ExecutionState.COMPLETED,
+                ExecutionState.FAILED,
+                ExecutionState.CANCELLED,
+            ):
                 break
 
         elif event["type"] == "progress":
@@ -199,9 +207,7 @@ except TimeoutError:
     print("Task didn't complete by deadline")
 ```
 
-Following Python conventions, you can specify either `timeout` (relative duration) or `deadline` (absolute time), but not both.
-
-`await docket.get_execution(key)` reads the arguments, attempt, generation, and state together. If another caller replaces the task afterward, `await execution.is_superseded()` on that lookup tells you whether a newer generation now holds the key.
+Pass either `timeout` (a relative duration) or `deadline` (an absolute time), not both.
 
 If the execution already knows that its task has finished, `get_result()` only has to read the result. It returns that result even when the time limit has passed. The result storage has until the limit to answer, and always at least one second. After that, `get_result()` raises `TimeoutError`.
 
@@ -304,8 +310,6 @@ async def bulk_update_users(
 # bulk_update_users([len 150], metadata={len 5}, options={len 3})
 ```
 
-This prevents logs from being overwhelmed with large data structures while still providing useful information.
-
 ### Task Context Logging
 
 Use `TaskLogger` for structured logging with task context:
@@ -346,7 +350,7 @@ Monitor task execution in real-time from the command line:
 docket watch --url redis://localhost:6379/0 --docket emails task-key-123
 
 # The watch command shows:
-# - Current state (SCHEDULED, QUEUED, RUNNING, COMPLETED, FAILED)
+# - Current state (SCHEDULED, QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED)
 # - Progress bar with percentage
 # - Status messages
 # - Execution timing
@@ -363,4 +367,4 @@ Message: Processing records...
 Updated: 2025-01-15 10:30:15
 ```
 
-The watch command uses pub/sub to receive real-time updates without polling, making it efficient for monitoring long-running tasks.
+`docket watch` subscribes over Redis pub/sub rather than polling.

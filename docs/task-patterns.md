@@ -1,6 +1,6 @@
 # Task Design Patterns
 
-Docket is made for building complex distributed systems, and the patterns below highlight some of the original use cases for Docket.
+These patterns cover common ways to structure background work in Docket, from batch fan-out and time-scattered jobs to multi-step task chains.
 
 ## Find & Flood Pattern
 
@@ -29,7 +29,7 @@ async def process_single_order(order_id: int) -> None:
     await send_confirmation_email(order_id)
 ```
 
-This pattern separates discovery (finding work) from execution (doing work), allowing for better load distribution and fault isolation. The perpetual task stays lightweight and fast, while the actual work is distributed across many workers.
+When discovery returns hundreds of items, swap the loop for `add_many` below so you don't pay a Redis round-trip per task.
 
 ## Batch Scheduling with add_many and replace_many
 
@@ -232,100 +232,122 @@ await daily_cleanup_agenda.scatter(
 
 ### Failure Behavior
 
-Keep in mind that, if an error occurs during scheduling, some tasks may have already been scheduled successfully:
+`scatter()` validates `over` and resolves every task name before scheduling anything. If a task name isn't registered, it raises `KeyError` and leaves the docket untouched.
+
+Once validation passes, `scatter()` calls `docket.add()` sequentially for each task. If an error occurs partway through scheduling — such as a Redis connection failure — tasks added before the failure remain scheduled, and the remaining tasks are not sent. Passing explicit `key` values lets you retry `scatter()` safely after a partial failure without duplicating tasks that already landed:
 
 ```python
 agenda = Agenda()
-agenda.add(valid_task)("arg1")
-agenda.add(valid_task)("arg2")
-agenda.add("nonexistent_task")("arg3")  # This will cause an error
-agenda.add(valid_task)("arg4")
+for item in items:
+    agenda.add(process_item, key=f"process-item:{item.id}")(item.id)
 
 try:
     await agenda.scatter(docket, over=timedelta(minutes=10))
-except KeyError:
-    # The first two tasks were scheduled successfully
-    # The error prevented the fourth task from being scheduled
-    pass
+except RedisError:
+    # Safe to retry later: keys already scheduled become ALREADY_SCHEDULED no-ops
+    raise
 ```
 
 ## Task Chain Patterns
 
 ### Sequential Processing
 
-Create chains of related tasks that pass data forward:
+Create chains of related tasks that pass data forward, using deterministic keys on each downstream step:
 
 ```python
 async def download_data(
+    job_id: str,
     url: str,
-    docket: Docket = CurrentDocket()
+    docket: Docket = CurrentDocket(),
 ) -> None:
     file_path = await download_file(url)
-    await docket.add(validate_data)(file_path)
+    await docket.add(validate_data, key=f"validate:{job_id}")(job_id, file_path)
 
 async def validate_data(
+    job_id: str,
     file_path: str,
-    docket: Docket = CurrentDocket()
+    docket: Docket = CurrentDocket(),
 ) -> None:
     if await is_valid_data(file_path):
-        await docket.add(process_data)(file_path)
+        await docket.add(process_data, key=f"process:{job_id}")(job_id, file_path)
     else:
-        await docket.add(handle_invalid_data)(file_path)
+        await docket.add(handle_invalid_data, key=f"invalid:{job_id}")(job_id, file_path)
 
-async def process_data(file_path: str) -> None:
-    # Final processing step
+async def process_data(job_id: str, file_path: str) -> None:
     await transform_and_store(file_path)
 ```
 
+Giving each downstream task a deterministic `key` makes the handoff safe to retry: if a step schedules its successor and then crashes or retries, the second `docket.add()` with the same key is a no-op instead of queueing a duplicate downstream run.
+
 ### Fan-out Processing
 
-Break large tasks into parallel subtasks:
+Break large jobs into parallel subtasks with `add_many`:
 
 ```python
 async def process_large_dataset(
     dataset_id: str,
-    docket: Docket = CurrentDocket()
+    docket: Docket = CurrentDocket(),
 ) -> None:
     chunk_ids = await split_dataset_into_chunks(dataset_id)
 
-    # Schedule parallel processing of all chunks
-    for chunk_id in chunk_ids:
-        await docket.add(process_chunk)(dataset_id, chunk_id)
-
-    # Schedule a task to run after all chunks should be done
-    estimated_completion = datetime.now(timezone.utc) + timedelta(hours=2)
-    await docket.add(
-        finalize_dataset,
-        when=estimated_completion,
-        key=f"finalize-{dataset_id}"
-    )(dataset_id, len(chunk_ids))
-
-async def process_chunk(dataset_id: str, chunk_id: str) -> None:
-    await process_data_chunk(dataset_id, chunk_id)
-    await mark_chunk_complete(dataset_id, chunk_id)
+    await docket.add_many(
+        docket.call(
+            process_chunk,
+            key=f"chunk:{dataset_id}:{chunk_id}",
+        )(dataset_id, chunk_id)
+        for chunk_id in chunk_ids
+    )
 ```
+
+Docket does not have a built-in barrier or chord that automatically waits for a dynamic set of subtasks to finish. Avoid guessing a completion time like `now + timedelta(hours=2)` — a slow batch will finalize early with missing chunks, and a fast batch will sit idle waiting for the timer. Instead, coordinate finalization explicitly in one of two ways:
+
+1. **Track completion in your database or Redis**, and have the last chunk to finish schedule `finalize_dataset` with a deterministic key so concurrent or retried chunks never schedule it twice:
+
+```python
+async def process_chunk(
+    dataset_id: str,
+    chunk_id: str,
+    docket: Docket = CurrentDocket(),
+) -> None:
+    await process_data_chunk(dataset_id, chunk_id)
+    remaining = await mark_chunk_complete_and_count_remaining(dataset_id, chunk_id)
+
+    if remaining == 0:
+        await docket.add(
+            finalize_dataset,
+            key=f"finalize:{dataset_id}",
+        )(dataset_id)
+```
+
+2. **Schedule a `Perpetual` watcher task** that checks whether all chunks are done, schedules `finalize_dataset` with `key=f"finalize:{dataset_id}"` once they are, and calls `perpetual.cancel()` to stop polling.
 
 ### Conditional Workflows
 
-Tasks can make decisions about what work to schedule next:
+Tasks can decide which follow-up work to schedule based on what they find. As with sequential chains, give downstream tasks deterministic keys so a retry after a transient failure doesn't schedule duplicate campaigns:
 
 ```python
 async def analyze_user_behavior(
     user_id: str,
-    docket: Docket = CurrentDocket()
+    period: str,
+    docket: Docket = CurrentDocket(),
 ) -> None:
     behavior_data = await collect_user_behavior(user_id)
 
     if behavior_data.indicates_churn_risk():
-        await docket.add(create_retention_campaign)(user_id)
+        await docket.add(
+            create_retention_campaign,
+            key=f"retention:{user_id}:{period}",
+        )(user_id)
     elif behavior_data.indicates_upsell_opportunity():
-        await docket.add(create_upsell_campaign)(user_id)
+        await docket.add(
+            create_upsell_campaign,
+            key=f"upsell:{user_id}:{period}",
+        )(user_id)
     elif behavior_data.indicates_satisfaction():
-        # Schedule a follow-up check in 30 days
         future_check = datetime.now(timezone.utc) + timedelta(days=30)
         await docket.add(
             analyze_user_behavior,
             when=future_check,
-            key=f"behavior-check-{user_id}"
-        )(user_id)
+            key=f"behavior-check:{user_id}",
+        )(user_id, next_period(period))
 ```

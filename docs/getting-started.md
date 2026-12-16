@@ -1,5 +1,9 @@
 # Getting Started
 
+This guide walks through Python (`pydocket`). For Rust, see the
+[`docket-rs` README](https://github.com/chrisguidry/docket/blob/main/rust/docket/README.md)
+and [docs.rs/docket-rs](https://docs.rs/docket-rs).
+
 ## Installation
 
 Docket is [available on PyPI](https://pypi.org/project/pydocket/) under the package name
@@ -21,7 +25,7 @@ With `pip`:
 pip install pydocket
 ```
 
-You'll also need [Redis](https://redis.io/) 6.2 or later, or [Valkey](https://valkey.io/) 8.0 or later. Docket is tested with Redis 6.2 and 8.10, Redis 8.10 in cluster mode, and Valkey 8.0 and 9.1.
+You'll also need [Redis](https://redis.io/) 6.2 or later, or [Valkey](https://valkey.io/) 8.0 or later. `pydocket` is tested in CI with Redis 6.2 and 8.10 (standalone, Cluster, ACLs, and credential providers) and Valkey 8.0 and 9.1 (including ACLs).
 
 To try docket without setting up Redis, you can use the in-memory backend — see [Testing with Docket](testing.md) for details.
 
@@ -67,7 +71,7 @@ async with Docket() as docket:
 
 Sometimes though, you want to control whether multiple tasks represent the same logical work. For example, if a user clicks "process my order" multiple times, you probably only want to process that order once.
 
-Custom keys make scheduling idempotent. There can only ever be one future task scheduled with a given key:
+Custom keys make scheduling idempotent. While a key has an active run—scheduled, queued, parked behind a concurrency limit, or running—a second `add()` with that key keeps the existing schedule and arguments and returns an execution with `disposition` set to `Disposition.ALREADY_SCHEDULED`. Once the task reaches a terminal state (`COMPLETED`, `FAILED`, or `CANCELLED`), the key can be scheduled again.
 
 ```python
 async def process_order(order_id: int) -> None:
@@ -76,7 +80,7 @@ async def process_order(order_id: int) -> None:
 async with Docket() as docket:
     key = f"process-order-{12345}"
     await docket.add(process_order, key=key)(12345)
-    await docket.add(process_order, key=key)(12345)  # Ignored - key already exists
+    await docket.add(process_order, key=key)(12345)  # No-op while the key is active
 ```
 
 If you need to confirm whether your call actually placed a task or was a no-op (for audit logs, dead-man switches, or any handoff where safety matters), inspect the returned execution's `disposition`:
@@ -105,7 +109,9 @@ async def api_process_order(order_id: int):
     return {"status": "scheduled"}
 ```
 
-Custom keys also let you manage scheduled work. You can replace future tasks to change their timing or arguments, or cancel them entirely:
+Custom keys also let you update or remove scheduled work with `replace()` and `cancel()`.
+
+`docket.replace()` overwrites a scheduled, queued, or concurrency-parked task with new timing and arguments. If a previous run with that key is already running, `replace()` does not cancel it—it supersedes that run (bumping the key's generation so the older run's ending or retries won't overwrite the replacement or announce completion for the key) and schedules the new run.
 
 ```python
 key = f"reminder-{customer_id}"
@@ -126,7 +132,7 @@ await docket.replace(send_reminder, when=next_month, key=key)(
 await docket.cancel(key)
 ```
 
-Cancelling a key removes its queued or scheduled task atomically. If a replacement starts before the previous run finishes, each worker that receives the cancellation signal tries to stop every run of that key. A run may finish before the signal arrives.
+`docket.cancel(key)` removes a queued or scheduled task atomically and publishes a cancellation signal so each worker that receives it tries to stop every run currently executing under that key, including an older run that a replacement superseded. A run may finish before the signal arrives.
 
 When you're scheduling many tasks at once, `add_many` and `replace_many`
 send the whole batch to Redis in a single pipelined round-trip instead of
@@ -165,7 +171,7 @@ async with Docket() as docket:
 
 For production deployments, you'll typically run workers via the CLI:
 
-```bash
+```python
 # In tasks.py
 async def process_order(order_id: int) -> None:
     print(f"Processing order {order_id}")
@@ -180,13 +186,15 @@ tasks = [process_order, send_notification]
 docket worker --tasks tasks:tasks --concurrency 5
 ```
 
+(`python -m docket worker` runs the same CLI if `docket` is not on your `PATH`.)
+
 Workers automatically handle concurrency (processing multiple tasks simultaneously), retries on failure, and graceful shutdown. By default, a worker processes up to 10 tasks concurrently.
 
 For local development, add `--reload` to restart the worker when Python files
 change under the current directory. Run the command from your project root.
 
 ```bash
-python -m docket worker --tasks tasks:tasks --reload
+docket worker --tasks tasks:tasks --reload
 ```
 
 The reloader keeps watching if the worker fails to start, so saving a fix
@@ -218,11 +226,13 @@ async def flaky_api_call(
     print(f"Success on attempt {retry.attempt}")
 ```
 
-Tasks use a dependency injection pattern similar to FastAPI. The `Retry` dependency tells Docket how to handle failures for that specific task.
+Tasks use a dependency injection pattern similar to FastAPI. The `Retry` dependency tells Docket how to handle failures for that specific task. Each retry runs the entire task function again from the start, so any side effects that ran before the exception can happen again.
 
 ## Worker Configuration
 
-Workers handle task delivery guarantees and fault tolerance. By default, workers process up to 10 tasks simultaneously, but you can adjust this with the `concurrency=` parameter or `--concurrency` CLI option. If a worker crashes, its tasks are redelivered to other workers after `redelivery_timeout` expires - you'll want to set this higher than your longest-running task.
+Workers handle task delivery guarantees and fault tolerance. By default, workers process up to 10 tasks simultaneously, which you can adjust with the `concurrency=` parameter or `--concurrency` CLI option.
+
+While a task runs, its worker periodically renews its lease in Redis (four times per `redelivery_timeout`). If a worker crashes or stops renewing leases, another worker picks up the task after `redelivery_timeout` elapses (5 minutes by default). `redelivery_timeout` controls failover time, not how long a task is allowed to run—for a runtime cap, use `Timeout`.
 
 Docket provides at-least-once delivery semantics, meaning tasks may be delivered more than once if workers crash, so design your tasks to be idempotent when possible.
 
@@ -282,13 +292,9 @@ For detailed information on state tracking, progress monitoring, result retrieva
 
 ## What's Next?
 
-You now know the core concepts: creating dockets, scheduling work with idempotent keys, running workers, and basic error handling. This gives you what you need to build background task systems for most applications.
-
-Ready for more? Check out:
-
-- **[Task Behaviors](task-behaviors.md)** - Retries, timeouts, progress reporting, concurrency control, debounce, and cooldown
+- **[Task Behaviors](task-behaviors.md)** - `Perpetual` and `Cron` schedules, retries, timeouts, progress reporting, concurrency control, cooldown, debounce, and `RateLimit`
 - **[Dependency Injection](dependency-injection.md)** - Access current docket, custom dependencies, shared resources
-- **[Testing with Docket](testing.md)** - Ergonomic testing utilities for unit and integration tests
+- **[Testing with Docket](testing.md)** - In-memory backend and testing utilities for unit and integration tests
 - **[Task Design Patterns](task-patterns.md)** - Find & flood, task scattering, logging, and task chains
 - **[Task Observability](observability.md)** - State tracking, progress monitoring, results, and CLI watch
 - **[Docket in Production](production.md)** - Worker configuration, Redis connections, monitoring, and striking

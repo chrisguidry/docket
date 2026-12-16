@@ -1,5 +1,11 @@
-Docket is a distributed background task system for Python functions. Use the
-same API to run a function now or schedule it for later.
+Docket (`pydocket`) is a distributed background task system for Python
+functions backed by Redis or Valkey. Use the same API to run a function now or
+schedule it for later.
+
+`pydocket` is the Python implementation in the
+[Docket monorepo](https://github.com/chrisguidry/docket), sharing its Redis
+data model and Lua protocol with Rust (`docket-rs`) and future language
+implementations.
 
 [![PyPI - Version](https://img.shields.io/pypi/v/pydocket)](https://pypi.org/project/pydocket/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/pydocket)](https://pypi.org/project/pydocket/)
@@ -48,9 +54,10 @@ reference](https://docket.lol/en/latest/api-reference/).
 
 ## Why `docket`?
 
-- Run one-way background tasks using Redis streams.
+- Run fire-and-forget background tasks or await persisted results
+  (`get_result()`) on Redis streams.
 - Schedule immediate or future work through the same interface.
-- Skip a task entirely or only when its arguments match, without redeploying.
+- Skip a task entirely, or only when its arguments match, without redeploying.
 - Check the arguments you pass to a task with your Python type checker.
 - Inject reusable resources as you would in FastAPI, Typer, or FastMCP.
 
@@ -64,7 +71,7 @@ With [`uv`](https://docs.astral.sh/uv/):
 ```bash
 uv pip install pydocket
 
-or
+# or
 
 uv add pydocket
 ```
@@ -76,11 +83,11 @@ pip install pydocket
 ```
 
 Docket requires [Redis](https://redis.io/) 6.2 or later, or
-[Valkey](https://valkey.io/) 8.0 or later. Docket is tested with:
+[Valkey](https://valkey.io/) 8.0 or later. `pydocket` is tested in CI with:
 
-- Redis 6.2 and 8.10, and Redis 8.10 in cluster mode
-- Valkey 8.0 and 9.1
-- In-memory backend via [burner-redis](https://github.com/prefectlabs/burner-redis) for testing
+- Redis 6.2 and 8.10 (standalone, Cluster, ACLs, and credential providers)
+- Valkey 8.0 and 9.1 (including ACLs)
+- In-memory backend (`memory://`) via [burner-redis](https://github.com/prefectlabs/burner-redis) for testing
 
 For testing without Redis, use the in-memory backend:
 
@@ -94,7 +101,7 @@ async with Docket(name="my-docket", url="memory://my-docket") as docket:
 
 See [Testing with Docket](https://docket.lol/en/latest/testing/#using-in-memory-backend-no-redis-required) for more details.
 
-# Hacking on `docket`
+## Hacking on `docket`
 
 We use [`uv`](https://docs.astral.sh/uv/) for project management.  The
 repository is a uv workspace, and the Python package lives in its `python/`

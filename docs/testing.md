@@ -1,19 +1,10 @@
 # Testing with Docket
 
-Docket includes utilities for testing background task systems in realistic ways with minimal setup.
+Docket runs tasks in-process with an in-memory Redis backend or against a real Redis server, so you can test task logic, scheduling, retries, and workflows without extra infrastructure. The examples below use `pydocket` and `pytest`.
 
 ## Using In-Memory Backend (No Redis Required)
 
-For the fastest tests and simplest setup, Docket supports an in-memory backend using [burner-redis](https://github.com/prefectlabs/burner-redis). This is perfect for:
-
-- **CI/CD environments** - No need to spin up Redis containers
-- **Local development** - Test without installing/running Redis
-- **Unit tests** - Fast, isolated tests without external dependencies
-- **Educational environments** - Workshops and tutorials without infrastructure
-
-### Installation
-
-burner-redis is included as a standard dependency, so no extra installation is needed.
+For fast, isolated tests without a Redis server, use the `memory://` backend powered by [burner-redis](https://github.com/prefectlabs/burner-redis). `burner-redis` is a standard dependency of `pydocket`, so no extra installation is needed.
 
 ### Usage
 
@@ -42,43 +33,25 @@ async with (
     await docket_b.add(task_b)()
 ```
 
-This is useful for testing multi-service scenarios in a single process.
-
-### Pytest Fixture Example
-
-```python
-import pytest
-from docket import Docket, Worker
-from uuid import uuid4
-
-@pytest.fixture
-async def test_docket() -> AsyncGenerator[Docket, None]:
-    """Create a test docket with in-memory backend."""
-    async with Docket(
-        name=f"test-{uuid4()}",
-        url=f"memory://test-{uuid4()}"
-    ) as docket:
-        yield docket
-```
-
 ### Limitations
 
-The in-memory backend has some limitations compared to real Redis:
+The in-memory backend differs from real Redis in a few ways:
 
-- **Single process only** - Cannot distribute work across multiple processes/machines
+- **Single process only** - Cannot distribute work across multiple processes, machines, or workers written in other languages
 - **Data is ephemeral** - Lost when the process exits
 - **Performance may differ** - Timing-sensitive tests may behave differently
 - **Async polling behavior** - Uses non-blocking reads with manual sleeps for proper asyncio integration
 
-For integration tests or multi-worker scenarios across processes, use a real Redis instance.
+For integration tests, multi-process setups, or cross-language tests (for example, Python producers with Rust workers), use a real Redis instance.
 
 ## Testing Tasks as Simple Functions
 
-Often you can test your tasks without running a worker at all! Docket tasks are just Python functions, so you can call them directly and pass test values for dependency parameters:
+Docket tasks are ordinary Python `async` functions, so you can call them directly in unit tests and pass test values for dependency parameters:
 
 ```python
-from docket import Docket, CurrentDocket, Retry
 from unittest.mock import AsyncMock
+
+from docket import CurrentDocket, Docket, Retry
 
 async def process_order(
     order_id: int,
@@ -105,32 +78,31 @@ async def test_process_order_logic() -> None:
     mock_docket.add.assert_called_once()
 ```
 
-This approach is great for testing business logic quickly without the overhead of setting up dockets and workers.
+Direct calls cover business logic cleanly; bring in a `Docket` and `Worker` when you want to test scheduling, retries, concurrency limits, or cancellation.
 
 ## Testing with Pytest Fixtures
 
-The most powerful way to test with Docket is using pytest fixtures to set up your docket and worker. This approach, used throughout Docket's own test suite, provides clean isolation and reusable test infrastructure.
+For end-to-end task tests, set up pytest fixtures for a `Docket` and `Worker` with a unique docket name per test and fast polling intervals.
 
 ### Basic Fixture Setup
 
-Create fixtures for your test docket and worker:
-
 ```python
-import pytest
-from datetime import datetime, timedelta
-from typing import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
+from datetime import timedelta
 from uuid import uuid4
-from unittest.mock import AsyncMock
+
+import pytest
+
 from docket import Docket, Worker
 
 @pytest.fixture
 async def test_docket() -> AsyncGenerator[Docket, None]:
-    """Create a test docket with a unique name for each test."""
-    async with Docket(
-        name=f"test-{uuid4()}",
-        url="redis://localhost:6379/0"
-    ) as docket:
+    """Create an isolated test docket and clear it on teardown."""
+    name = f"test-{uuid4()}"
+    # Use memory:// for fast unit tests, or swap in a redis:// URL for real Redis
+    async with Docket(name=name, url=f"memory://{name}") as docket:
         yield docket
+        await docket.clear()
 
 @pytest.fixture
 async def test_worker(test_docket: Docket) -> AsyncGenerator[Worker, None]:
@@ -138,14 +110,12 @@ async def test_worker(test_docket: Docket) -> AsyncGenerator[Worker, None]:
     async with Worker(
         test_docket,
         minimum_check_interval=timedelta(milliseconds=5),
-        scheduling_resolution=timedelta(milliseconds=5)
+        scheduling_resolution=timedelta(milliseconds=5),
     ) as worker:
         yield worker
 ```
 
 ### Using Fixtures in Tests
-
-With these fixtures, your tests become much cleaner:
 
 ```python
 async def send_notification(user_id: int, message: str) -> None:
@@ -160,20 +130,6 @@ async def test_task_execution(test_docket: Docket, test_worker: Worker) -> None:
     await test_worker.run_until_finished()
 
     # Verify by checking side effects or using test doubles
-
-async def test_idempotent_scheduling(test_docket: Docket, test_worker: Worker) -> None:
-    """Test that tasks with same key don't duplicate."""
-    test_docket.register(send_notification)
-    key = "unique-notification"
-
-    # Schedule same task multiple times with same key
-    await test_docket.add(send_notification, key=key)(123, "message1")
-    await test_docket.add(send_notification, key=key)(123, "message2")  # Should replace
-    await test_docket.add(send_notification, key=key)(123, "message3")  # Should replace
-
-    # Verify only one task is scheduled
-    snapshot = await test_docket.snapshot()
-    assert len([t for t in snapshot.future if t.key == key]) == 1
 ```
 
 ## Running Until Finished
@@ -302,24 +258,22 @@ async def test_scheduling_logic(test_docket: Docket) -> None:
 
 ## Integration Testing with Real Redis
 
-For integration tests, use a real Redis instance but with a test-specific docket name:
+To run the same tests against a real Redis server, swap the `url` in `test_docket` from `memory://` to a `redis://` URL (a dedicated database index like `/1` keeps test keys out of your default database, and `await docket.clear()` cleans up after each test):
 
 ```python
-import pytest
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
 from uuid import uuid4
+
+import pytest
+
 from docket import Docket, Worker
-from redis.asyncio import Redis
 
 @pytest.fixture
 async def test_docket() -> AsyncGenerator[Docket, None]:
-    # Use a unique docket name for each test
     test_name = f"test-{uuid4()}"
 
     async with Docket(name=test_name, url="redis://localhost:6379/1") as docket:
         yield docket
-
-        # Clean up after test
         await docket.clear()
 
 async def test_full_workflow(test_docket: Docket) -> None:
@@ -358,12 +312,13 @@ Always test what happens when tasks fail:
 
 ```python
 from unittest import mock
+
 async def test_order_processing_failure(test_docket: Docket, test_worker: Worker) -> None:
     """Test error handling in order processing."""
     test_docket.register(process_order)
 
     # Simulate a failing external service
-    with mock.patch('external_service.process_payment', side_effect=PaymentError):
+    with mock.patch("external_service.process_payment", side_effect=PaymentError):
         await test_docket.add(process_order)(order_id=123)
 
         await test_worker.run_until_finished()
@@ -375,24 +330,34 @@ async def test_order_processing_failure(test_docket: Docket, test_worker: Worker
 
 ### Test Idempotency
 
-Verify that tasks with the same key don't create duplicate work:
+`docket.add(..., key=key)` is a no-op when a task with that key is already scheduled or running—it keeps the first call's arguments and returns `Disposition.ALREADY_SCHEDULED`. Use `docket.replace(..., key=key)` when you want a newer call to overwrite the existing one.
+
+`snapshot.future` holds both future-scheduled tasks and immediate tasks that no worker has claimed yet, so you can inspect either before starting a worker:
 
 ```python
-async def test_idempotent_scheduling(test_docket: Docket) -> None:
-    """Test idempotent task scheduling."""
-    test_docket.register(process_order)
-    key = "process-order-123"
+from docket import Disposition, Docket
 
-    # Schedule the same task multiple times
-    await test_docket.add(process_order, key=key)(order_id=123)
-    await test_docket.add(process_order, key=key)(order_id=123)
-    await test_docket.add(process_order, key=key)(order_id=123)
+async def test_idempotent_scheduling(test_docket: Docket) -> None:
+    """Test that add() keeps the first call and replace() overwrites it."""
+    test_docket.register(send_notification)
+    key = "notification-123"
+
+    first = await test_docket.add(send_notification, key=key)(123, "message1")
+    duplicate = await test_docket.add(send_notification, key=key)(123, "message2")
+
+    assert first.disposition is Disposition.SCHEDULED
+    assert duplicate.disposition is Disposition.ALREADY_SCHEDULED
 
     snapshot = await test_docket.snapshot()
-
-    # Should only have one task scheduled
     assert len(snapshot.future) == 1
     assert snapshot.future[0].key == key
+    assert snapshot.future[0].args == (123, "message1")
+
+    # Use replace() when you want the new arguments to win
+    await test_docket.replace(send_notification, key=key)(123, "message2")
+    snapshot = await test_docket.snapshot()
+    assert len(snapshot.future) == 1
+    assert snapshot.future[0].args == (123, "message2")
 ```
 
 ### Test Timing-Sensitive Logic

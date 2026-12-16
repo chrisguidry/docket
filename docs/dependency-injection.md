@@ -2,13 +2,13 @@
 
 Docket includes a dependency injection system that provides access to context, configuration, and custom resources. It's similar to FastAPI's dependency injection but tailored for background task patterns.
 
-As of version 0.18.0, Docket's dependency injection is built on the
+Docket's dependency injection is built on the
 [`uncalled-for`](https://github.com/chrisguidry/uncalled-for) package
 ([PyPI](https://pypi.org/project/uncalled-for/)), which provides the core
 resolution engine, `Depends`, `Shared`, `CallArgument`, and the `Dependency`
-base class.  Docket
-layers on task-specific context (`CurrentDocket`, `CurrentWorker`, etc.) and
-behavioral dependencies (`Retry`, `Perpetual`, `Timeout`, etc.).
+base class. Docket layers on task-specific context (`CurrentDocket`,
+`CurrentWorker`, etc.) and behavioral dependencies (`Retry`, `Perpetual`,
+`Timeout`, etc.).
 
 ## Contextual Dependencies
 
@@ -40,7 +40,7 @@ async def poll_for_file(
     )(file_path)
 ```
 
-This is especially useful for self-perpetuating tasks that create chains of future work.
+For fixed-interval recurring tasks, prefer [`Perpetual`](task-behaviors.md#perpetual-tasks) instead of rescheduling manually — reach for `CurrentDocket` when a task needs to schedule a different task or decide the next delay dynamically.
 
 ### Getting Your Task Key
 
@@ -381,7 +381,9 @@ Caching still applies per task execution, keyed by the function and its
 bindings. Two `Depends(same_function)` declarations with the same bindings
 share one result; declarations with different bindings each get their own.
 
-While `Depends` resolves a fresh instance for each task, `Shared` resolves once at worker startup and provides the same instance to all tasks for the worker's lifetime. This is useful for expensive resources like connection pools, loaded configuration, or shared clients.
+### Shared
+
+While `Depends` resolves a fresh instance for each task execution, `Shared` resolves lazily on first use within a worker, caches that instance for all subsequent tasks on the same worker, and cleans up context managers when the worker shuts down. This is useful for expensive resources like connection pools, loaded configuration, or shared clients.
 
 #### Async Context Manager (with cleanup)
 
@@ -459,7 +461,7 @@ This resolves exactly like `db: Connection = Depends(get_db_connection)`. Both f
 
 ### Error Handling
 
-When dependencies fail, the entire task fails with detailed error information:
+When a `Depends` factory raises, the task function does not run. Docket raises an `ExceptionGroup` containing the dependency failure(s) and logs which parameter failed:
 
 ```python
 async def unreliable_dependency():
@@ -473,7 +475,7 @@ async def dependent_task(
     print(f"Got value: {value}")
 ```
 
-If `unreliable_dependency` fails, the task won't execute and the error will be logged with context about which dependency failed. This prevents tasks from running with incomplete or invalid dependencies.
+If the task declares a `Retry` (and `Retry` itself resolved), Docket retries the task as usual — re-running `Depends` factories on each attempt while keeping `Shared` dependencies cached on the worker.
 
 ## Subclassing Dependency
 
@@ -683,9 +685,21 @@ the other worker settings.
 
 ### `single=True` dependencies
 
-`Timeout`, `Retry`, `Perpetual`, `ConcurrencyLimit`, and `Debounce` are
-`single=True`: a task may have at most one of each in scope. That rule
-applies across task- and worker-level declarations together, so
-declaring (for example) a `Timeout` on both the task and the worker
-fails the task with a `ValueError` naming both sources. Declare each
-one in exactly one place.
+These dependency families are `single=True`, meaning a task may have at
+most one of each in scope:
+
+- `Runtime`: `Timeout`
+- `FailureHandler`: `Retry`, `ExponentialRetry`
+- `CompletionHandler`: `Perpetual`, `Cron`
+- `ConcurrencyLimit`
+- `Debounce`
+
+Everything else (`RateLimit`, `Cooldown`, `Progress`, `Depends`, `Shared`,
+and contextual dependencies) has `single=False` and may appear multiple
+times on a task.
+
+The `single=True` rule applies across task- and worker-level declarations
+together, and across subclasses of the same base (such as `Retry` with
+`ExponentialRetry`, or `Perpetual` with `Cron`). Declaring a conflict
+fails the task with a `ValueError` naming both sources. Declare each one
+in exactly one place.

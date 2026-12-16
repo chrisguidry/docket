@@ -1,5 +1,12 @@
-Docket is a distributed background task system for Python functions. Use the
-same API to run a function now or schedule it for later.
+Docket is a distributed background task system backed by Redis or Valkey. Use
+the same API to run a function now or schedule it for later.
+
+This monorepo ships implementations in Python ([`pydocket`](python/README.md))
+and Rust ([`docket-rs`](rust/docket/README.md)). Both share one Redis data
+model, one set of Lua scripts ([`protocol/`](protocol/README.md)), and one
+cross-language conformance and chaos suite ([`conformance/`](conformance/README.md)),
+so more languages (such as Go or Zig) can join without reinventing the queue
+model or the operations story.
 
 [![PyPI - Version](https://img.shields.io/pypi/v/pydocket)](https://pypi.org/project/pydocket/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/pydocket)](https://pypi.org/project/pydocket/)
@@ -46,29 +53,36 @@ Hello, Jane at 2025-03-05 13:58:21.552644!
 Howdy, John at 2025-03-05 13:58:24.550773!
 ```
 
-Check out our docs for more [details](https://docket.lol/),
+Check out the [documentation](https://docket.lol/) for Python guides,
 [examples](https://docket.lol/en/latest/getting-started/), and the [API
-reference](https://docket.lol/en/latest/api-reference/).
+reference](https://docket.lol/en/latest/api-reference/). For Rust, see
+[`rust/docket/README.md`](rust/docket/README.md).
 
 ## Why `docket`?
 
-- Run one-way background tasks using Redis streams.
+- Run fire-and-forget background tasks or await persisted results
+  (`get_result()` in Python, `result()` in Rust) on Redis streams.
 - Schedule immediate or future work through the same interface.
-- Skip a task entirely or only when its arguments match, without redeploying.
-- Check the arguments you pass to a task with your Python type checker.
-- Inject reusable resources as you would in FastAPI, Typer, or FastMCP.
+- Skip a task entirely, or only when its arguments match, without redeploying.
+- Keep task arguments checked by your language's type system (Python type
+  checkers and Rust's compiler).
+- Compose behaviors like retries, timeouts, concurrency limits, cron schedules,
+  debounce, cooldown, and rate limiting—via FastAPI-style dependency injection
+  in Python or handler hooks in Rust.
 
 ## Installing `docket`
 
-Docket is [available on PyPI](https://pypi.org/project/pydocket/) under the package name
-`pydocket`. It targets Python 3.11 or above.
+### Python (`pydocket`)
+
+`pydocket` is [available on PyPI](https://pypi.org/project/pydocket/) and
+targets Python 3.11 or above.
 
 With [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
 uv pip install pydocket
 
-or
+# or
 
 uv add pydocket
 ```
@@ -79,14 +93,28 @@ With `pip`:
 pip install pydocket
 ```
 
+### Rust (`docket-rs`)
+
+```bash
+cargo add docket-rs
+```
+
+See [`rust/docket/README.md`](rust/docket/README.md) for feature flags, TLS
+setup, and examples.
+
+### Backends
+
 Docket requires [Redis](https://redis.io/) 6.2 or later, or
-[Valkey](https://valkey.io/) 8.0 or later. Docket is tested with:
+[Valkey](https://valkey.io/) 8.0 or later. CI tests Docket against:
 
-- Redis 6.2 and 8.10, and Redis 8.10 in cluster mode
-- Valkey 8.0 and 9.1
-- In-memory backend via [burner-redis](https://github.com/prefectlabs/burner-redis) for testing
+- Redis 6.2 and 8.10 (standalone, Cluster, ACLs, credential providers; plus
+  Sentinel in `docket-rs`)
+- Valkey 8.0 and 9.1 (including ACLs in `pydocket`)
+- In-memory (`memory://`) for testing without a server, via
+  [burner-redis](https://github.com/prefectlabs/burner-redis) in Python and a
+  built-in engine in Rust
 
-For testing without Redis, use the in-memory backend:
+For testing in Python without Redis, use the in-memory backend:
 
 ```python
 from docket import Docket
@@ -98,11 +126,17 @@ async with Docket(name="my-docket", url="memory://my-docket") as docket:
 
 See [Testing with Docket](https://docket.lol/en/latest/testing/#using-in-memory-backend-no-redis-required) for more details.
 
-# Hacking on `docket`
+## Hacking on `docket`
 
-We use [`uv`](https://docs.astral.sh/uv/) for project management.  The
-repository is a uv workspace, and the Python package lives in its `python/`
-directory.  From a clone of the repository:
+The repository is organized around shared protocol assets and per-language
+packages:
+
+- `python/` — `pydocket`, the Python package (managed with [`uv`](https://docs.astral.sh/uv/) in a workspace at the repo root)
+- `rust/` — `docket-rs` and `docket-rs-macros` (see [`rust/docket/README.md`](rust/docket/README.md#working-on-docket-rs) for Cargo test commands)
+- `protocol/` — Lua scripts shared by every implementation
+- `conformance/` — cross-implementation conformance scenarios and chaos suite
+
+From a clone of the repository, run the Python tests with:
 
 ```bash
 uv sync

@@ -1,6 +1,6 @@
 # Docket in Production
 
-This page covers configuring workers, connecting to Redis, managing state and results, monitoring, and operational tools for running Docket in production.
+This page covers configuring workers, connecting to Redis, managing state and results, monitoring, and operational tools for running Docket in production. Docket for Python (`pydocket`) and Docket for Rust (`docket-rs`) share the same Redis data model, Lua scripts, and metric and trace names, so operational settings carry across implementations; where the clients differ, the sections below call it out.
 
 ## Worker Configuration
 
@@ -146,7 +146,9 @@ URLs always turn it on; with an older redis-py and a plain URL, add
 
 ### Redis Cluster Support
 
-Docket supports Redis Cluster using the `redis+cluster://` URL scheme:
+Docket supports Redis Cluster using the `redis+cluster://` URL scheme.
+
+**Scaling constraint:** All Docket data for a single docket name lives on one cluster shard, using hash-tagged keys (`{docket_name}:*`) so Lua scripts remain atomic. An individual docket does not distribute its keys across shards; to spread load across a cluster, use separate docket names for independent workloads.
 
 ```python
 # Connect to Redis Cluster
@@ -180,6 +182,8 @@ When using cluster mode, Docket automatically:
 
 The options in the URL's query string (see [Redis Connection Pools](#redis-connection-pools) above) apply to every connection to the cluster, such as `rediss+cluster://cluster-node-1:6379/0?ssl_ca_certs=/etc/redis/ca.pem`. Subscriptions do not use `max_connections` or `socket_timeout`, because each one holds a connection open and can be idle for a long time, or `protocol`, which Docket chooses for them.
 
+#### Failover and lost slots
+
 A worker recovers from a failover or a node replacement without a restart, as long as the address in the URL or one of the nodes it knows still leads to the cluster. While no node has a complete topology, such as when a replacement node does not own its slots yet, the worker waits and retries as it does when Redis is unreachable. The first connection is different: if the URL or its credentials are wrong, or the cluster takes more than 50 seconds to answer, entering the `Docket` raises.
 
 If a Redis process freezes, its TCP connections can stay open. With the default
@@ -191,6 +195,10 @@ leaves it to the caller to decide whether to try again. The worker reconnects
 and resumes taking work. This check does not run for pipelines or when you
 set a socket timeout in the URL.
 
+If the address in the URL and every node the worker knows are gone when it reconnects, it cannot find the cluster and needs a restart. That can happen when the URL names a single node and the nodes are replaced one by one, with the docket's own primary last. If that primary is failed over before it is removed, it redirects the worker to the new one. To avoid the limit, use an address that outlives the nodes, such as a managed service's configuration endpoint or a DNS name that resolves to the current nodes.
+
+#### Slot migrations
+
 During a slot migration Docket for Python sends `ASKING` and the redirected
 command on one connection. If Redis refuses the command with `TRYAGAIN`, the
 client retries for a limited time. A migration that lasts longer can still
@@ -198,7 +206,7 @@ make an `add()` fail. With redis-py before 8, a transactional pipeline through
 `docket.redis()` can also fail once after an idle connection drops. Later
 commands can still use the docket.
 
-If the address in the URL and every node the worker knows are gone when it reconnects, it cannot find the cluster and needs a restart. That can happen when the URL names a single node and the nodes are replaced one by one, with the docket's own primary last. If that primary is failed over before it is removed, it redirects the worker to the new one. To avoid the limit, use an address that outlives the nodes, such as a managed service's configuration endpoint or a DNS name that resolves to the current nodes.
+#### Subscriptions and `get_result()`
 
 When another node takes over the docket's shard, a worker's cancellation listener moves to it within a few seconds. Docket for Python learns of the change from the worker's other commands, and Docket for Rust checks the owner at startup and on each heartbeat. The old subscription stays open until the new one is confirmed. A listener that subscribed at the address in the URL, because the primary did not answer, moves to the primary once the primary answers. Docket for Python moves it only if the worker read the cluster's topology when the listener subscribed, or if a later command is redirected to another node; until then it stays at the address in the URL. In Docket for Python, the subscriber that removes cancelled tasks from a `ConcurrencyLimit`'s waiting list moves as well.
 
@@ -211,9 +219,9 @@ state and progress again. This lets a caller see a task that finished during
 the move if its record is still available. A subscriber may see a repeated
 update. Redis does not retain each intermediate progress update.
 
-Docket for Rust does not follow a URL whose host name starts leading to another cluster while the old cluster keeps running. Connections that open after the change, such as a worker's reader after a lost connection, reach the new cluster. The docket's shared command connection stays on the old cluster until that connection closes. The worker's cancellation listener subscribes on the old cluster again each time its subscription drops, for as long as the old cluster answers, and moves to the new one only after the shared command connection does. Until then a worker can run tasks from the new cluster, write its heartbeats and results to the old one, and miss cancels sent on the new one. Restart workers and producers after you point the URL at another cluster.
+#### Switching to a different cluster
 
-**Note:** All Docket data for a single docket name will be stored on the same cluster shard. This ensures atomicity for Lua scripts and simplifies data management, but means individual dockets don't benefit from cluster data distribution.
+Docket for Rust does not follow a URL whose host name starts leading to another cluster while the old cluster keeps running. Connections that open after the change, such as a worker's reader after a lost connection, reach the new cluster. The docket's shared command connection stays on the old cluster until that connection closes. The worker's cancellation listener subscribes on the old cluster again each time its subscription drops, for as long as the old cluster answers, and moves to the new one only after the shared command connection does. Until then a worker can run tasks from the new cluster, write its heartbeats and results to the old one, and miss cancels sent on the new one. Restart workers and producers after you point the URL at another cluster.
 
 ### Redis Sentinel Support
 
@@ -292,9 +300,9 @@ one, so it expects this of a backend:
 - The server behaves like one standalone Redis 6.2 or later, including its Lua
   scripts, streams, blocking reads, and pub/sub. Docket hash-tags keys only for
   its own `+cluster` schemes.
-- Every pool for a URL reaches the same data. Each Docket builds five: one for
-  commands and one for pub/sub, the same two for its strike list, and one for
-  results unless you pass `result_storage`.
+- Every pool for a URL reaches the same data. Each Docket builds separate
+  pools for commands, pub/sub, its strike list, and (unless you pass
+  `result_storage`) results.
 - Each pool closes on its own, with `aclose()`. An in-process engine has to keep
   running until the last of its pools closes.
 - Connection trouble raises redis-py's `RedisError` types, such as
@@ -608,17 +616,20 @@ async def process_large_dataset(dataset_id: str) -> str:
 
 ### Monitoring State and Result Storage
 
-Track Redis memory usage for state and result data:
+Track Redis memory usage for state and result data (replacing `docket` with your docket name):
 
 ```bash
 # Check memory usage
 redis-cli info memory
 
-# Count state records
+# Standalone / Sentinel: count state, progress, and result keys
 redis-cli --scan --pattern "docket:runs:*" | wc -l
-
-# Count result keys
+redis-cli --scan --pattern "docket:progress:*" | wc -l
 redis-cli --scan --pattern "docket:results:*" | wc -l
+
+# Redis Cluster: keys use a hash-tagged prefix with literal braces
+redis-cli --scan --pattern "{docket}:runs:*" | wc -l
+redis-cli --scan --pattern "{docket}:results:*" | wc -l
 ```
 
 If memory usage is high:
@@ -663,7 +674,11 @@ Available metrics include:
 - `docket_redis_disruptions` - Times Redis dropped, timed out, or refused a command that the worker then retried
 - `docket_strikes_in_effect` - Active strike rules
 
-All metrics include labels for docket name, worker name, and task function name.
+Python (`pydocket`) and Rust (`docket-rs`) export the same metric names and OpenTelemetry attributes (`docket.name`, `docket.worker`, and `docket.task`, exported as `docket_name`, `docket_worker`, and `docket_task` in Prometheus), scoped to what each metric measures:
+
+- **Worker task metrics** (`docket_tasks_started`, `docket_tasks_succeeded`, `docket_tasks_failed`, `docket_tasks_retried`, `docket_tasks_running`, `docket_task_duration`, `docket_task_punctuality`, and worker-side `docket_tasks_stricken`) carry `docket.name`, `docket.worker`, and `docket.task`.
+- **Producer metrics** (`docket_tasks_added`, `docket_tasks_replaced`, `docket_tasks_scheduled`, and producer-side `docket_tasks_stricken`) carry `docket.name` and `docket.task`; `docket_tasks_cancelled` from `cancel()` or `cancel_many()` carries `docket.name`.
+- **System health metrics**: depth gauges (`docket_queue_depth`, `docket_schedule_depth`, `docket_parked_depth`) carry `docket.name`; `docket_redis_disruptions` carries `docket.name` and `docket.worker` on workers (not `docket.task`); `docket_strikes_in_effect` carries `docket.name` along with the strike rule's labels (`docket.task`, `docket.parameter`, `docket.operator`, and `docket.value` when set).
 
 ### Health Checks
 
@@ -724,6 +739,23 @@ Log entries include:
 
 Striking temporarily disables tasks without redeploying code.
 
+### Upgrading a docket that uses strikes
+
+Upgrade **every producer and worker to 0.35 first**, including clients that
+only schedule tasks, before deploying 0.36 or later. Earlier versions cannot
+read strike snapshots. Once a writer has compacted the stream, rolling a client
+back below 0.35 can cause it to miss a strike or keep blocking a restored task.
+
+Starting in 0.36, after 100 strike or restore instructions, the writer
+tries to replace the history with one snapshot of the active rules. This
+happens automatically, including during `docket strikes --reset`. Even when
+the last rule has been restored, the writer leaves an empty snapshot so a
+disconnected worker can clear its old rules when it reconnects.
+
+If another writer gets there first, Redis rejects the stale snapshot. If a
+writer cannot read an entry, it leaves the history in place. Later strikes
+and restores still take effect.
+
 ### Striking Entire Task Types
 
 Disable all instances of a specific task:
@@ -754,12 +786,15 @@ await docket.strike(process_order, "priority", "<=", "low")
 # Block all orders above a certain value during fraud investigation
 await docket.strike(process_payment, "amount", ">", 10000)
 
+# Block orders within an inclusive range
+await docket.strike(process_payment, "amount", "between", (500, 1000))
+
 # Later, restore them
 await docket.restore(None, "customer_id", "==", "12345")
 await docket.restore(process_order, "priority", "<=", "low")
 ```
 
-Supported operators include `==`, `!=`, `<`, `<=`, `>`, `>=`.
+Supported operators are `==`, `!=`, `<`, `<=`, `>`, `>=`, and `between` (inclusive `(low, high)` tuple).
 
 ### Striking Specific Task-Parameter Combinations
 
@@ -813,24 +848,10 @@ times out, reset sends no restores.
 Reset reads the list once and sends a restore for each rule. Other workers
 can see those restores one at a time. A different rule added during the
 reset stays in force. Reset leaves queued tasks in place. If it stops
-partway through, run `docket strikes` to see what remains.
-
-### Upgrading a docket that uses strikes
-
-Upgrade **every producer and worker to 0.35 first**, including clients that
-only schedule tasks. Earlier versions cannot read snapshots. Once a writer
-has compacted the stream, rolling a client back below 0.35 can cause it to
-miss a strike or keep blocking a restored task.
-
-Starting in 0.36, after 100 strike or restore instructions, the writer
-tries to replace the history with one snapshot of the active rules. This
-happens automatically, including during `docket strikes --reset`. Even when
-the last rule has been restored, the writer leaves an empty snapshot so a
-disconnected worker can clear its old rules when it reconnects.
-
-If another writer gets there first, Redis rejects the stale snapshot. If a
-writer cannot read an entry, it leaves the history in place. Later strikes
-and restores still take effect.
+partway through, run `docket strikes` to see what remains. Because reset writes
+restore instructions, it can trigger automatic compaction on 0.36+—see
+[Upgrading a docket that uses strikes](#upgrading-a-docket-that-uses-strikes)
+before running it in a mixed-version fleet.
 
 ## Built-in Utility Tasks
 

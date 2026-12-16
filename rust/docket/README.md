@@ -151,15 +151,6 @@ features brings `aws-lc-rs`.  If your build has no backend, turn on
 cargo add docket-rs --features tls-ring
 ```
 
-For a standalone Redis signed by a private CA, give the worker a PEM
-bundle such as `rediss://redis:6379/0?ssl_ca_certs=/etc/redis/ca.pem`.
-Redis Cluster and Sentinel URLs reject this option. A
-`rediss+sentinel://` URL uses TLS for both discovery and the primary.
-`sentinel_username` and `sentinel_password` authenticate to the Sentinels
-even when a credentials provider supplies the primary's credentials.
-A URL with an unsupported option fails at connect and names that option.
-Use the builder for timeouts and TCP keepalive.
-
 With no backend, the first `rediss://` connect panics.  With two backends,
 every rustls config in the process panics, the application's own included,
 unless it calls `rustls::crypto::CryptoProvider::install_default` first.
@@ -169,6 +160,15 @@ database (see Times):
 ```sh
 cargo add docket-rs --no-default-features --features tzdb-bundle
 ```
+
+For a standalone Redis signed by a private CA, give the worker a PEM
+bundle such as `rediss://redis:6379/0?ssl_ca_certs=/etc/redis/ca.pem`.
+Redis Cluster and Sentinel URLs reject this option. A
+`rediss+sentinel://` URL uses TLS for both discovery and the primary.
+`sentinel_username` and `sentinel_password` authenticate to the Sentinels
+even when a credentials provider supplies the primary's credentials.
+A URL with an unsupported option fails at connect and names that option.
+Use the builder for timeouts and TCP keepalive.
 
 On a cluster, a subscription, such as a worker's cancellation listener, opens
 on the primary that owns the docket's hash slot.  docket-rs remembers the
@@ -417,11 +417,6 @@ The names, arguments, and output follow pydocket's, with these differences:
 - `strikes` lists the active rules. `strikes --reset` sends a restore for
   each listed rule. Both commands stop if the initial list takes longer
   than 10 seconds to load. Workers can see restores one at a time.
-- Upgrade all workers and producers to 0.35 before deploying 0.36. After
-  100 strike or restore instructions, a writer tries to replace the
-  history with a snapshot of active rules. An empty snapshot clears stale
-  rules when a worker reconnects. Clients older than 0.35 cannot read a
-  snapshot, so they can miss strikes or restores after compaction.
 - A strike's value is JSON.  Text is a string, and `str:`, `int:`, `float:`,
   `bool:`, and `json:` prefixes give the type, such as `int:7`, or
   `json:[1,10]` for `between`.  pydocket takes any Python type there.
@@ -430,6 +425,14 @@ The names, arguments, and output follow pydocket's, with these differences:
   docket from the CLI of the workers that run it.
 - `watch` prints a line for each change in place of a live panel, and fails
   when the docket doesn't know the key.
+
+### Strike compaction (upgrading from before 0.35)
+
+Upgrade all workers and producers to 0.35 before deploying 0.36. After 100
+strike or restore instructions, a writer tries to replace the history with a
+snapshot of active rules. An empty snapshot clears stale rules when a worker
+reconnects. Clients older than 0.35 cannot read a snapshot, so they can miss
+strikes or restores after compaction.
 
 ## Working on docket-rs
 
