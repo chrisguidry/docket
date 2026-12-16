@@ -1,5 +1,4 @@
-//! Snapshots of a docket on a cluster whose slot is moving.  The tests return
-//! at once on any other backend.
+//! Snapshots of a docket on a cluster whose slot is moving.
 
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
@@ -57,4 +56,36 @@ async fn a_snapshot_reads_a_docket_whose_slot_is_moving() {
     let snapshot = snapshot.unwrap();
     assert_eq!(snapshot.running.len(), 1);
     assert!(snapshot.running[0].started.is_some());
+}
+
+#[tokio::test]
+async fn a_snapshot_reports_a_queue_of_the_wrong_type_while_its_slot_moves() {
+    let Some(url) = slots::cluster_url() else {
+        return;
+    };
+    let docket = running(&url, "2026-12-11T12:00:00+00:00").await;
+    let keys = docket.keys();
+    let mut redis = docket.redis().await.unwrap();
+    let () = redis.set(keys.queue(), "wrong type").await.unwrap();
+
+    let mut moving = slots::start_moving(&url, &keys.stream()).await;
+    moving.migrate(&[keys.stream()]).await;
+    let snapshot = docket.snapshot().await;
+    moving.finish().await;
+
+    let error = snapshot.unwrap_err();
+    assert!(error.to_string().contains("WRONGTYPE"), "{error}");
+}
+
+#[tokio::test]
+async fn redirected_reads_report_an_unreachable_cluster() {
+    let docket = Docket::connect("unreachable", "redis+cluster://127.0.0.1:1")
+        .await
+        .unwrap();
+    let error = docket
+        .read_individually(redis::pipe().xlen(docket.keys().stream()))
+        .await
+        .unwrap_err();
+
+    assert!(error.is_redis_unavailable(), "{error}");
 }

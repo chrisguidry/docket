@@ -180,16 +180,21 @@ impl Docket {
             )
         };
         match pipeline.query_async(&mut self.handle()).await {
-            Err(error) if moving(&error) => {}
-            replies => return replies.map_err(crate::Error::from),
+            Err(error) if moving(&error) => self.read_individually(pipeline).await,
+            replies => replies.map_err(crate::Error::from),
         }
-        let replies = pipeline.cmd_iter().map(|command| {
-            let mut connection = self.handle();
-            async move { command.query_async(&mut connection).await }
-        });
-        futures::future::try_join_all(replies)
-            .await
-            .map_err(crate::Error::from)
+    }
+
+    async fn read_individually(&self, pipeline: &redis::Pipeline) -> Result<Vec<redis::Value>> {
+        // redis-rs sends ASKING separately from the redirected command.
+        // Only the next command on that connection can read the moved key,
+        // so neither another read nor another caller may get in between.
+        let mut connection = self.backend().connect().await?;
+        let mut replies = Vec::with_capacity(pipeline.len());
+        for command in pipeline.cmd_iter() {
+            replies.push(command.query_async(&mut connection).await?);
+        }
+        Ok(replies)
     }
 
     /// The run of the task with this key, or `None` when the docket knows
