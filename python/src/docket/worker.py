@@ -353,8 +353,14 @@ class Worker:
         message_batch: int = MESSAGE_BATCH,
         dependencies: (Mapping[str, Any] | Sequence[Any] | str | None) = None,
         parent_task_spans: bool = False,
+        execution_ttl: timedelta = timedelta(minutes=15),
     ) -> None:
         """Run a worker as the main entry point (CLI).
+
+        ``execution_ttl`` sets the ``Docket`` this worker connects with: how
+        long the state and result of a task that this worker runs stay in
+        Redis after the task ends.  Zero deletes the state when the task ends and stores no
+        result.
 
         ``dependencies`` accepts the same mapping or sequence of dependency
         instances as the constructor, or a ``module:member`` path to such a
@@ -387,6 +393,7 @@ class Worker:
             async with Docket(
                 name=docket_name,
                 url=url,
+                execution_ttl=execution_ttl,
                 enable_internal_instrumentation=enable_internal_instrumentation,
             ) as docket:
                 for task_path in tasks:
