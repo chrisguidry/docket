@@ -35,6 +35,7 @@ The worker CLI supports environment variables for its configuration:
 # Core docket settings
 export DOCKET_NAME=orders
 export DOCKET_URL=redis://redis.production.com:6379/0
+export DOCKET_EXECUTION_TTL=15m
 
 # Worker settings
 export DOCKET_WORKER_NAME=orders-worker-1
@@ -516,6 +517,19 @@ A task added under the key of one that has ended starts a record of its own,
 which expires only once that task ends.
 
 It does not affect progress information, which Docket deletes when the task ends.
+
+Each `Docket` applies its own `execution_ttl` to the state it writes.  A worker
+applies its docket's TTL to the tasks it runs.  Code that cancels a task before
+a worker starts it, or clears the docket, applies the TTL of its own `Docket`.
+A worker started with the CLI takes `--execution-ttl` or `DOCKET_EXECUTION_TTL`,
+in seconds or a duration such as `5m`:
+
+```bash
+docket worker --execution-ttl 5m --tasks myapp.tasks:all_tasks
+```
+
+With `--execution-ttl 0`, the worker deletes each task's state when the task
+ends and stores no result, as below.
 
 ### Fire-and-Forget Mode
 

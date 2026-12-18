@@ -111,6 +111,18 @@ def worker(
             callback=set_logging_format,
         ),
     ] = LogFormat.RICH if sys.stdout.isatty() else LogFormat.PLAIN,
+    execution_ttl: Annotated[
+        timedelta,
+        typer.Option(
+            parser=duration,
+            help=(
+                "How long the state and result of a task that this worker "
+                "runs stay in Redis after the task ends.  0 deletes the state "
+                "when the task ends and stores no result"
+            ),
+            envvar="DOCKET_EXECUTION_TTL",
+        ),
+    ] = timedelta(minutes=15),
     concurrency: Annotated[
         int,
         typer.Option(
@@ -271,6 +283,7 @@ def worker(
         schedule_automatic_tasks=schedule_automatic_tasks,
         enable_internal_instrumentation=enable_internal_instrumentation,
         parent_task_spans=parent_task_spans,
+        execution_ttl=execution_ttl,
         until_finished=until_finished,
         healthcheck_port=healthcheck_port,
         metrics_port=metrics_port,
