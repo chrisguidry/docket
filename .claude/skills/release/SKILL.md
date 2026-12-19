@@ -1,6 +1,6 @@
 ---
 name: release
-description: Plan or publish Docket's joint Python and Rust release, including its tag, release notes, registry checks and recovery. Never release unless the developer asks. Only a human writes the tagline.
+description: Plan or publish Docket's joint Python and Rust release, including its tag, release notes, registry checks and recovery. Never release unless the developer asks. Only a human chooses the tagline.
 ---
 
 # Releasing Docket
@@ -48,9 +48,10 @@ apply to the new release.
 
 Summarize the changes since the previous release. Tell the developer about
 first-time contributors so they can thank them. Ask for their tagline and
-the line or two they want above GitHub's generated notes. Use their words
-exactly. Never write or suggest a tagline or opening line. Wait for them
-before creating the release.
+the line or two they want above GitHub's generated notes. If they ask, help
+them brainstorm a tagline, but never choose one yourself or write one they
+didn't ask for. Never write or suggest the opening line. Use the words
+they choose exactly. Wait for them before creating the release.
 
 ## Publish
 
