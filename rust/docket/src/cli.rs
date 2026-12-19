@@ -356,8 +356,7 @@ impl WorkerArgs {
     }
 
     /// Runs a worker until nothing is left with `--until-finished`, or
-    /// otherwise until SIGTERM or SIGINT, after which running tasks finish,
-    /// as in [`Worker::run_until`](crate::Worker::run_until).
+    /// otherwise until SIGTERM or SIGINT, after which running tasks finish.
     /// The healthcheck and metrics servers answer on every address for as
     /// long as the worker runs.
     pub async fn run(&self, docket: &Docket) -> Result<()> {

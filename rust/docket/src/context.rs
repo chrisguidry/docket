@@ -105,9 +105,7 @@ impl Context {
         self.inner.attempt
     }
 
-    /// Whether this delivery took over from another worker: one that
-    /// stopped renewing it, or one that handed it back unstarted as it
-    /// stopped.
+    /// Whether this delivery took over from another worker.
     #[must_use]
     pub fn redelivered(&self) -> bool {
         self.delivery().redelivered

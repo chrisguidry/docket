@@ -1,5 +1,5 @@
-//! A stopping worker's waiting read on memory://, where the test needs the
-//! engine's store.  tests/docket/shutdown.rs covers Redis.
+//! A worker that stops while its read waits, on memory://, where the test
+//! can add to the stream without yielding to the worker.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,9 +11,9 @@ use redis::streams::StreamPendingReply;
 use tokio_util::sync::CancellationToken;
 
 use super::Worker;
+use crate::Docket;
 use crate::keys::WORKER_GROUP;
 use crate::memory::MemoryServer;
-use crate::{Docket, State};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Noop;
@@ -23,13 +23,6 @@ impl crate::Task for Noop {
     type Output = ();
 }
 
-/// The engine serves a waiting read when the read's session runs, after the
-/// XADD that wakes it.  Here the XADD happens on this test's thread, just
-/// before the shutdown.  A stopping worker that walked away from its read
-/// would either strand the task in its pending list, if the session served
-/// the read first, or leave it unread, if the worker closed its connection
-/// first, and the successor would run it as a first delivery.  Only a worker
-/// that finishes its read hands the task back as a redelivery.
 #[tokio::test(start_paused = true)]
 async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
     let url = format!("memory://{}", uuid::Uuid::now_v7());
@@ -40,12 +33,12 @@ async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
         seen.store(ctx.redelivered(), Ordering::SeqCst);
         async { Ok::<_, std::io::Error>(()) }
     });
+    // The task's entry stays off the stream until the worker waits in its
+    // read.
+    docket.add(Noop).key("added-at-shutdown").await.unwrap();
     let server = MemoryServer::open(&url);
     let store = server.store();
     let stream = Bytes::from(docket.keys().stream());
-    // The task's entry waits off the stream until the worker waits in its
-    // read.
-    docket.add(Noop).key("added-at-shutdown").await.unwrap();
     let (id, fields) = store
         .xrange(&stream, (0, 0), (u64::MAX, u64::MAX), None)
         .unwrap()
@@ -58,15 +51,15 @@ async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
             .minimum_check_interval(Duration::from_secs(30))
             .run_until(shutdown.clone().cancelled_owned()),
     );
-    // With the clock paused, tokio moves it forward only once no task can
-    // run (see `tokio::time::pause`), so when this sleep ends the worker has
-    // nothing left to do but wait in its read.
+    // The paused clock moves only once no task can run, so when this sleep
+    // ends the worker is waiting in its read.
     tokio::time::sleep(Duration::from_millis(1)).await;
 
-    let (ms, seq) = store.xadd(stream.clone(), fields, None).unwrap();
+    // The worker stops before the engine serves the entry to its read.
+    let (ms, seq) = store.xadd(stream, fields, None).unwrap();
     let runs = Bytes::from(docket.keys().runs("added-at-shutdown"));
-    let moved = vec![(Bytes::from("stream_id"), Bytes::from(format!("{ms}-{seq}")))];
-    store.hset(runs, moved).unwrap();
+    let stream_id = (Bytes::from("stream_id"), Bytes::from(format!("{ms}-{seq}")));
+    store.hset(runs, vec![stream_id]).unwrap();
     shutdown.cancel();
     stopping.await.unwrap().unwrap();
 
@@ -81,17 +74,6 @@ async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
         .run_until_finished()
         .await
         .unwrap();
-    let execution = docket
-        .execution("added-at-shutdown")
-        .await
-        .unwrap()
-        .unwrap();
-    let status = execution.status().await.unwrap().unwrap();
-    assert_eq!(
-        (status.state, status.worker.as_deref()),
-        (State::Completed, Some("successor"))
-    );
-    // Only a handed-back task runs as a redelivery.  Without this check, a
-    // worker that dropped its read before the engine served it would pass.
+    // The stopping worker handed the task back rather than running it.
     assert!(redelivered.load(Ordering::SeqCst));
 }

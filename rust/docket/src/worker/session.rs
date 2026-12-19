@@ -11,7 +11,6 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use super::stopping::{hand_back, read_through_shutdown};
 use super::sweep::Sweep;
 use super::{Settings, Until, cancellation, execute, heartbeat, perpetuals, sweep};
 use crate::clock::Moved;
@@ -226,9 +225,8 @@ async fn poll(
         while let Some(finished) = tasks.try_join_next() {
             collect(finished)?;
         }
-        // The waits below give way to shutdown by coming back here, so that
-        // every shutdown leaves the loop the same way.  The one exception is
-        // a read that gave no answer in time, whose connection must close.
+        // Every shutdown leaves the loop here, after the busy-slots wait gives
+        // way or the hand-back below.
         if shutdown.is_cancelled() {
             return Ok(());
         }
@@ -248,20 +246,14 @@ async fn poll(
             deliveries.extend(sweep.claim(count).await?);
         }
         if deliveries.len() < count && !shutdown.is_cancelled() {
-            let wanted = count - deliveries.len();
-            let read = read(worker, &mut reader, wanted);
-            let Some(read) = read_through_shutdown(worker, read, shutdown).await else {
-                // Returning drops the unanswered read and closes its
-                // connection.
-                hand_back(worker, deliveries).await;
-                return Ok(());
-            };
-            deliveries.extend(read?);
+            // Shutdown must not drop this read.  Redis goes on serving a
+            // dropped read until its connection closes, and a task it served
+            // would wait in this worker's pending list for the redelivery
+            // timeout.
+            deliveries.extend(read(worker, &mut reader, count - deliveries.len()).await?);
         }
-        // After a shutdown, hand back everything the sweep or the read
-        // delivered instead of starting it.
         if shutdown.is_cancelled() {
-            hand_back(worker, deliveries).await;
+            hand_back(worker, &deliveries).await;
             continue;
         }
 
@@ -287,17 +279,11 @@ async fn poll(
     }
 }
 
-/// How long one read blocks for new tasks.
-pub(super) fn read_block(worker: &Shared) -> std::time::Duration {
-    worker
-        .docket
-        .backend()
-        .block(worker.settings.minimum_check_interval)
-}
-
 async fn read(worker: &Shared, reader: &mut Connection, count: usize) -> Result<Vec<Delivery>> {
     let docket = &worker.docket;
-    let block = read_block(worker)
+    let block = docket
+        .backend()
+        .block(worker.settings.minimum_check_interval)
         .as_millis()
         .try_into()
         .unwrap_or(usize::MAX);
@@ -316,6 +302,36 @@ async fn read(worker: &Shared, reader: &mut Connection, count: usize) -> Result<
         .flat_map(|reply| reply.keys)
         .flat_map(|key| key.ids);
     Ok(deliveries(docket, entries, false).await)
+}
+
+/// Puts deliveries that a stopping worker will not start back on the stream,
+/// as redeliveries for another worker.  One that `requeue.lua` refuses, such
+/// as a run that a dead worker had started, stays pending for the sweep.
+async fn hand_back(worker: &Shared, deliveries: &[Delivery]) {
+    let keys = worker.docket.keys();
+    for Delivery { id, message, .. } in deliveries {
+        let state = serde_json::json!({
+            "type": "state",
+            "key": message.key,
+            "state": "queued",
+            "when": crate::wire::iso(message.when),
+        });
+        let call = crate::scripts::Requeue {
+            stream_key: keys.stream(),
+            runs_key: keys.runs(&message.key),
+            progress_key: keys.progress(&message.key),
+            state_channel: keys.state(&message.key),
+            worker_group_name: WORKER_GROUP.to_owned(),
+            message_id: id.clone(),
+            worker: worker.settings.name.clone(),
+            generation: message.generation,
+            started_at: String::new(),
+            state_payload: state.to_string(),
+            token: String::new(),
+        }
+        .call();
+        let _: RedisResult<i64> = call.run(&mut worker.docket.handle()).await;
+    }
 }
 
 /// The reply to a consumer group command, or `None` when Redis has no

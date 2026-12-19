@@ -29,7 +29,7 @@ from ._deliveries import default_fallback_task, read_delivery
 from ._cancellation import CANCEL_MSG_CLEANUP, _wait_for_event, cancel_task, cancelling
 from ._lua import Arg, Key, redis_script
 from ._redelivery import RedeliverySweep, renew_leases
-from ._worker_session import _ProcessingSession, wait_out
+from ._worker_session import _ProcessingSession
 from ._redis import RedisClient, redis_is_unavailable, without_repeated_arguments
 from ._redis_streams import (
     RedisMessage,
@@ -649,17 +649,17 @@ class Worker:
                     )
             finally:
                 heartbeat = asyncio.create_task(self._stop_heartbeat())
-                # Hand back what the worker read but did not start while its
-                # running tasks finish, so a task from its last read need not
-                # wait for a long-running one.  A task the drain hands back can
-                # be served to that same read; it goes back with the rest.
-                handing_back = session.hand_back_unstarted(self, redis)
+                # Alongside the drain, so a task the last read took need not
+                # wait for the running tasks to finish.
+                handing_back = asyncio.create_task(
+                    session.hand_back_last_read(self, redis)
+                )
                 try:
                     if session.active:
                         await session.drain(self)
                 finally:
                     try:
-                        await wait_out(handing_back)
+                        await handing_back
                     finally:
                         await heartbeat
 
@@ -712,7 +712,11 @@ class Worker:
                         groupname=self.docket.worker_group_name,
                         consumername=self.name,
                         streams={self.docket.stream_key: ">"},
-                        block=int(self.minimum_check_interval.total_seconds() * 1000),
+                        # BLOCK 0 waits forever, and a stopping worker waits
+                        # for this read to finish.
+                        block=max(
+                            1, int(self.minimum_check_interval.total_seconds() * 1000)
+                        ),
                         count=min(available_slots, self.message_batch),
                     )
             except ResponseError as e:
@@ -809,7 +813,6 @@ class Worker:
                                 continue
 
                             await start_task(message_id, message, is_redelivery)
-                            del session.unstarted[message_id]
 
                     if available_slots <= 0:
                         break

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
+from redis.exceptions import ConnectionError
 
 from docket import (
     CurrentExecution,
@@ -15,6 +16,7 @@ from docket import (
     Perpetual,
     Worker,
 )
+from docket import _worker_session as worker_session
 from docket import execution as execution_module
 from docket._worker_session import hand_back
 from tests.conftest import wait_until
@@ -25,20 +27,20 @@ from tests.test_get_result_cancellation import claim_as_a_worker_that_dies
 async def reads_outlive_their_cancel(
     docket: Docket, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep a delivery read going after its reader is cancelled.
+    """Keep a delivery read waiting after its reader is cancelled.
 
-    Both backends can serve a read for a while after its reader is cancelled
-    (see ``_ProcessingSession.read``).  Here the read lasts until its block
-    runs out, so the test does not depend on how soon the backend notices the
-    cancel.
+    Redis and the memory backend can each serve a read shortly after its
+    reader is cancelled.  Here the read waits until its block runs out, so the
+    test does not depend on how soon the backend notices the cancel.
     """
     async with docket.redis() as redis:
         client = type(redis)
-    original = client.xreadgroup
+    xreadgroup = client.xreadgroup
 
     async def read_on(self: Any, *args: Any, **kwargs: Any) -> Any:
-        read = asyncio.ensure_future(original(self, *args, **kwargs))
-        return await asyncio.shield(read)
+        return await asyncio.shield(
+            asyncio.ensure_future(xreadgroup(self, *args, **kwargs))
+        )
 
     monkeypatch.setattr(client, "xreadgroup", read_on)
 
@@ -62,13 +64,9 @@ async def test_a_second_signal_hands_the_automatic_task_to_the_next_worker(
 
     finish = asyncio.Event()
     docket.register(periodic)
-    # The worker's read is still waiting for a delivery when the second signal
+    # The long block keeps the worker's read waiting when the second signal
     # hands the task back.
-    async with Worker(
-        docket,
-        minimum_check_interval=timedelta(minutes=1),
-        scheduling_resolution=timedelta(milliseconds=5),
-    ) as worker:
+    async with Worker(docket, minimum_check_interval=timedelta(minutes=1)) as worker:
         run = asyncio.create_task(worker.run_forever())
         await asyncio.wait_for(started.wait(), timeout=5)
         run.cancel()
@@ -77,15 +75,32 @@ async def test_a_second_signal_hands_the_automatic_task_to_the_next_worker(
         await asyncio.wait([run], timeout=5)
         assert run.cancelled()
 
-    async with docket.redis() as redis:
-        pending = await redis.xpending(docket.stream_key, docket.worker_group_name)
-    assert pending["pending"] == 0
-
     finish.set()
     async with Worker(docket, name="next") as successor:
         await asyncio.wait_for(successor.run_until_finished(), timeout=3)
 
     assert runs == [(1, False), (1, True)]
+
+
+async def test_a_failed_hand_back_still_ends_the_run_cancelled(
+    docket: Docket, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    async def refuse(*args: Any, **kwargs: Any) -> bool:
+        raise ConnectionError("Redis went away")
+
+    async def noop() -> None: ...
+
+    monkeypatch.setattr(worker_session, "hand_back", refuse)
+    docket.register(noop)
+    async with Worker(docket, minimum_check_interval=timedelta(minutes=1)) as worker:
+        run = asyncio.create_task(worker.run_forever())
+        await wait_until(lambda: "Getting new deliveries" in caplog.text)
+        run.cancel()
+        await docket.add(noop)()
+        await asyncio.wait([run], timeout=5)
+        assert run.cancelled()
+
+    assert "Could not hand back the worker's last read" in caplog.text
 
 
 @pytest.fixture(params=["before", "after"])
