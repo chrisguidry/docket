@@ -43,6 +43,8 @@ mod replace_parked;
 mod results;
 mod retries;
 mod scheduling;
+mod shutdown;
+mod shutdown_faults;
 mod snapshots;
 mod strikes;
 mod sweeping;

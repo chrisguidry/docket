@@ -21,8 +21,33 @@ from tests.conftest import wait_until
 from tests.test_get_result_cancellation import claim_as_a_worker_that_dies
 
 
+@pytest.fixture
+async def reads_outlive_their_cancel(
+    docket: Docket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep a delivery read going after its reader is cancelled.
+
+    A backend can still serve a read whose reader was cancelled: Redis does
+    until it sees the connection close, and the memory backend keeps the read
+    waiting for a few loop passes.  A delivery written in that window lands in
+    the reader's pending list.  Here the window lasts until the read's block
+    runs out, so the test does not depend on how soon the backend notices.
+    """
+    async with docket.redis() as redis:
+        client = type(redis)
+    original = client.xreadgroup
+
+    async def read_on(self: Any, *args: Any, **kwargs: Any) -> Any:
+        read = asyncio.ensure_future(original(self, *args, **kwargs))
+        return await asyncio.shield(read)
+
+    monkeypatch.setattr(client, "xreadgroup", read_on)
+
+
 async def test_a_second_signal_hands_the_automatic_task_to_the_next_worker(
-    docket: Docket, worker: Worker, caplog: pytest.LogCaptureFixture
+    docket: Docket,
+    reads_outlive_their_cancel: None,
+    caplog: pytest.LogCaptureFixture,
 ):
     started = asyncio.Event()
     runs: list[tuple[int, bool]] = []
@@ -38,13 +63,24 @@ async def test_a_second_signal_hands_the_automatic_task_to_the_next_worker(
 
     finish = asyncio.Event()
     docket.register(periodic)
-    run = asyncio.create_task(worker.run_forever())
-    await asyncio.wait_for(started.wait(), timeout=5)
-    run.cancel()
-    await wait_until(lambda: "Shutdown requested" in caplog.text)
-    run.cancel()
-    await asyncio.wait([run], timeout=5)
-    assert run.cancelled()
+    # The worker's read is still waiting for a delivery when the second signal
+    # hands the task back.
+    async with Worker(
+        docket,
+        minimum_check_interval=timedelta(minutes=1),
+        scheduling_resolution=timedelta(milliseconds=5),
+    ) as worker:
+        run = asyncio.create_task(worker.run_forever())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        run.cancel()
+        await wait_until(lambda: "Shutdown requested" in caplog.text)
+        run.cancel()
+        await asyncio.wait([run], timeout=5)
+        assert run.cancelled()
+
+    async with docket.redis() as redis:
+        pending = await redis.xpending(docket.stream_key, docket.worker_group_name)
+    assert pending["pending"] == 0
 
     finish.set()
     async with Worker(docket, name="next") as successor:

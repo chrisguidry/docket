@@ -29,7 +29,7 @@ from ._deliveries import default_fallback_task, read_delivery
 from ._cancellation import CANCEL_MSG_CLEANUP, _wait_for_event, cancel_task, cancelling
 from ._lua import Arg, Key, redis_script
 from ._redelivery import RedeliverySweep, renew_leases
-from ._worker_session import _ProcessingSession
+from ._worker_session import _ProcessingSession, wait_out
 from ._redis import RedisClient, redis_is_unavailable, without_repeated_arguments
 from ._redis_streams import (
     RedisMessage,
@@ -649,11 +649,19 @@ class Worker:
                     )
             finally:
                 heartbeat = asyncio.create_task(self._stop_heartbeat())
+                # The deliveries the worker took but never started go back
+                # while its running tasks finish, so a task its last read
+                # took does not wait out a long task.  A task the drain hands
+                # back can land in that read, and goes back with the rest.
+                handing_back = session.hand_back_unstarted(self, redis)
                 try:
                     if session.active:
                         await session.drain(self)
                 finally:
-                    await heartbeat
+                    try:
+                        await wait_out(handing_back)
+                    finally:
+                        await heartbeat
 
         if failure is not None:
             raise failure
@@ -794,13 +802,14 @@ class Worker:
                 if sweep_due:
                     sources.insert(0, get_redeliveries)
                 for source in sources:
-                    for stream_key, messages in await source(redis):
+                    for stream_key, messages in await session.read(source(redis)):
                         is_redelivery = stream_key == b"__redelivery__"
                         for message_id, message in messages:
                             if not message:  # pragma: no cover
                                 continue
 
                             await start_task(message_id, message, is_redelivery)
+                            del session.unstarted[message_id]
 
                     if available_slots <= 0:
                         break

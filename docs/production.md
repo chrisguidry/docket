@@ -105,12 +105,35 @@ a lost connection can leave the delivery pending until `redelivery_timeout`.
 On Kubernetes, set `terminationGracePeriodSeconds` longer than your slowest
 expected task to give it time to finish.
 
+The first signal also ends the worker's last read without abandoning it. A
+worker waits for new tasks with a blocking read, and Redis can hand that read
+a task after the worker has decided to stop. If the worker walked away from
+the read, that task would sit in the worker's pending list until
+`redelivery_timeout`. So the worker lets the read finish, which can make an
+idle worker take up to one `minimum_check_interval` longer to stop: 250 ms by
+default, 100 ms for Python's CLI and `Worker.run()`. If Redis is available,
+the worker puts each task it took but never started back on the stream,
+including tasks the redelivery sweep took for it, and the worker that runs
+one sees it marked as a redelivery. Redis refuses to put back a task that
+another worker started before it died, so the worker leaves that task for
+the fleet's next redelivery sweep instead of making it wait out another
+`redelivery_timeout`. The Python worker hands tasks back while its running
+tasks finish, so a task it took at the last moment does not wait for a long
+one. A second signal still interrupts running tasks at once, but the worker
+exits only once the hand-back is done.
+
+If Redis stops answering, the worker gives up on the read after
+`minimum_check_interval` plus `reconnection_delay`, and on putting tasks back
+after another `reconnection_delay`, so it still exits. It logs a warning, and
+any task it could not put back waits for `redelivery_timeout`.
+
 When embedding a worker in another framework, use `worker.run_forever()` or
 `worker.run_until_finished()` within the worker's async context manager. These
 methods leave signal handling to the host framework. If the host cancels the
-worker task, the worker drains in-flight tasks before propagating
-`asyncio.CancelledError`. A timeout around the run can therefore take longer
-than its deadline while those tasks finish.
+worker task, the worker drains in-flight tasks and finishes its last read,
+within the bounds above, before propagating `asyncio.CancelledError`. A
+timeout around the run can therefore take longer than its deadline while
+those tasks finish.
 
 ## Connection Management
 

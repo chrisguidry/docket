@@ -11,6 +11,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use super::stopping::{hand_back, read_through_shutdown};
 use super::sweep::Sweep;
 use super::{Settings, Until, cancellation, execute, heartbeat, perpetuals, sweep};
 use crate::clock::Moved;
@@ -226,7 +227,8 @@ async fn poll(
             collect(finished)?;
         }
         // The waits below give way to shutdown by coming back here, so that
-        // every shutdown leaves the loop the same way.
+        // every shutdown leaves the loop the same way.  The one exception is
+        // a read that gave no answer in time, whose connection must close.
         if shutdown.is_cancelled() {
             return Ok(());
         }
@@ -245,13 +247,22 @@ async fn poll(
         if sweep.due().await? {
             deliveries.extend(sweep.claim(count).await?);
         }
-        if deliveries.len() < count {
-            let read = read(worker, &mut reader, count - deliveries.len());
-            let read = tokio::select! {
-                read = read => read?,
-                () = shutdown.cancelled() => continue,
+        if deliveries.len() < count && !shutdown.is_cancelled() {
+            let wanted = count - deliveries.len();
+            let read = read(worker, &mut reader, wanted);
+            let Some(read) = read_through_shutdown(worker, read, shutdown).await else {
+                // The read is dropped with its connection, which this return
+                // closes.
+                hand_back(worker, deliveries).await;
+                return Ok(());
             };
-            deliveries.extend(read);
+            deliveries.extend(read?);
+        }
+        // A shutdown that came during the sweep or the read starts none of
+        // what they delivered.
+        if shutdown.is_cancelled() {
+            hand_back(worker, deliveries).await;
+            continue;
         }
 
         let found = !deliveries.is_empty();
@@ -276,11 +287,17 @@ async fn poll(
     }
 }
 
-async fn read(worker: &Shared, reader: &mut Connection, count: usize) -> Result<Vec<Delivery>> {
-    let docket = &worker.docket;
-    let block = docket
+/// How long one read blocks for new tasks.
+pub(super) fn read_block(worker: &Shared) -> std::time::Duration {
+    worker
+        .docket
         .backend()
         .block(worker.settings.minimum_check_interval)
+}
+
+async fn read(worker: &Shared, reader: &mut Connection, count: usize) -> Result<Vec<Delivery>> {
+    let docket = &worker.docket;
+    let block = read_block(worker)
         .as_millis()
         .try_into()
         .unwrap_or(usize::MAX);

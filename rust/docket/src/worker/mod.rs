@@ -6,7 +6,10 @@ mod heartbeat;
 mod perpetuals;
 mod run_state;
 mod session;
+mod stopping;
 mod sweep;
+#[cfg(all(test, feature = "memory"))]
+mod tests;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -139,7 +142,10 @@ impl Worker {
         self
     }
 
-    /// How long the worker waits to reconnect after Redis goes away.  The
+    /// How long the worker waits to reconnect after Redis goes away.  A
+    /// stopping worker also gives a Redis that stopped answering this long
+    /// past its read's wait, and this long again to hand back the tasks it
+    /// will not start, as [`run_until`](Self::run_until) describes.  The
     /// default is 5 seconds.
     #[must_use]
     pub fn reconnection_delay(mut self, delay: Duration) -> Self {
@@ -149,7 +155,13 @@ impl Worker {
 
     /// How long one read waits for new tasks.  When the docket has a
     /// [`response_timeout`](crate::DocketBuilder::response_timeout), the
-    /// read waits for at most half of it.  The default is 250 ms.
+    /// read waits for at most half of it, and it always waits at least
+    /// 1 ms, the shortest block Redis accepts.  A stopping worker lets that
+    /// read finish, so that the tasks it delivers go back on the stream
+    /// rather than wait for the redelivery timeout.  When the read gets no
+    /// answer within its wait plus the
+    /// [`reconnection_delay`](Self::reconnection_delay), the worker stops
+    /// without it.  The default is 250 ms.
     #[must_use]
     pub fn minimum_check_interval(mut self, interval: Duration) -> Self {
         self.settings.minimum_check_interval = interval;
@@ -220,7 +232,20 @@ impl Worker {
     }
 
     /// Runs tasks until `shutdown` completes, then lets the running tasks
-    /// finish and returns.
+    /// finish and returns.  A read waiting for new tasks when `shutdown`
+    /// completes finishes first, which takes up to
+    /// [`minimum_check_interval`](Self::minimum_check_interval).  The worker
+    /// starts none of the tasks it took after `shutdown` completed, from that
+    /// read or from the redelivery sweep: it puts them back on the stream for
+    /// another worker, where they run as redeliveries.  A task that another
+    /// worker had started cannot go back on the stream, so it stays pending
+    /// for the next sweep.
+    ///
+    /// The read and the hand-back each get up to the
+    /// [`reconnection_delay`](Self::reconnection_delay) beyond that, for a
+    /// Redis that stopped answering.  A worker that gives up on either logs a
+    /// warning, and the tasks it could not hand back wait for the redelivery
+    /// timeout.
     pub async fn run_until(self, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
         self.run_until_boxed(Box::pin(shutdown)).await
     }
