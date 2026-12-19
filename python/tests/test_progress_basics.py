@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+from types import TracebackType
 from unittest.mock import AsyncMock
 
 import pytest
@@ -137,6 +138,28 @@ async def test_progress_dependency_injection(docket: Docket, worker: Worker):
     # Verify progress was tracked
     assert len(progress_values) > 0
     assert progress_values[-1] == 10  # Should reach 10
+
+
+async def test_progress_message_during_cleanup(docket: Docket, worker: Worker):
+    messages: list[str | None] = []
+
+    class RecordingProgress(Progress):
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc_value: BaseException | None,
+            traceback: TracebackType | None,
+        ) -> None:
+            messages.append(self.message)
+
+    async def task(progress: Progress = RecordingProgress()):
+        await progress.set_message("Finished")
+
+    await docket.add(task)()
+    await worker.run_until_finished()
+
+    # The worker clears progress when it marks the task complete, before cleanup.
+    assert messages == [None]
 
 
 async def test_progress_deleted_on_completion(docket: Docket, worker: Worker):

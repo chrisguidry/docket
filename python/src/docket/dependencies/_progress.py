@@ -43,22 +43,32 @@ class Progress(Dependency["Progress"]):
         return progress
 
     @property
+    def _read_tracker(self) -> ExecutionProgress:
+        if self._progress is not None:
+            return self._progress
+
+        # AsyncExitStack calls __aexit__ on the shared declaration. Resolve
+        # the tracker in the exiting task's context so concurrent executions
+        # can read their own progress. Writes still require the injected copy
+        # because a late write can recreate a completed task's progress hash.
+        execution = current_execution.get(None)
+        assert execution is not None, "Progress must be used as a dependency"
+        return execution.progress
+
+    @property
     def current(self) -> int | None:
         """Current progress value."""
-        assert self._progress is not None, "Progress must be used as a dependency"
-        return self._progress.current
+        return self._read_tracker.current
 
     @property
     def total(self) -> int:
         """Total/target value for progress tracking."""
-        assert self._progress is not None, "Progress must be used as a dependency"
-        return self._progress.total
+        return self._read_tracker.total
 
     @property
     def message(self) -> str | None:
         """User-provided status message."""
-        assert self._progress is not None, "Progress must be used as a dependency"
-        return self._progress.message
+        return self._read_tracker.message
 
     async def set_total(self, total: int) -> None:
         """Set the total/target value for progress tracking."""
