@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import copy
+from typing import TYPE_CHECKING, Self
 
 from ._base import Dependency, current_execution
 
@@ -31,10 +32,15 @@ class Progress(Dependency["Progress"]):
     def __init__(self) -> None:
         self._progress: ExecutionProgress | None = None
 
-    async def __aenter__(self) -> Progress:
-        execution = current_execution.get()
-        self._progress = execution.progress
-        return self
+    async def __aenter__(self) -> Self:
+        # Each execution gets a copy of the declared instance, so concurrent
+        # executions of the same task each report on their own progress
+        # instead of whichever execution entered last.  Copying keeps a
+        # subclass and its state without calling its constructor, whose
+        # arguments may differ from this class's.
+        progress = copy.copy(self)
+        progress._progress = current_execution.get().progress
+        return progress
 
     @property
     def current(self) -> int | None:
