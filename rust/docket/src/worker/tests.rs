@@ -24,12 +24,12 @@ impl crate::Task for Noop {
 }
 
 /// The engine serves a waiting read when the read's session runs, after the
-/// XADD that wakes it.  The XADD here happens on this test's thread, just
+/// XADD that wakes it.  Here the XADD happens on this test's thread, just
 /// before the shutdown.  A stopping worker that walked away from its read
-/// either left the task in its pending list until the redelivery timeout,
-/// when the session served the read first, or left it unread, when the
-/// worker closed its connection first; the successor then runs it as a first
-/// delivery.  Only a worker that finished its read hands the task back.
+/// would either strand the task in its pending list, if the session served
+/// the read first, or leave it unread, if the worker closed its connection
+/// first, and the successor would run it as a first delivery.  Only a worker
+/// that finishes its read hands the task back as a redelivery.
 #[tokio::test(start_paused = true)]
 async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
     let url = format!("memory://{}", uuid::Uuid::now_v7());
@@ -91,8 +91,7 @@ async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
         (status.state, status.worker.as_deref()),
         (State::Completed, Some("successor"))
     );
-    // The stopping worker's read took the task and handed it back.  Without
-    // this, a worker that dropped its read before the engine served it would
-    // pass, whatever order the runtime ran the woken tasks in.
+    // Only a handed-back task runs as a redelivery.  Without this check, a
+    // worker that dropped its read before the engine served it would pass.
     assert!(redelivered.load(Ordering::SeqCst));
 }

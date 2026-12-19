@@ -649,10 +649,10 @@ class Worker:
                     )
             finally:
                 heartbeat = asyncio.create_task(self._stop_heartbeat())
-                # The deliveries the worker took but never started go back
-                # while its running tasks finish, so a task its last read
-                # took does not wait out a long task.  A task the drain hands
-                # back can land in that read, and goes back with the rest.
+                # Hand back what the worker read but did not start while its
+                # running tasks finish, so a task from its last read need not
+                # wait for a long-running one.  A task the drain hands back can
+                # be served to that same read; it goes back with the rest.
                 handing_back = session.hand_back_unstarted(self, redis)
                 try:
                     if session.active:

@@ -251,15 +251,15 @@ async fn poll(
             let wanted = count - deliveries.len();
             let read = read(worker, &mut reader, wanted);
             let Some(read) = read_through_shutdown(worker, read, shutdown).await else {
-                // The read is dropped with its connection, which this return
-                // closes.
+                // Returning drops the unanswered read and closes its
+                // connection.
                 hand_back(worker, deliveries).await;
                 return Ok(());
             };
             deliveries.extend(read?);
         }
-        // A shutdown that came during the sweep or the read starts none of
-        // what they delivered.
+        // After a shutdown, hand back everything the sweep or the read
+        // delivered instead of starting it.
         if shutdown.is_cancelled() {
             hand_back(worker, deliveries).await;
             continue;

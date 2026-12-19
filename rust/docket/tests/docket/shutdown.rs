@@ -109,10 +109,9 @@ pub async fn pending(docket: &Docket, url: &str) -> usize {
     reply.count()
 }
 
-/// Redis serves a blocking read from the XADD that wakes it, even when the
-/// worker has stopped waiting for the reply, and puts the entry in that
-/// worker's pending list.  A stopping worker that walked away from its read
-/// would leave the task there until the redelivery timeout.
+/// A task added while a stopping worker waits in its read reaches the next
+/// worker as a redelivery instead of staying in the stopping worker's
+/// pending list.
 ///
 /// memory:// serves a waiting read only when the read's session task runs,
 /// on this test's runtime, and whether that comes before the worker closes
@@ -166,7 +165,7 @@ async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
         (status.state, status.worker.as_deref()),
         (State::Completed, Some("successor"))
     );
-    // The stopping worker's read took the task and handed it back.
+    // Only a handed-back task runs as a redelivery.
     assert!(redelivered.load(Ordering::SeqCst));
 }
 
@@ -272,8 +271,8 @@ async fn start_and_die(docket: &Docket) {
 /// A stopping worker starts none of what its sweep took over.  It hands a
 /// delivery nobody started back to the stream.  requeue.lua refuses a run
 /// that the dead worker started, so the stopping worker gives that delivery
-/// back its idle time, and the next sweep takes it instead of one a
-/// redelivery timeout later.
+/// back its idle time, and the next sweep takes it instead of waiting a
+/// redelivery timeout.
 #[tokio::test]
 async fn deliveries_the_sweep_took_as_its_worker_stops_go_to_the_next_worker() {
     let (logs, _guard) = Logs::capture();
@@ -294,8 +293,7 @@ async fn deliveries_the_sweep_took_as_its_worker_stops_go_to_the_next_worker() {
     .unwrap();
 
     // Only the run that the dead worker started is left, with the idle time
-    // of a whole redelivery timeout, so the next sweep takes it however soon
-    // it comes.
+    // of a whole redelivery timeout, so the next sweep takes it.
     let left = left_pending(&docket, &shared_url(&docket)).await;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].consumer, "stopping");

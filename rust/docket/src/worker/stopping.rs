@@ -13,23 +13,21 @@ use crate::keys::WORKER_GROUP;
 use crate::scripts;
 use crate::wire::iso;
 
-/// Runs `read` to its end, even when shutdown comes meanwhile.  Dropping a
-/// read's future tells the server nothing, so the read keeps waiting there
-/// until its block runs out or its connection closes, and an XADD meanwhile
-/// delivers its entry to the read.  The entry lands in this worker's pending
-/// list, where no other worker's read finds it, and waits for the
-/// redelivery sweep.
+/// Runs `read` to its end, even when shutdown comes meanwhile.
 ///
-/// Once shutdown comes, the read gets until its block plus the
-/// `reconnection_delay` from its start.  The block is what a server that is
-/// answering takes; the reconnection delay is how long the worker already
-/// gives a Redis that went away before it tries again, and the margin past
-/// the block is spent on the same uncertainty.  Without that bound, a
-/// connection that stopped answering without closing would hold up the
-/// shutdown until TCP keepalive noticed, 45 seconds by default, or for good
-/// without keepalive, since data connections have no response timeout by
-/// default.  `None` means the read did not answer by then, and the caller
-/// should drop it with its connection.
+/// Dropping a read's future tells Redis nothing: the read keeps blocking on
+/// the server until its block runs out or its connection closes, and an
+/// XADD in that time delivers its entry to the read.  The entry lands in
+/// this worker's pending list, where no other worker's read finds it, and a
+/// worker that had walked away would leave it there until the redelivery
+/// sweep.  Finishing the read lets [`hand_back`] put the entry back on the
+/// stream.
+///
+/// Once shutdown comes, the read gets its block plus the
+/// `reconnection_delay`, counted from its start, so a Redis that stops
+/// answering cannot keep the worker from stopping.  `None` means the read
+/// did not answer in time, and the caller should drop it with its
+/// connection.
 pub(super) async fn read_through_shutdown(
     worker: &Shared,
     read: impl Future<Output = Result<Vec<Delivery>>>,
@@ -45,18 +43,17 @@ pub(super) async fn read_through_shutdown(
     let read = tokio::time::timeout_at(deadline, read).await.ok();
     if read.is_none() {
         tracing::warn!(
-            "The worker's read for new tasks did not answer within {bound:?} of its start, \
-             so the worker stops without it.  A task that read delivered stays pending \
-             until the redelivery sweep takes it."
+            "Redis did not answer the worker's last read within {bound:?} of its start, \
+             so the worker stops without it; any task that read took stays in this \
+             worker's pending list until the redelivery sweep takes it"
         );
     }
     read
 }
 
 /// Puts deliveries that this worker took after it was told to stop back on
-/// the stream, as new entries marked as redeliveries, for another worker.  A
-/// shutdown stops the worker from taking new tasks, so it starts none of
-/// them.  The hand-back gets the `reconnection_delay` in all, for the same
+/// the stream, as new entries marked as redeliveries, for another worker to
+/// run.  The hand-back gets the `reconnection_delay` in all, for the same
 /// reason the read does; a delivery not handed back by then stays in this
 /// worker's pending list for the redelivery sweep.
 pub(super) async fn hand_back(worker: &Shared, deliveries: Vec<Delivery>) {
@@ -78,8 +75,9 @@ pub(super) async fn hand_back(worker: &Shared, deliveries: Vec<Delivery>) {
         tracing::warn!(
             ?keys,
             ?ids,
-            "Gave up handing back tasks after {bound:?}.  Those not handed back stay \
-             pending until the redelivery sweep takes them."
+            "Gave up handing back tasks after {bound:?} without an answer from Redis; \
+             any not yet handed back stay in this worker's pending list until the \
+             redelivery sweep takes them"
         );
     }
 }
@@ -89,8 +87,8 @@ async fn hand_back_one(worker: &Shared, delivery: &Delivery) {
     let outcome = match requeue(worker, delivery).await {
         Ok(1) => return,
         // requeue.lua refuses a run that another worker started, which is
-        // what the sweep usually takes over, and a delivery that a cancel or
-        // a replacement made stale.
+        // most of what a sweep takes over, and a delivery that a cancel or a
+        // replacement made stale.
         Ok(_) => {
             tracing::warn!(
                 "Task {key:?} could not go back on the stream, so the next redelivery \
@@ -141,9 +139,9 @@ async fn requeue(worker: &Shared, delivery: &Delivery) -> RedisResult<i64> {
 
 /// Gives a delivery still in this worker's pending list an idle time of a
 /// whole redelivery timeout, so the next sweep by any worker takes it.  The
-/// sweep that gave it to this worker reset its idle time, and otherwise it
-/// would wait a whole timeout more.  A delivery that left the pending list
-/// is not claimed again.
+/// sweep that gave it to this worker reset its idle time, so otherwise it
+/// would wait a whole timeout more.  XCLAIM leaves alone a delivery that is
+/// no longer pending.
 async fn make_sweepable(worker: &Shared, delivery: &Delivery) -> RedisResult<()> {
     let docket = &worker.docket;
     let idle = u64::try_from(worker.settings.redelivery_timeout.as_millis()).unwrap_or(u64::MAX);

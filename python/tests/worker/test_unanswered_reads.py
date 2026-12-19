@@ -1,9 +1,4 @@
-"""A worker stops even when Redis never answers its last read.
-
-A data connection has no read timeout, so a read on a connection that a
-network partition silently cut can wait for hours.  The worker waits for that
-read only so long, then gives it up.
-"""
+"""A worker stops even when Redis never answers its last read."""
 
 import asyncio
 from datetime import timedelta

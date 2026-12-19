@@ -27,11 +27,10 @@ async def reads_outlive_their_cancel(
 ) -> None:
     """Keep a delivery read going after its reader is cancelled.
 
-    A backend can still serve a read whose reader was cancelled: Redis does
-    until it sees the connection close, and the memory backend keeps the read
-    waiting for a few loop passes.  A delivery written in that window lands in
-    the reader's pending list.  Here the window lasts until the read's block
-    runs out, so the test does not depend on how soon the backend notices.
+    Both backends can serve a read for a while after its reader is cancelled
+    (see ``_ProcessingSession.read``).  Here the read lasts until its block
+    runs out, so the test does not depend on how soon the backend notices the
+    cancel.
     """
     async with docket.redis() as redis:
         client = type(redis)

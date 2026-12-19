@@ -41,9 +41,8 @@ class _ProcessingSession:
     # above zero when the same task runs the worker again.
     loop_task: asyncio.Task[Any] | None = None
     loop_task_cancelling: int = 0
-    # The read the worker is waiting on, and the deliveries it has read but not
-    # started.  Redis put every one of them in this worker's pending list, where
-    # no other worker sees them until the redelivery timeout.
+    # The read in flight, and the deliveries read but not yet started.  When the
+    # worker stops, ``hand_back_unstarted`` puts both kinds back on the stream.
     reading: asyncio.Task[RedisReadGroupResponse] | None = None
     unstarted: dict[RedisMessageID, RedisMessage] = field(default_factory=dict)
 
@@ -52,14 +51,15 @@ class _ProcessingSession:
     ) -> RedisReadGroupResponse:
         """Run a read that takes deliveries into this worker's pending list.
 
-        A cancel interrupts the wait, never the read.  Redis puts a delivery in
-        this worker's pending list when it serves the read, before the worker
-        sees the reply, and cancelling the read does not withdraw it: redis-py
+        A cancel interrupts the caller's wait, not the read.  Redis adds a
+        delivery to the pending list when it serves the read, before the worker
+        sees the reply, and cancelling the read does not undo that: redis-py
         closes the connection only after the cancel reaches it, and the memory
-        backend keeps a cancelled read waiting for a few loop passes.  Whatever
-        the read took would sit in the pending list with nobody to run it
-        until the redelivery timeout.  So the read runs to the end, and
-        ``hand_back_unstarted`` returns what it took.
+        backend keeps a cancelled read waiting for a few loop passes.  If a
+        shutdown cancelled the read itself, a task added in that window would
+        sit in this worker's pending list, with no worker to run it, until the
+        redelivery timeout.  Shielded, the read runs to its end, and
+        ``hand_back_unstarted`` puts what it took back on the stream.
         """
         self.reading = reading = asyncio.create_task(read)
         reply = await asyncio.shield(reading)
@@ -76,17 +76,14 @@ class _ProcessingSession:
     def hand_back_unstarted(
         self, worker: Worker, redis: RedisClient
     ) -> asyncio.Task[None]:
-        """Start putting each delivery this worker took but never started back
-        on the stream, so another worker can run it now.
+        """Start handing back every delivery this worker read but did not
+        start, including whatever the read in flight returns.
 
-        This first waits for the read in flight and hands back what it took
-        too.  Redis answers a blocked read once its ``minimum_check_interval``
-        block runs out, but a connection that a network partition cut silently
-        never answers, because data connections have no read timeout.  So the
-        wait lasts that block plus ``reconnection_delay``, the time the worker
-        already gives an unresponsive Redis before trying it again, and the
-        hand-backs get another ``reconnection_delay``.  Whatever is not back
-        by then waits for the redelivery timeout, and a warning says so.
+        The wait for the read lasts its ``minimum_check_interval`` block plus
+        ``reconnection_delay``, and the hand-backs get another
+        ``reconnection_delay``, so a Redis that stops answering cannot keep the
+        worker from exiting.  Anything not handed back by then waits for the
+        redelivery timeout.
         """
         return asyncio.create_task(self._hand_back_unstarted(worker, redis))
 
@@ -101,9 +98,9 @@ class _ProcessingSession:
             if not reading.done():
                 reading.cancel()
                 logger.warning(
-                    "Redis did not answer the worker's last read within %s; any "
-                    "task that read took waits in this worker's pending list for "
-                    "the redelivery timeout",
+                    "Redis did not answer the worker's last read within %s, so the "
+                    "worker stops without it; any task that read took stays in "
+                    "this worker's pending list until the redelivery timeout",
                     worker.minimum_check_interval + worker.reconnection_delay,
                     extra=worker._log_context(),
                 )
@@ -129,14 +126,16 @@ class _ProcessingSession:
         except TimeoutError:
             logger.warning(
                 "Redis did not answer within %s, so the worker gave up handing "
-                "back %s; they wait for the redelivery timeout",
+                "back deliveries %s; they stay in its pending list until the "
+                "redelivery timeout",
                 worker.reconnection_delay,
                 list(self.unstarted),
                 extra=worker._log_context(),
             )
         except RedisError:
             logger.warning(
-                "Redis failed while handing back %s, leaving them for redelivery",
+                "Redis failed while handing back deliveries %s, leaving them "
+                "for redelivery after the redelivery timeout",
                 list(self.unstarted),
                 exc_info=True,
                 extra=worker._log_context(),
@@ -252,14 +251,13 @@ async def wait_out(task: asyncio.Task[None]) -> None:
 async def leave_for_the_next_sweep(
     worker: Worker, redis: RedisClient, message_id: RedisMessageID
 ) -> None:
-    """Make a delivery this worker holds look abandoned, so that the next
-    redelivery sweep of any worker takes it.
+    """Give a delivery this worker holds an idle time of a whole
+    ``redelivery_timeout``, so the next redelivery sweep of any worker takes it.
 
-    The requeue script refuses some deliveries, such as one whose run another
-    worker claimed before it died, which the sweep that took it from that
-    worker left with its idle time reset.  Without this it would wait a whole
-    redelivery timeout again; with it, it waits only for the fleet's next
-    sweep.  XCLAIM leaves alone a delivery that is no longer pending.
+    The requeue script refuses some deliveries, such as a run that a worker
+    claimed before it died.  The sweep that gave that delivery to this worker
+    reset its idle time, so without this it would wait a whole redelivery
+    timeout again.  XCLAIM leaves alone a delivery that is no longer pending.
     """
     await redis.xclaim(
         worker.docket.stream_key,
@@ -271,8 +269,8 @@ async def leave_for_the_next_sweep(
         justid=True,
     )
     logger.info(
-        "Redis refused to put %r back on the stream; if it is still pending, "
-        "the next redelivery sweep takes it",
+        "Redis refused to put delivery %r back on the stream; if it is still "
+        "pending, the next redelivery sweep takes it",
         message_id,
         extra=worker._log_context(),
     )
@@ -281,7 +279,8 @@ async def leave_for_the_next_sweep(
 async def hand_back(
     worker: Worker, execution: Execution, message_id: RedisMessageID
 ) -> bool:
-    """Put a delivery back on the stream, and say whether Redis did."""
+    """Put a delivery back on the stream; False means the requeue script
+    refused it."""
     docket = worker.docket
     async with docket.redis() as redis:
         return bool(

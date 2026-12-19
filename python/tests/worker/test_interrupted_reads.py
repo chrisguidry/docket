@@ -1,9 +1,8 @@
 """A worker stopped while it takes deliveries hands back what it took.
 
-Redis puts a delivery in the reader's pending list when it serves the read,
-before the worker sees the reply.  A worker that is cancelled in between, or
-before it starts every delivery of a batch, must put those deliveries back on
-the stream, or nobody runs them until the redelivery timeout.
+A worker cancelled after Redis served its read but before it saw the reply, or
+before it started every delivery of a batch, puts those deliveries back on the
+stream, so they need not wait for the redelivery timeout.
 """
 
 import asyncio
@@ -53,10 +52,9 @@ async def hold_reply(
 ) -> Callable[[str, Callable[[Any], bool]], HeldReply]:
     """Hold back the first reply to a Redis command that carries deliveries.
 
-    Redis has served the command by the time its reply arrives, so the
-    deliveries are already in the reader's pending list.  A cancel that reaches
-    the worker while the reply is held lands where a shutdown can strand them:
-    after Redis served the read and before the worker saw what it returned.
+    Redis has served the command by the time its reply arrives, so a cancel
+    while the reply is held lands after the deliveries are in the reader's
+    pending list and before the worker sees them.
     """
     async with docket.redis() as redis:
         client = type(redis)
@@ -123,7 +121,7 @@ async def test_a_signal_during_the_hand_back_waits_for_it_to_finish(
         await asyncio.wait_for(held.arrived.wait(), timeout=5)
         run.cancel()
         # The worker marks itself stopping and goes straight on to wait for
-        # its read, which stays held until the test releases it.
+        # its held read, so the second cancel lands during that wait.
         await wait_until(stopping._worker_stopping.is_set)
         run.cancel()
         held.released.set()

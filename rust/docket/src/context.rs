@@ -106,8 +106,8 @@ impl Context {
     }
 
     /// Whether this delivery took over from another worker: one that
-    /// stopped renewing it, or one that was stopping and handed it back
-    /// before starting it.
+    /// stopped renewing it, or one that handed it back unstarted as it
+    /// stopped.
     #[must_use]
     pub fn redelivered(&self) -> bool {
         self.delivery().redelivered
