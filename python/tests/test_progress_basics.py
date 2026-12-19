@@ -242,3 +242,46 @@ async def test_sync_reads_state_and_progress_together(execution: Execution):
     assert fresh.progress.current == 2
     assert fresh.progress.total == 3
     assert fresh.progress.message == "halfway"
+
+
+async def test_concurrent_executions_report_their_own_progress(
+    docket: Docket, worker: Worker
+):
+    """Overlapping executions of one task must not share a Progress.
+
+    Both executions declare the same ``Progress()`` default.  If entering
+    the dependency mutated that shared instance, whichever execution
+    entered last would own it, and the other execution's updates would
+    land on the last one's progress instead of its own.
+    """
+    entered = 0
+    both_entered = asyncio.Event()
+    written = 0
+    both_written = asyncio.Event()
+    release = asyncio.Event()
+
+    async def report(name: str, progress: Progress = Progress()):
+        nonlocal entered, written
+        entered += 1
+        if entered == 2:
+            both_entered.set()
+        await both_entered.wait()
+        await progress.set_message(name)
+        written += 1
+        if written == 2:
+            both_written.set()
+        await release.wait()
+
+    first = await docket.add(report, key="first")("first")
+    second = await docket.add(report, key="second")("second")
+
+    run = asyncio.create_task(worker.run_until_finished())
+    try:
+        await asyncio.wait_for(both_written.wait(), timeout=10)
+        await first.progress.sync()
+        await second.progress.sync()
+        assert first.progress.message == "first"
+        assert second.progress.message == "second"
+    finally:
+        release.set()
+        await asyncio.wait_for(run, timeout=10)
