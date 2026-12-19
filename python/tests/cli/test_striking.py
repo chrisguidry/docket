@@ -207,6 +207,12 @@ async def test_strike_with_no_function_or_parameter(docket: Docket, operation: s
     [
         (None, None),
         ("hello", "hello"),
+        (":42", "42"),
+        ("str:hello", "hello"),
+        # The value may contain colons of its own; only the first colon
+        # separates it from the type hint.
+        ("str:12:30", "12:30"),
+        ("str:hello:world", "hello:world"),
         ("int:42", 42),
         ("float:3.14", 3.14),
         ("decimal.Decimal:3.14", decimal.Decimal("3.14")),
@@ -223,3 +229,24 @@ def test_interpret_python_value(input_value: str | None, expected_result: Any):
     """Should interpret Python values correctly from strings"""
     result = interpret_python_value(input_value)
     assert result == expected_result
+
+
+@pytest.mark.parametrize(
+    "input_value",
+    [
+        "12:30",  # a plain string with a colon needs the str: hint
+        "nosuchtype:42",
+        "nosuchmodule.Thing:42",
+    ],
+)
+def test_interpret_python_value_unknown_type(input_value: str):
+    """An unknown type hint should say how to write the value instead"""
+    with pytest.raises(ValueError, match="Unknown type"):
+        interpret_python_value(input_value)
+
+
+@pytest.mark.parametrize("input_value", ["bool:yes", "bool:1", "bool:"])
+def test_interpret_python_value_invalid_bool(input_value: str):
+    """A bool value other than true/false should not silently become False"""
+    with pytest.raises(ValueError, match="Invalid bool value"):
+        interpret_python_value(input_value)

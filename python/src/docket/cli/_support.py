@@ -188,19 +188,34 @@ def interpret_python_value(value: str | None) -> Any:
     if value is None:
         return None
 
-    type, _, value = value.rpartition(":")
-    if not type:
+    # The type hint ends at the first colon.  The value itself may contain
+    # colons, as in "str:12:30" for a parameter that holds a time of day.
+    type, separator, value = value.partition(":")
+    if not separator:
         # without a type hint, we assume the value is a string
+        return type
+    if not type:
         return value
 
     module_name, _, member_name = type.rpartition(".")
-    module = importlib.import_module(module_name or "builtins")
-    member = getattr(module, member_name)
+    try:
+        module = importlib.import_module(module_name or "builtins")
+        member = getattr(module, member_name)
+    except (ImportError, AttributeError):
+        raise ValueError(
+            f"Unknown type {type!r} in value {type + ':' + value!r}.  "
+            "Prefix the value with a type like 'int:' or 'decimal.Decimal:', "
+            "or with 'str:' for a plain string that contains a colon."
+        ) from None
 
     # special cases for common useful types
     if member is timedelta:
         return timedelta(seconds=int(value))
     elif member is bool:
+        if value.lower() not in ("true", "false"):
+            raise ValueError(
+                f"Invalid bool value {value!r}: expected 'true' or 'false'"
+            )
         return value.lower() == "true"
     else:
         return member(value)
