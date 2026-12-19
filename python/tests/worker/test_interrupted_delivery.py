@@ -27,11 +27,10 @@ from tests.test_get_result_cancellation import claim_as_a_worker_that_dies
 async def reads_outlive_their_cancel(
     docket: Docket, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep a delivery read waiting after its reader is cancelled.
+    """Let Redis deliver a task even after the worker cancels its read.
 
-    Redis and the memory backend can each serve a read shortly after its
-    reader is cancelled.  Here the read waits until its block runs out, so the
-    test does not depend on how soon the backend notices the cancel.
+    Shield the read so the test can reproduce the race even if the backend
+    notices the cancellation immediately.
     """
     async with docket.redis() as redis:
         client = type(redis)
@@ -64,8 +63,7 @@ async def test_a_second_signal_hands_the_automatic_task_to_the_next_worker(
 
     finish = asyncio.Event()
     docket.register(periodic)
-    # The long block keeps the worker's read waiting when the second signal
-    # hands the task back.
+    # Keep the read open long enough to receive the task the second signal requeues.
     async with Worker(docket, minimum_check_interval=timedelta(minutes=1)) as worker:
         run = asyncio.create_task(worker.run_forever())
         await asyncio.wait_for(started.wait(), timeout=5)
@@ -100,7 +98,7 @@ async def test_a_failed_hand_back_still_ends_the_run_cancelled(
         await asyncio.wait([run], timeout=5)
         assert run.cancelled()
 
-    assert "Could not hand back the worker's last read" in caplog.text
+    assert "Could not requeue tasks during shutdown" in caplog.text
 
 
 @pytest.fixture(params=["before", "after"])

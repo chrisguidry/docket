@@ -46,17 +46,16 @@ class _ProcessingSession:
     async def read(
         self, read: Coroutine[Any, Any, RedisReadGroupResponse]
     ) -> RedisReadGroupResponse:
-        """Run a read that takes deliveries into this worker's pending list."""
-        # The shield keeps a cancel from abandoning the read.  Redis can serve
-        # an abandoned read before the connection closes, and that delivery
-        # would wait in this worker's pending list for the redelivery timeout.
+        # Redis can assign tasks to this worker even after we cancel the read.
+        # Keep the reply so we can requeue those tasks at shutdown. Otherwise
+        # they stay pending until the redelivery timeout.
         self.reading = asyncio.create_task(read)
         reply = await asyncio.shield(self.reading)
         self.reading = None
         return reply
 
     async def hand_back_last_read(self, worker: Worker, redis: RedisClient) -> None:
-        """Put back on the stream what a read returned after the worker stopped."""
+        """Requeue tasks from a read interrupted by shutdown."""
         if self.reading is None:
             return
         try:
@@ -78,10 +77,10 @@ class _ProcessingSession:
                     if execution is not None:  # pragma: no branch
                         await hand_back(worker, execution, message_id)
         except RedisError:
-            # Raising would replace the cancel that is stopping the worker.
+            # Let the caller see CancelledError even if Redis is unavailable.
             logger.warning(
-                "Could not hand back the worker's last read; its tasks wait for "
-                "the redelivery timeout",
+                "Could not requeue tasks during shutdown. Pending tasks may have "
+                "to wait for the redelivery timeout.",
                 exc_info=True,
                 extra=worker._log_context(),
             )

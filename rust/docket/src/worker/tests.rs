@@ -1,6 +1,3 @@
-//! A worker that stops while its read waits, on memory://, where the test
-//! can add to the stream without yielding to the worker.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -33,8 +30,7 @@ async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
         seen.store(ctx.redelivered(), Ordering::SeqCst);
         async { Ok::<_, std::io::Error>(()) }
     });
-    // The task's entry stays off the stream until the worker waits in its
-    // read.
+    // Save the entry so we can add it back once the worker is waiting for a task.
     docket.add(Noop).key("added-at-shutdown").await.unwrap();
     let server = MemoryServer::open(&url);
     let store = server.store();
@@ -51,11 +47,11 @@ async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
             .minimum_check_interval(Duration::from_secs(30))
             .run_until(shutdown.clone().cancelled_owned()),
     );
-    // The paused clock moves only once no task can run, so when this sleep
-    // ends the worker is waiting in its read.
+    // Tokio advances the paused clock only once the worker is blocked.
     tokio::time::sleep(Duration::from_millis(1)).await;
 
-    // The worker stops before the engine serves the entry to its read.
+    // Write directly to the memory store so we can request shutdown before
+    // the worker gets a chance to process the reply.
     let (ms, seq) = store.xadd(stream, fields, None).unwrap();
     let runs = Bytes::from(docket.keys().runs("added-at-shutdown"));
     let stream_id = (Bytes::from("stream_id"), Bytes::from(format!("{ms}-{seq}")));
@@ -74,6 +70,5 @@ async fn a_task_added_as_a_waiting_worker_stops_goes_to_the_next_worker() {
         .run_until_finished()
         .await
         .unwrap();
-    // The stopping worker handed the task back rather than running it.
     assert!(redelivered.load(Ordering::SeqCst));
 }

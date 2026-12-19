@@ -225,8 +225,6 @@ async fn poll(
         while let Some(finished) = tasks.try_join_next() {
             collect(finished)?;
         }
-        // Every shutdown leaves the loop here, after the busy-slots wait gives
-        // way or the hand-back below.
         if shutdown.is_cancelled() {
             return Ok(());
         }
@@ -246,10 +244,9 @@ async fn poll(
             deliveries.extend(sweep.claim(count).await?);
         }
         if deliveries.len() < count && !shutdown.is_cancelled() {
-            // Shutdown must not drop this read.  Redis goes on serving a
-            // dropped read until its connection closes, and a task it served
-            // would wait in this worker's pending list for the redelivery
-            // timeout.
+            // Redis can still assign tasks to this worker if we drop the read.
+            // Without the reply we can't requeue them, so they'd stay pending
+            // until the redelivery timeout.
             deliveries.extend(read(worker, &mut reader, count - deliveries.len()).await?);
         }
         if shutdown.is_cancelled() {
@@ -304,9 +301,9 @@ async fn read(worker: &Shared, reader: &mut Connection, count: usize) -> Result<
     Ok(deliveries(docket, entries, false).await)
 }
 
-/// Puts deliveries that a stopping worker will not start back on the stream,
-/// as redeliveries for another worker.  One that `requeue.lua` refuses, such
-/// as a run that a dead worker had started, stays pending for the sweep.
+/// Requeues tasks the worker read but never started. If a previous worker
+/// died while running a task, `requeue.lua` leaves it pending for the next
+/// redelivery sweep.
 async fn hand_back(worker: &Shared, deliveries: &[Delivery]) {
     let keys = worker.docket.keys();
     for Delivery { id, message, .. } in deliveries {

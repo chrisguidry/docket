@@ -649,8 +649,7 @@ class Worker:
                     )
             finally:
                 heartbeat = asyncio.create_task(self._stop_heartbeat())
-                # Alongside the drain, so a task the last read took need not
-                # wait for the running tasks to finish.
+                # Let other workers pick up these tasks while ours finish.
                 handing_back = asyncio.create_task(
                     session.hand_back_last_read(self, redis)
                 )
@@ -712,8 +711,7 @@ class Worker:
                         groupname=self.docket.worker_group_name,
                         consumername=self.name,
                         streams={self.docket.stream_key: ">"},
-                        # BLOCK 0 waits forever, and a stopping worker waits
-                        # for this read to finish.
+                        # BLOCK 0 would let an idle worker wait forever at shutdown.
                         block=max(
                             1, int(self.minimum_check_interval.total_seconds() * 1000)
                         ),

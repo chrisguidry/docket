@@ -222,9 +222,9 @@ impl Worker {
     }
 
     /// Runs tasks until `shutdown` completes, then lets the running tasks
-    /// finish and returns.  A read that is waiting for new tasks finishes
-    /// first, which takes up to
-    /// [`minimum_check_interval`](Self::minimum_check_interval).
+    /// finish and returns. The worker also waits for any read in progress,
+    /// so a long [`minimum_check_interval`](Self::minimum_check_interval)
+    /// can delay shutdown even when the worker is idle.
     pub async fn run_until(self, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
         self.run_until_boxed(Box::pin(shutdown)).await
     }
