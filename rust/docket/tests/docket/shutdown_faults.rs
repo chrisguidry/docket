@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::logs::Logs;
-use crate::shutdown::{abandon_with_junk, on_junk};
+use crate::shutdown::{SWEEP_AFTER, abandon_with_junk, on_junk};
 use crate::support::proxy::Proxy;
 use crate::support::{Echo, docket_through, proxy, within, worker};
 
@@ -49,6 +49,7 @@ async fn stop_while_sweeping(proxy: &Proxy, logs: Logs, faults: impl FnOnce(&Pro
     faults(proxy);
     let stopping = worker(&docket)
         .name("stopping")
+        .redelivery_timeout(SWEEP_AFTER)
         .reconnection_delay(Duration::from_millis(500));
     within(10, stopping.run_until(on_junk(logs))).await.unwrap();
 }

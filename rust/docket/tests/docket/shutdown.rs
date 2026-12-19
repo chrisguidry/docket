@@ -188,9 +188,16 @@ pub fn on_junk(logs: Logs) -> impl Future<Output = ()> + Send {
     })
 }
 
+/// How long a dead worker's deliveries sit before a stopping worker's sweep
+/// takes them, which is that worker's redelivery timeout.  The deliveries are
+/// backdated by this much, and the memory engine panics on Windows when that
+/// reaches back past the machine's boot, so it stays short instead of the
+/// default five minutes.
+pub const SWEEP_AFTER: Duration = Duration::from_secs(10);
+
 /// Adds a junk entry, and gives everything on the stream and every pending
-/// delivery to a worker that died an hour ago, so the next worker's sweep
-/// takes them over, the junk entry last.
+/// delivery to a worker that died `SWEEP_AFTER` ago, so the next sweep of a
+/// worker with that redelivery timeout takes them over, the junk entry last.
 pub async fn abandon_with_junk(docket: &Docket, url: &str) {
     let stream = format!("{}:stream", prefix(docket, url));
     let mut redis = docket.redis().await.unwrap();
@@ -213,7 +220,7 @@ pub async fn abandon_with_junk(docket: &Docket, url: &str) {
         .arg(0)
         .arg(&ids)
         .arg("IDLE")
-        .arg(3_600_000)
+        .arg(SWEEP_AFTER.as_millis())
         .arg("JUSTID")
         .query_async(&mut redis)
         .await
@@ -280,25 +287,29 @@ async fn deliveries_the_sweep_took_as_its_worker_stops_go_to_the_next_worker() {
         10,
         worker(&docket)
             .name("stopping")
+            .redelivery_timeout(SWEEP_AFTER)
             .run_until(on_junk(logs.clone())),
     )
     .await
     .unwrap();
 
     // Only the run that the dead worker started is left, with the idle time
-    // of a whole redelivery timeout (the default, 5 minutes), so the next
-    // sweep takes it however soon it comes.
+    // of a whole redelivery timeout, so the next sweep takes it however soon
+    // it comes.
     let left = left_pending(&docket, &shared_url(&docket)).await;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].consumer, "stopping");
-    assert!(left[0].last_delivered_ms >= 300_000);
+    assert!(u128::try_from(left[0].last_delivered_ms).unwrap() >= SWEEP_AFTER.as_millis());
     assert!(logs.contains("Task \"running\" could not go back on the stream"));
 
-    // The fleet sweeps once per sweep lease, a quarter of the timeout.
+    // The fleet sweeps once per sweep lease, a quarter of the timeout.  The
+    // successor shares the stopping worker's redelivery timeout, as workers
+    // in one fleet do, so the idle time it was given is enough.
     expire_sweep_lease(&docket, &shared_url(&docket)).await;
-    within(10, worker(&docket).name("successor").run_until_finished())
-        .await
-        .unwrap();
+    let successor = worker(&docket)
+        .name("successor")
+        .redelivery_timeout(SWEEP_AFTER);
+    within(10, successor.run_until_finished()).await.unwrap();
 
     for key in ["running", "queued"] {
         let execution = docket.execution(key).await.unwrap().unwrap();

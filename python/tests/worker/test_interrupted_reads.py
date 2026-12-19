@@ -286,12 +286,19 @@ async def test_an_unreadable_message_read_as_the_worker_stops_is_dropped(
         assert await redis.xlen(docket.stream_key) == 0
 
 
+# How long a dead worker's delivery sits before the stopping worker's sweep
+# takes it.  The fixtures backdate deliveries by this much, and the memory
+# backend on Windows panics when that reaches back past the machine's boot, so
+# it stays short instead of the default five minutes.
+SWEEP_AFTER = timedelta(seconds=10)
+
+
 @pytest.fixture
 async def abandoned(docket: Docket, record: TaskFunction) -> None:
     """A task a worker read and then died holding, before it claimed the task.
 
-    Its idle time says an hour, so the first redelivery sweep of any worker
-    takes it.
+    Its idle time says ``SWEEP_AFTER``, so the first redelivery sweep of a
+    worker with that redelivery timeout takes it.
     """
     await docket.add(record)("abandoned")
     await docket._ensure_stream_and_group()
@@ -309,7 +316,7 @@ async def abandoned(docket: Docket, record: TaskFunction) -> None:
             "dead-worker",
             min_idle_time=0,
             message_ids=[message_id],
-            idle=60 * 60 * 1000,
+            idle=int(SWEEP_AFTER / timedelta(milliseconds=1)),
             justid=True,
         )
 
@@ -322,7 +329,9 @@ async def test_a_redelivery_claimed_as_the_worker_stops_reaches_the_next_worker(
 ):
     held = hold_reply("xautoclaim", lambda reply: bool(reply[1]))
 
-    async with Worker(docket, name="stopping") as stopping:
+    async with Worker(
+        docket, name="stopping", redelivery_timeout=SWEEP_AFTER
+    ) as stopping:
         run = asyncio.create_task(stopping.run_forever())
         await asyncio.wait_for(held.arrived.wait(), timeout=5)
         run.cancel()
@@ -344,8 +353,8 @@ async def test_a_redelivery_claimed_as_the_worker_stops_reaches_the_next_worker(
 async def died_running(docket: Docket, record: TaskFunction) -> None:
     """A task whose worker claimed it, started running it, and died.
 
-    Its idle time says an hour, so the first redelivery sweep of any worker
-    takes it.
+    Its idle time says ``SWEEP_AFTER``, so the first redelivery sweep of a
+    worker with that redelivery timeout takes it.
     """
     await docket.add(record, key="died-running")("died running")
     execution = await claim_as_a_worker_that_dies(docket)
@@ -357,7 +366,7 @@ async def died_running(docket: Docket, record: TaskFunction) -> None:
             "dead-worker",
             min_idle_time=0,
             message_ids=[execution.message_id],
-            idle=60 * 60 * 1000,
+            idle=int(SWEEP_AFTER / timedelta(milliseconds=1)),
             justid=True,
         )
 
@@ -372,7 +381,9 @@ async def test_a_running_task_swept_as_the_worker_stops_goes_to_the_next_sweep(
     key_leak_checker.add_exemption(docket.key("progress:died-running"))
     held = hold_reply("xautoclaim", lambda reply: bool(reply[1]))
 
-    async with Worker(docket, name="stopping") as stopping:
+    async with Worker(
+        docket, name="stopping", redelivery_timeout=SWEEP_AFTER
+    ) as stopping:
         run = asyncio.create_task(stopping.run_forever())
         await asyncio.wait_for(held.arrived.wait(), timeout=5)
         run.cancel()
