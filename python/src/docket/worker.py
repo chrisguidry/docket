@@ -649,11 +649,18 @@ class Worker:
                     )
             finally:
                 heartbeat = asyncio.create_task(self._stop_heartbeat())
+                # Let other workers pick up these tasks while ours finish.
+                handing_back = asyncio.create_task(
+                    session.hand_back_last_read(self, redis)
+                )
                 try:
                     if session.active:
                         await session.drain(self)
                 finally:
-                    await heartbeat
+                    try:
+                        await handing_back
+                    finally:
+                        await heartbeat
 
         if failure is not None:
             raise failure
@@ -704,7 +711,10 @@ class Worker:
                         groupname=self.docket.worker_group_name,
                         consumername=self.name,
                         streams={self.docket.stream_key: ">"},
-                        block=int(self.minimum_check_interval.total_seconds() * 1000),
+                        # BLOCK 0 would let an idle worker wait forever at shutdown.
+                        block=max(
+                            1, int(self.minimum_check_interval.total_seconds() * 1000)
+                        ),
                         count=min(available_slots, self.message_batch),
                     )
             except ResponseError as e:
@@ -794,7 +804,7 @@ class Worker:
                 if sweep_due:
                     sources.insert(0, get_redeliveries)
                 for source in sources:
-                    for stream_key, messages in await source(redis):
+                    for stream_key, messages in await session.read(source(redis)):
                         is_redelivery = stream_key == b"__redelivery__"
                         for message_id, message in messages:
                             if not message:  # pragma: no cover

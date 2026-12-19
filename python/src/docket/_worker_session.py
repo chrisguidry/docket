@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -12,9 +13,10 @@ from typing import TYPE_CHECKING, Any
 from redis.exceptions import RedisError
 
 from ._cancellation import cancelling
+from ._deliveries import read_delivery
 from ._lua import Arg, Key, redis_script
 from ._redis import RedisClient
-from ._redis_streams import RedisMessageID
+from ._redis_streams import RedisMessageID, RedisReadGroupResponse
 from .dependencies import AdmissionBlocked
 
 if TYPE_CHECKING:
@@ -39,6 +41,49 @@ class _ProcessingSession:
     # above zero when the same task runs the worker again.
     loop_task: asyncio.Task[Any] | None = None
     loop_task_cancelling: int = 0
+    reading: asyncio.Task[RedisReadGroupResponse] | None = None
+
+    async def read(
+        self, read: Coroutine[Any, Any, RedisReadGroupResponse]
+    ) -> RedisReadGroupResponse:
+        # Redis can assign tasks to this worker even after we cancel the read.
+        # Keep the reply so we can requeue those tasks at shutdown. Otherwise
+        # they stay pending until the redelivery timeout.
+        self.reading = asyncio.create_task(read)
+        reply = await asyncio.shield(self.reading)
+        self.reading = None
+        return reply
+
+    async def hand_back_last_read(self, worker: Worker, redis: RedisClient) -> None:
+        """Requeue tasks from a read interrupted by shutdown."""
+        if self.reading is None:
+            return
+        try:
+            reply = await self.reading
+        except Exception:
+            return
+        try:
+            for _, messages in reply:
+                for message_id, message in messages:
+                    execution = await read_delivery(
+                        worker.docket,
+                        redis,
+                        message_id,
+                        message,
+                        redelivered=b"redelivered" in message,
+                        fallback_task=worker.fallback_task,
+                        log_context=worker._log_context(),
+                    )
+                    if execution is not None:  # pragma: no branch
+                        await hand_back(worker, execution, message_id)
+        except RedisError:
+            # Let the caller see CancelledError even if Redis is unavailable.
+            logger.warning(
+                "Could not requeue tasks during shutdown. Pending tasks may have "
+                "to wait for the redelivery timeout.",
+                exc_info=True,
+                extra=worker._log_context(),
+            )
 
     async def drain(self, worker: Worker) -> None:
         # A first signal during an error drain should still let the running

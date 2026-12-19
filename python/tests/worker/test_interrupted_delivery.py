@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
+from redis.exceptions import ConnectionError
 
 from docket import (
     CurrentExecution,
@@ -15,14 +16,38 @@ from docket import (
     Perpetual,
     Worker,
 )
+from docket import _worker_session as worker_session
 from docket import execution as execution_module
 from docket._worker_session import hand_back
 from tests.conftest import wait_until
 from tests.test_get_result_cancellation import claim_as_a_worker_that_dies
 
 
+@pytest.fixture
+async def reads_outlive_their_cancel(
+    docket: Docket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let Redis deliver a task even after the worker cancels its read.
+
+    Shield the read so the test can reproduce the race even if the backend
+    notices the cancellation immediately.
+    """
+    async with docket.redis() as redis:
+        client = type(redis)
+    xreadgroup = client.xreadgroup
+
+    async def read_on(self: Any, *args: Any, **kwargs: Any) -> Any:
+        return await asyncio.shield(
+            asyncio.ensure_future(xreadgroup(self, *args, **kwargs))
+        )
+
+    monkeypatch.setattr(client, "xreadgroup", read_on)
+
+
 async def test_a_second_signal_hands_the_automatic_task_to_the_next_worker(
-    docket: Docket, worker: Worker, caplog: pytest.LogCaptureFixture
+    docket: Docket,
+    reads_outlive_their_cancel: None,
+    caplog: pytest.LogCaptureFixture,
 ):
     started = asyncio.Event()
     runs: list[tuple[int, bool]] = []
@@ -38,19 +63,42 @@ async def test_a_second_signal_hands_the_automatic_task_to_the_next_worker(
 
     finish = asyncio.Event()
     docket.register(periodic)
-    run = asyncio.create_task(worker.run_forever())
-    await asyncio.wait_for(started.wait(), timeout=5)
-    run.cancel()
-    await wait_until(lambda: "Shutdown requested" in caplog.text)
-    run.cancel()
-    await asyncio.wait([run], timeout=5)
-    assert run.cancelled()
+    # Keep the read open long enough to receive the task the second signal requeues.
+    async with Worker(docket, minimum_check_interval=timedelta(minutes=1)) as worker:
+        run = asyncio.create_task(worker.run_forever())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        run.cancel()
+        await wait_until(lambda: "Shutdown requested" in caplog.text)
+        run.cancel()
+        await asyncio.wait([run], timeout=5)
+        assert run.cancelled()
 
     finish.set()
     async with Worker(docket, name="next") as successor:
         await asyncio.wait_for(successor.run_until_finished(), timeout=3)
 
     assert runs == [(1, False), (1, True)]
+
+
+async def test_a_failed_hand_back_still_ends_the_run_cancelled(
+    docket: Docket, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    async def refuse(*args: Any, **kwargs: Any) -> bool:
+        raise ConnectionError("Redis went away")
+
+    async def noop() -> None: ...
+
+    monkeypatch.setattr(worker_session, "hand_back", refuse)
+    docket.register(noop)
+    async with Worker(docket, minimum_check_interval=timedelta(minutes=1)) as worker:
+        run = asyncio.create_task(worker.run_forever())
+        await wait_until(lambda: "Getting new deliveries" in caplog.text)
+        run.cancel()
+        await docket.add(noop)()
+        await asyncio.wait([run], timeout=5)
+        assert run.cancelled()
+
+    assert "Could not requeue tasks during shutdown" in caplog.text
 
 
 @pytest.fixture(params=["before", "after"])

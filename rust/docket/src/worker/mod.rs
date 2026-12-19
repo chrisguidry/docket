@@ -7,6 +7,8 @@ mod perpetuals;
 mod run_state;
 mod session;
 mod sweep;
+#[cfg(all(test, feature = "memory"))]
+mod tests;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -220,7 +222,9 @@ impl Worker {
     }
 
     /// Runs tasks until `shutdown` completes, then lets the running tasks
-    /// finish and returns.
+    /// finish and returns. The worker also waits for any read in progress,
+    /// so a long [`minimum_check_interval`](Self::minimum_check_interval)
+    /// can delay shutdown even when the worker is idle.
     pub async fn run_until(self, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
         self.run_until_boxed(Box::pin(shutdown)).await
     }

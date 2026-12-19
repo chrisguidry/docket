@@ -225,8 +225,6 @@ async fn poll(
         while let Some(finished) = tasks.try_join_next() {
             collect(finished)?;
         }
-        // The waits below give way to shutdown by coming back here, so that
-        // every shutdown leaves the loop the same way.
         if shutdown.is_cancelled() {
             return Ok(());
         }
@@ -245,13 +243,15 @@ async fn poll(
         if sweep.due().await? {
             deliveries.extend(sweep.claim(count).await?);
         }
-        if deliveries.len() < count {
-            let read = read(worker, &mut reader, count - deliveries.len());
-            let read = tokio::select! {
-                read = read => read?,
-                () = shutdown.cancelled() => continue,
-            };
-            deliveries.extend(read);
+        if deliveries.len() < count && !shutdown.is_cancelled() {
+            // Redis can still assign tasks to this worker if we drop the read.
+            // Without the reply we can't requeue them, so they'd stay pending
+            // until the redelivery timeout.
+            deliveries.extend(read(worker, &mut reader, count - deliveries.len()).await?);
+        }
+        if shutdown.is_cancelled() {
+            hand_back(worker, &deliveries).await;
+            continue;
         }
 
         let found = !deliveries.is_empty();
@@ -299,6 +299,36 @@ async fn read(worker: &Shared, reader: &mut Connection, count: usize) -> Result<
         .flat_map(|reply| reply.keys)
         .flat_map(|key| key.ids);
     Ok(deliveries(docket, entries, false).await)
+}
+
+/// Requeues tasks the worker read but never started. If a previous worker
+/// died while running a task, `requeue.lua` leaves it pending for the next
+/// redelivery sweep.
+async fn hand_back(worker: &Shared, deliveries: &[Delivery]) {
+    let keys = worker.docket.keys();
+    for Delivery { id, message, .. } in deliveries {
+        let state = serde_json::json!({
+            "type": "state",
+            "key": message.key,
+            "state": "queued",
+            "when": crate::wire::iso(message.when),
+        });
+        let call = crate::scripts::Requeue {
+            stream_key: keys.stream(),
+            runs_key: keys.runs(&message.key),
+            progress_key: keys.progress(&message.key),
+            state_channel: keys.state(&message.key),
+            worker_group_name: WORKER_GROUP.to_owned(),
+            message_id: id.clone(),
+            worker: worker.settings.name.clone(),
+            generation: message.generation,
+            started_at: String::new(),
+            state_payload: state.to_string(),
+            token: String::new(),
+        }
+        .call();
+        let _: RedisResult<i64> = call.run(&mut worker.docket.handle()).await;
+    }
 }
 
 /// The reply to a consumer group command, or `None` when Redis has no
