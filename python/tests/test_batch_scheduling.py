@@ -440,3 +440,24 @@ async def test_call_rejects_an_unregistered_task_name(docket: Docket):
     """An unknown task name fails at call() time, before anything schedules."""
     with pytest.raises(KeyError):
         docket.call("never-registered")
+
+
+async def test_reused_call_specifier_generates_fresh_keys(
+    docket: Docket, the_task: AsyncMock
+):
+    """A specifier stored from call() gives each TaskCall its own key.
+
+    The default key and time belong to each invocation, not to the
+    call() that built the specifier, so a reused specifier does not
+    deduplicate its own batch entries against each other.
+    """
+    specifier = docket.call(the_task)
+
+    first = specifier(1)
+    second = specifier(2)
+
+    assert first.key != second.key
+
+    executions = await docket.add_many([first, second])
+
+    assert all(e.disposition is Disposition.SCHEDULED for e in executions)
