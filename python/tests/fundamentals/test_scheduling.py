@@ -131,16 +131,19 @@ async def test_replace_without_existing_task_acts_like_add(
     assert later <= now()
 
 
-async def test_reused_add_scheduler_schedules_each_call(
-    docket: Docket, worker: Worker, the_task: AsyncMock
-):
+async def test_reused_add_scheduler_schedules_each_call(docket: Docket, worker: Worker):
     """A scheduler stored from add() schedules a fresh execution per call.
 
     The default key and time belong to each invocation, not to the
     add() call that built the scheduler: reusing it must not make the
     second call a duplicate of the first.
     """
-    enqueue = docket.add(the_task)
+    results: list[str] = []
+
+    async def my_task(value: str) -> None:
+        results.append(value)
+
+    enqueue = docket.add(my_task)
 
     first = await enqueue("a")
     second = await enqueue("b")
@@ -151,4 +154,4 @@ async def test_reused_add_scheduler_schedules_each_call(
 
     await worker.run_until_finished()
 
-    assert the_task.await_count == 2
+    assert results == ["a", "b"]
