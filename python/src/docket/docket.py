@@ -369,20 +369,17 @@ class Docket(DocketSnapshotMixin):
         else:
             self.register(function)
 
-        if when is None:
-            when = datetime.now(timezone.utc)
-
-        if key is None:
-            key = str(uuid7())
-
         async def scheduler(*args: P.args, **kwargs: P.kwargs) -> Execution:
+            # Defaults are generated per invocation, so a stored scheduler
+            # can be reused: each call is a fresh execution scheduled for
+            # the moment it is made, not a duplicate of the first.
             execution = Execution(
                 self,
                 function,
                 args,
                 kwargs,
-                key,
-                when,
+                key if key is not None else str(uuid7()),
+                when if when is not None else datetime.now(timezone.utc),
                 attempt=1,
                 function_name=function_name,
             )
@@ -596,19 +593,15 @@ class Docket(DocketSnapshotMixin):
         else:
             self.register(function)
 
-        if when is None:
-            when = datetime.now(timezone.utc)
-
-        if key is None:
-            key = str(uuid7())
-
         def specifier(*args: P.args, **kwargs: P.kwargs) -> TaskCall:
+            # As in add(), defaults are generated per invocation so a
+            # stored specifier produces a fresh key (and time) each call.
             return TaskCall(
                 function=function,
                 args=args,
                 kwargs=kwargs,
-                key=key,
-                when=when,
+                key=key if key is not None else str(uuid7()),
+                when=when if when is not None else datetime.now(timezone.utc),
                 function_name=function_name,
             )
 

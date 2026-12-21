@@ -5,7 +5,7 @@ from typing import Callable
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from docket import Docket, Worker, testing
+from docket import Disposition, Docket, Worker, testing
 
 
 async def test_immediate_task_execution(
@@ -129,3 +129,29 @@ async def test_replace_without_existing_task_acts_like_add(
     the_task.assert_awaited_once_with("b", "c", c="d")
 
     assert later <= now()
+
+
+async def test_reused_add_scheduler_schedules_each_call(docket: Docket, worker: Worker):
+    """A scheduler stored from add() schedules a fresh execution per call.
+
+    The default key and time belong to each invocation, not to the
+    add() call that built the scheduler: reusing it must not make the
+    second call a duplicate of the first.
+    """
+    results: list[str] = []
+
+    async def my_task(value: str) -> None:
+        results.append(value)
+
+    enqueue = docket.add(my_task)
+
+    first = await enqueue("a")
+    second = await enqueue("b")
+
+    assert first.key != second.key
+    assert first.disposition is Disposition.SCHEDULED
+    assert second.disposition is Disposition.SCHEDULED
+
+    await worker.run_until_finished()
+
+    assert results == ["a", "b"]
