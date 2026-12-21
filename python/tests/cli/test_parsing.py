@@ -24,6 +24,15 @@ def test_duration_parsing_plain_seconds():
     assert duration("60") == timedelta(seconds=60)
 
 
+def test_duration_parsing_milliseconds_with_suffix():
+    """Should parse values with 'ms' suffix as milliseconds, as in the
+    documented DOCKET_WORKER_MINIMUM_CHECK_INTERVAL=100ms example."""
+    assert duration("100ms") == timedelta(milliseconds=100)
+    assert duration("250ms") == timedelta(milliseconds=250)
+    assert duration("0ms") == timedelta(milliseconds=0)
+    assert duration("1500ms") == timedelta(seconds=1, milliseconds=500)
+
+
 def test_duration_parsing_seconds_with_suffix():
     """Should parse values with 's' suffix as seconds."""
     assert duration("123s") == timedelta(seconds=123)
