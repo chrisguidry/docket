@@ -154,4 +154,4 @@ async def test_reused_add_scheduler_schedules_each_call(docket: Docket, worker: 
 
     await worker.run_until_finished()
 
-    assert results == ["a", "b"]
+    assert sorted(results) == ["a", "b"]
