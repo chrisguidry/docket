@@ -77,6 +77,19 @@ async def wait_until(
     raise AssertionError(f"{description} never became truthy within {timeout}s")
 
 
+async def workers_are(
+    docket: Docket,
+    expected: set[str],
+    task_name: str | None = None,
+) -> bool:
+    """Whether the workers announced for a task, or all workers, match expected."""
+    if task_name is None:
+        workers = await docket.workers()
+    else:
+        workers = await docket.task_workers(task_name)
+    return {worker.name for worker in workers} == expected
+
+
 async def wait_for_event(
     messages: list[dict[str, Any]],
     predicate: Callable[[dict[str, Any]], bool],
