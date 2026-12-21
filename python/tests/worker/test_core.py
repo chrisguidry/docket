@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncGenerator
@@ -13,6 +14,7 @@ from docket._redis import RedisClient
 from redis.exceptions import ConnectionError
 
 from docket import CurrentWorker, Docket, Worker
+from docket.docket import WorkerInfo
 from docket.tasks import standard_tasks
 from tests.conftest import wait_until
 
@@ -182,127 +184,65 @@ async def test_worker_handles_unregistered_task_execution_on_redelivery(
 builtin_tasks = {function.__name__ for function in standard_tasks}  # ty: ignore[missing-attribute]
 
 
+@asynccontextmanager
+async def running_worker(docket: Docket, name: str) -> AsyncGenerator[None, None]:
+    async with Worker(docket, name=name) as worker, asyncio.TaskGroup() as group:
+        run = group.create_task(worker.run_forever())
+        yield
+        run.cancel()
+
+
+async def check_announcements(
+    docket: Docket, lookup: Callable[[], Awaitable[Collection[WorkerInfo]]]
+) -> None:
+    docket.heartbeat_interval = timedelta(milliseconds=100)
+    # Keep entries alive beyond the test timeout so expiry cannot mask a
+    # worker that failed to remove its announcement on shutdown.
+    docket.missed_heartbeats = 600
+
+    async def wait_for_workers(*names: str) -> Collection[WorkerInfo]:
+        since = datetime.now(timezone.utc)
+        workers: Collection[WorkerInfo] = []
+
+        async def announced() -> bool:
+            nonlocal workers
+            workers = await lookup()
+            return sorted(w.name for w in workers) == sorted(names) and all(
+                w.last_seen > since for w in workers
+            )
+
+        await wait_until(announced, description=f"fresh announcements from {names}")
+        return workers
+
+    async with running_worker(docket, "worker-a"):
+        await wait_for_workers("worker-a")
+        async with running_worker(docket, "worker-b"):
+            await wait_for_workers("worker-a", "worker-b")
+            # Both workers must keep announcing after their first heartbeat.
+            workers = await wait_for_workers("worker-a", "worker-b")
+            for worker in workers:
+                assert worker.tasks == builtin_tasks | {"the_task", "another_task"}
+
+        await wait_for_workers("worker-a")
+
+    await wait_for_workers()
+
+
 async def test_worker_announcements(
     docket: Docket, the_task: AsyncMock, another_task: AsyncMock
 ):
-    # Use 100ms heartbeat - short enough for fast tests, long enough to be reliable
-    # under CPU contention in CI environments
-    heartbeat = timedelta(milliseconds=100)
-    docket.heartbeat_interval = heartbeat
-    docket.missed_heartbeats = 3
-
     docket.register(the_task)
     docket.register(another_task)
-
-    async with Worker(docket, name="worker-a") as worker_a:
-        run_a = asyncio.create_task(worker_a.run_forever())
-        try:
-            await asyncio.sleep(heartbeat.total_seconds() * 5)
-
-            workers = await docket.workers()
-            assert len(workers) == 1
-            assert worker_a.name in {w.name for w in workers}
-
-            async with Worker(docket, name="worker-b") as worker_b:
-                run_b = asyncio.create_task(worker_b.run_forever())
-                try:
-                    await asyncio.sleep(heartbeat.total_seconds() * 5)
-
-                    workers = await docket.workers()
-                    assert len(workers) == 2
-                    assert {w.name for w in workers} == {worker_a.name, worker_b.name}
-
-                    for worker in workers:
-                        # Allow generous timing tolerance - CI can have significant delays
-                        assert worker.last_seen > datetime.now(timezone.utc) - (
-                            heartbeat * 20
-                        )
-                        assert worker.tasks == builtin_tasks | {
-                            "the_task",
-                            "another_task",
-                        }
-                finally:
-                    run_b.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await run_b
-
-            await asyncio.sleep(heartbeat.total_seconds() * 10)
-
-            workers = await docket.workers()
-            assert len(workers) == 1
-            assert worker_a.name in {w.name for w in workers}
-            assert worker_b.name not in {w.name for w in workers}
-        finally:
-            run_a.cancel()
-            with suppress(asyncio.CancelledError):
-                await run_a
-
-    await asyncio.sleep(heartbeat.total_seconds() * 10)
-
-    workers = await docket.workers()
-    assert len(workers) == 0
+    await check_announcements(docket, docket.workers)
 
 
 async def test_task_announcements(
     docket: Docket, the_task: AsyncMock, another_task: AsyncMock
 ):
     """Test that we can ask about which workers are available for a task"""
-
-    # Use 100ms heartbeat - short enough for fast tests, long enough to be reliable
-    # under CPU contention in CI environments
-    heartbeat = timedelta(milliseconds=100)
-    docket.heartbeat_interval = heartbeat
-    docket.missed_heartbeats = 3
-
     docket.register(the_task)
     docket.register(another_task)
-    async with Worker(docket, name="worker-a") as worker_a:
-        run_a = asyncio.create_task(worker_a.run_forever())
-        try:
-            await asyncio.sleep(heartbeat.total_seconds() * 5)
-
-            workers = await docket.task_workers("the_task")
-            assert len(workers) == 1
-            assert worker_a.name in {w.name for w in workers}
-
-            async with Worker(docket, name="worker-b") as worker_b:
-                run_b = asyncio.create_task(worker_b.run_forever())
-                try:
-                    await asyncio.sleep(heartbeat.total_seconds() * 5)
-
-                    workers = await docket.task_workers("the_task")
-                    assert len(workers) == 2
-                    assert {w.name for w in workers} == {worker_a.name, worker_b.name}
-
-                    for worker in workers:
-                        # Allow generous timing tolerance - CI can have significant delays
-                        assert worker.last_seen > datetime.now(timezone.utc) - (
-                            heartbeat * 20
-                        )
-                        assert worker.tasks == builtin_tasks | {
-                            "the_task",
-                            "another_task",
-                        }
-                finally:
-                    run_b.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await run_b
-
-            await asyncio.sleep(heartbeat.total_seconds() * 10)
-
-            workers = await docket.task_workers("the_task")
-            assert len(workers) == 1
-            assert worker_a.name in {w.name for w in workers}
-            assert worker_b.name not in {w.name for w in workers}
-        finally:
-            run_a.cancel()
-            with suppress(asyncio.CancelledError):
-                await run_a
-
-    await asyncio.sleep(heartbeat.total_seconds() * 10)
-
-    workers = await docket.task_workers("the_task")
-    assert len(workers) == 0
+    await check_announcements(docket, lambda: docket.task_workers("the_task"))
 
 
 async def test_worker_recovers_from_redis_errors(
