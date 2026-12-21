@@ -99,6 +99,7 @@ def duration(duration_str: str | timedelta) -> timedelta:
 
     Supported formats:
     - 123 = 123 seconds
+    - 123ms = 123 milliseconds
     - 123s = 123 seconds
     - 123m = 123 minutes
     - 123h = 123 hours
@@ -118,6 +119,8 @@ def duration(duration_str: str | timedelta) -> timedelta:
             return timedelta(hours=hours, minutes=minutes, seconds=seconds)
         else:
             raise ValueError(f"Invalid duration string: {duration_str}")
+    elif duration_str.endswith("ms"):
+        return timedelta(milliseconds=int(duration_str[:-2]))
     elif duration_str.endswith("s"):
         return timedelta(seconds=int(duration_str[:-1]))
     elif duration_str.endswith("m"):
