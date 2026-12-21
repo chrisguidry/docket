@@ -186,14 +186,10 @@ builtin_tasks = {function.__name__ for function in standard_tasks}  # ty: ignore
 
 @asynccontextmanager
 async def running_worker(docket: Docket, name: str) -> AsyncGenerator[None, None]:
-    async with Worker(docket, name=name) as worker:
-        run = asyncio.create_task(worker.run_forever())
-        try:
-            yield
-        finally:
-            run.cancel()
-            with suppress(asyncio.CancelledError):
-                await run
+    async with Worker(docket, name=name) as worker, asyncio.TaskGroup() as group:
+        run = group.create_task(worker.run_forever())
+        yield
+        run.cancel()
 
 
 async def check_announcements(
