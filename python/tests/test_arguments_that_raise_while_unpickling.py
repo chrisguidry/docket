@@ -38,7 +38,8 @@ async def run_worker(docket: Docket) -> None:
         docket,
         minimum_check_interval=timedelta(milliseconds=5),
         scheduling_resolution=timedelta(milliseconds=5),
-        redelivery_timeout=timedelta(milliseconds=100),
+        # The default redelivery timeout is long enough that a slow runner
+        # cannot let the sweep reclaim the message and run the task again.
     ) as worker:
         await asyncio.wait_for(worker.run_until_finished(), timeout=10)
 
