@@ -328,13 +328,14 @@ entry-point group. Docket for Rust doesn't load these backends.
 
 For example, [pionlite](https://pypi.org/project/pionlite/) registers `pion://`,
 which runs a Redis-compatible engine inside the Python process and keeps its
-data in the URL's path, with no Redis server. Only one process can open a
-directory, so the code that schedules tasks and the workers that run them share
-that process. It has wheels for macOS on Apple silicon and for Linux on x86-64
-and ARM64:
+data in the URL's path, with no Redis server. Since pionlite 1.1.8, several
+processes on one machine can open the same directory: the first one serves the
+engine to the others over a Unix socket, so workers can run in their own
+processes. It has wheels for macOS on Apple silicon and for Linux on x86-64 and
+ARM64:
 
 ```python
-# pip install pionlite 'pydocket>=0.35'
+# pip install 'pionlite>=1.1.8' 'pydocket>=0.35'
 async with Docket(name="orders", url="pion:///var/lib/orders") as docket:
     ...
 ```
