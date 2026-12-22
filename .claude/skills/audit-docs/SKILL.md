@@ -43,14 +43,14 @@ When you've made one of the changes above:
 Make the smallest edit that restores accuracy:
 
 - If a docstring asserts something the code doesn't do, replace just that claim. Don't rewrite the surrounding documentation.
-- If a docstring is silent on a load-bearing contract, add one terse sentence. Don't expand into a manual.
+- If a docstring is silent on a load-bearing contract, add it.
 - If a narrative docs section is now wrong, fix the wrong sentence(s). Don't restructure the section.
 - Never modify code to match a docstring — if the code is right and the docstring is wrong, fix the docstring; if the code is wrong, that's a separate decision to surface to the user.
 
 ## What not to flag
 
 - **Stylistic differences.** If a docstring is accurate but you'd phrase it differently, leave it alone.
-- **Brevity.** A two-sentence docstring that's accurate is better than a paragraph that drifts. Don't expand a docstring just to mention every parameter.
+- **Unmentioned parameters.** Don't expand a docstring just to mention every parameter.
 - **Imprecise but not misleading.** "Schedules a task" is fine even if the implementation is more nuanced — only flag claims that are wrong, not claims that are incomplete.
 - **`pydocket` vs `docket`.** The package is `pydocket` on PyPI; the import is `import docket`. Both terms appear deliberately throughout the docs. Don't "fix" one to the other.
 

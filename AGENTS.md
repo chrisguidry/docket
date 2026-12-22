@@ -8,19 +8,7 @@ tasks, and workers handle dependency injection, retries, and redelivery.
 
 Use Python 3.11 or later. For the backend, use Redis 6.2+ or Valkey 8.0+.
 
-## Writing about Docket
-
-Write for a Python developer who wants to know what will happen when
-their code runs on a worker. Make it clear which work happens when the
-caller schedules a task, which happens on the worker, and what a retry
-can repeat. A short example with an observable result often explains a
-guarantee better than naming it.
-
-For example, if two callers schedule a task with the same key, which
-arguments will the worker receive? Say how long the key prevents another
-execution and what changes if the caller uses `replace` instead of `add`.
-Check the tests and the Redis scripts before making a promise about
-ordering, cancellation, or delivery.
+## Workspace
 
 The repository is a uv workspace.  The Python package lives in `python/`,
 and the tools that work across the repository (prek, loq, codespell, the
