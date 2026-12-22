@@ -84,25 +84,6 @@ async def test_retry_on_failure(docket: Docket, worker: Worker, the_task: AsyncM
     # Hard to understand what's being demonstrated
 ```
 
-### Write descriptive docstrings
-
-Use the docstring to explain how the feature behaves. Include enough detail
-that a newcomer can understand the behavior without reading the test body.
-
-**Good:**
-
-```python
-async def test_perpetual_tasks_can_cancel_themselves(docket: Docket, worker: Worker):
-    """A perpetual task can stop its own rescheduling by calling perpetual.cancel()."""
-```
-
-**Bad:**
-
-```python
-async def test_perpetual_cancel(docket: Docket, worker: Worker):
-    """Test perpetual cancellation."""
-```
-
 ### Avoid implementation details
 
 Assert what a caller can observe through the public API. Check internal Redis
