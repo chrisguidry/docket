@@ -40,7 +40,7 @@ impl Monitor {
             strikes,
             docket,
             telemetry,
-            counted: Vec::new(),
+            counted: HashMap::new(),
         };
         let task = tokio::spawn(follower.follow(loaded_sender));
         Self { task, loaded }
@@ -69,13 +69,13 @@ struct Follower {
     strikes: SharedStrikes,
     docket: String,
     telemetry: Arc<Telemetry>,
-    /// The rules that the in-effect metric counts now.
-    counted: Vec<Strike>,
+    /// The rules that the in-effect metric counts now, by their encoding.
+    counted: HashMap<Vec<(&'static str, String)>, Strike>,
 }
 
 impl Drop for Follower {
     fn drop(&mut self) {
-        self.count(Vec::new());
+        self.count_none();
     }
 }
 
@@ -133,6 +133,10 @@ impl Follower {
                 if text(&entry.map, "direction") == Some("snapshot") {
                     if let Some(rules) = snapshot(&entry.map) {
                         self.strikes.replace(&rules);
+                        self.count_none();
+                        for rule in &rules {
+                            self.count(rule, false);
+                        }
                     } else {
                         tracing::warn!("Skipping unreadable strike snapshot {}", entry.id);
                     }
@@ -140,27 +144,34 @@ impl Follower {
                     self.apply(&strike, restore);
                 }
             }
-            self.count(self.strikes.active());
         }
     }
 
-    /// Puts one instruction in force, and logs it.
-    fn apply(&self, strike: &Strike, restore: bool) {
+    /// Puts one instruction in force, and logs and counts it.
+    fn apply(&mut self, strike: &Strike, restore: bool) {
         self.strikes.apply(strike, restore);
         let verb = if restore { "Restoring" } else { "Striking" };
         tracing::info!("{verb} {}", super::call_repr(strike));
+        self.count(strike, restore);
     }
 
-    /// Moves the metric from the rules it last counted to these ones.  It
-    /// counts rules, not instructions: striking twice makes one rule, and
-    /// restoring what was never struck removes none.
-    fn count(&mut self, rules: Vec<Strike>) {
-        let previous = std::mem::replace(&mut self.counted, rules);
-        for old in previous.iter().filter(|rule| !self.counted.contains(rule)) {
-            self.add(old, -1);
+    /// Counts a rule once however often it is struck, until it is restored.
+    /// This follows the stream and not the rules in force, because those can
+    /// include local changes that the monitor has yet to read.
+    fn count(&mut self, strike: &Strike, restore: bool) {
+        let rule = encode(strike, false);
+        if restore {
+            if self.counted.remove(&rule).is_some() {
+                self.add(strike, -1);
+            }
+        } else if self.counted.insert(rule, strike.clone()).is_none() {
+            self.add(strike, 1);
         }
-        for new in self.counted.iter().filter(|rule| !previous.contains(rule)) {
-            self.add(new, 1);
+    }
+
+    fn count_none(&mut self) {
+        for strike in std::mem::take(&mut self.counted).values() {
+            self.add(strike, -1);
         }
     }
 

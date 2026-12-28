@@ -218,7 +218,7 @@ class StrikeList:
         self.task_strikes = {}
         self._whole_tasks: set[str] = set()
         self.parameter_strikes = {}
-        self._counted: dict[Hashable, Strike] = {}
+        self._counted: dict[tuple[Hashable, ...], Strike] = {}
         self._conditions = [self._matches_task_or_parameter_strike]
         self._redis = RedisConnection(url, credential_provider) if url else None
         self._monitor_task = None
@@ -276,7 +276,7 @@ class StrikeList:
             self._monitor_strikes(), name=f"{self.name} - strike monitor"
         )
         self._stack.callback(lambda: setattr(self, "_monitor_task", None))
-        self._stack.callback(self._count_strikes, STRIKES_IN_EFFECT, [])
+        self._stack.callback(self._count_none, STRIKES_IN_EFFECT)
         self._stack.push_async_callback(
             cancel_task, self._monitor_task, CANCEL_MSG_CLEANUP
         )
@@ -537,7 +537,8 @@ class StrikeList:
             )
             return False
 
-    def update(self, instruction: StrikeInstruction) -> None:
+    def update(self, instruction: StrikeInstruction) -> bool:
+        """Apply an instruction, and return whether it could apply."""
         try:
             hash(instruction.value)
         except TypeError:
@@ -546,12 +547,13 @@ class StrikeList:
                 instruction.operator,
                 instruction.value,
             )
-            return
+            return False
 
         if isinstance(instruction, Strike):
             self._strike(instruction)
         elif isinstance(instruction, Restore):  # pragma: no branch
             self._restore(instruction)
+        return True
 
     def _strike(self, strike: StrikeInstruction) -> None:
         conditions = self.parameter_strikes
@@ -624,26 +626,38 @@ class StrikeList:
             replacement._strike(instruction)
         return replacement
 
-    def _count_strikes(self, strikes_in_effect: Any, rules: list[Strike]) -> None:
-        """Move the metric from the rules it last counted to these ones.
+    def _count(self, strikes_in_effect: Any, instruction: StrikeInstruction) -> None:
+        """Count a rule once however often it is struck, until it is restored.
 
-        It counts rules, not instructions: striking twice makes one rule, and
-        restoring what was never struck removes none.
+        This follows the stream and not the rules in force, because those can
+        include local changes that the monitor has yet to read.
         """
-        current = {(r.function, r.parameter, r.operator, r.value): r for r in rules}
-        for key in self._counted.keys() - current.keys():
-            labels = self._counted.pop(key).labels()
-            strikes_in_effect.add(-1, {"docket.name": self.name, **labels})
-        for key in current.keys() - self._counted.keys():
-            self._counted[key] = current[key]
-            labels = current[key].labels()
-            strikes_in_effect.add(1, {"docket.name": self.name, **labels})
+        rule = (instruction.function, instruction.parameter)
+        if instruction.parameter:
+            rule += (instruction.operator, instruction.value)
 
-    def _load_snapshot(self, message: Message) -> None:
+        if isinstance(instruction, Strike):
+            if rule not in self._counted:
+                self._counted[rule] = instruction
+                strikes_in_effect.add(
+                    1, {"docket.name": self.name, **instruction.labels()}
+                )
+        elif counted := self._counted.pop(rule, None):
+            strikes_in_effect.add(-1, {"docket.name": self.name, **counted.labels()})
+
+    def _count_none(self, strikes_in_effect: Any) -> None:
+        for strike in self._counted.values():
+            strikes_in_effect.add(-1, {"docket.name": self.name, **strike.labels()})
+        self._counted.clear()
+
+    def _load_snapshot(self, message: Message, strikes_in_effect: Any) -> None:
         replacement = self._from_snapshot(message)
         self._whole_tasks = replacement._whole_tasks
         self.task_strikes = replacement.task_strikes
         self.parameter_strikes = replacement.parameter_strikes
+        self._count_none(strikes_in_effect)
+        for rule in self.active():
+            self._count(strikes_in_effect, rule)
 
     async def _monitor_strikes(self) -> NoReturn:
         """Background task that monitors Redis for strike updates."""
@@ -711,7 +725,7 @@ class StrikeList:
                 # would read it again and no later strike would take effect.
                 try:
                     if message.get(b"direction") == b"snapshot":
-                        self._load_snapshot(message)
+                        self._load_snapshot(message, strikes_in_effect)
                         continue
                     instruction = StrikeInstruction.from_message(message)
                 except Exception:
@@ -721,12 +735,12 @@ class StrikeList:
                         exc_info=True,
                     )
                     continue
-                self.update(instruction)
+                if self.update(instruction):
+                    self._count(strikes_in_effect, instruction)
                 logger.info(
                     "%s %r",
                     ("Striking" if instruction.direction == "strike" else "Restoring"),
                     instruction.call_repr(),
                 )
 
-        self._count_strikes(strikes_in_effect, self.active())
         return last_id, initial_load_complete

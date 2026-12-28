@@ -262,6 +262,7 @@ impl Strikes {
         state.apply(strike, restore);
     }
 
+    #[cfg(feature = "cli")]
     pub fn active(&self) -> Vec<Strike> {
         self.state
             .read()
