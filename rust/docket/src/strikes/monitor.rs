@@ -40,6 +40,7 @@ impl Monitor {
             strikes,
             docket,
             telemetry,
+            counted: Vec::new(),
         };
         let task = tokio::spawn(follower.follow(loaded_sender));
         Self { task, loaded }
@@ -68,10 +69,18 @@ struct Follower {
     strikes: SharedStrikes,
     docket: String,
     telemetry: Arc<Telemetry>,
+    /// The rules that the in-effect metric counts now.
+    counted: Vec<Strike>,
+}
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        self.count(Vec::new());
+    }
 }
 
 impl Follower {
-    async fn follow(self, loaded: watch::Sender<bool>) {
+    async fn follow(mut self, loaded: watch::Sender<bool>) {
         let mut last_id = "0-0".to_owned();
         let mut cluster_down = false;
         loop {
@@ -90,7 +99,7 @@ impl Follower {
 
     /// Reads strike instructions until Redis fails.
     async fn read(
-        &self,
+        &mut self,
         connection: &mut crate::connection::Connection,
         last_id: &mut String,
         loaded: &watch::Sender<bool>,
@@ -123,12 +132,7 @@ impl Follower {
             for entry in entries {
                 if text(&entry.map, "direction") == Some("snapshot") {
                     if let Some(rules) = snapshot(&entry.map) {
-                        for old in self.strikes.replace(&rules) {
-                            self.count(&old, -1);
-                        }
-                        for new in &rules {
-                            self.count(new, 1);
-                        }
+                        self.strikes.replace(&rules);
                     } else {
                         tracing::warn!("Skipping unreadable strike snapshot {}", entry.id);
                     }
@@ -136,20 +140,31 @@ impl Follower {
                     self.apply(&strike, restore);
                 }
             }
+            self.count(self.strikes.active());
         }
     }
 
-    /// Puts one instruction in force, and logs and counts it.  The count
-    /// moves for every instruction read, as pydocket's does, so a strike
-    /// sent twice counts twice.
+    /// Puts one instruction in force, and logs it.
     fn apply(&self, strike: &Strike, restore: bool) {
         self.strikes.apply(strike, restore);
         let verb = if restore { "Restoring" } else { "Striking" };
         tracing::info!("{verb} {}", super::call_repr(strike));
-        self.count(strike, if restore { -1 } else { 1 });
     }
 
-    fn count(&self, strike: &Strike, change: i64) {
+    /// Moves the metric from the rules it last counted to these ones.  It
+    /// counts rules, not instructions: striking twice makes one rule, and
+    /// restoring what was never struck removes none.
+    fn count(&mut self, rules: Vec<Strike>) {
+        let previous = std::mem::replace(&mut self.counted, rules);
+        for old in previous.iter().filter(|rule| !self.counted.contains(rule)) {
+            self.add(old, -1);
+        }
+        for new in self.counted.iter().filter(|rule| !previous.contains(rule)) {
+            self.add(new, 1);
+        }
+    }
+
+    fn add(&self, strike: &Strike, change: i64) {
         let mut labels = telemetry::docket_labels(&self.docket);
         labels.extend(super::labels(strike));
         self.telemetry

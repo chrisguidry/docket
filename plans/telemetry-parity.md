@@ -59,7 +59,7 @@ The meter is named `docket`.  Every counter has the unit `1`.
 | `docket_tasks_completed` | counter | `1` | docket, worker, task | every started run, at its end |
 | `docket_task_duration` | histogram | `s` | docket, worker, task | every started run, at its end |
 | `docket_redis_disruptions` | counter | `1` | docket, worker | the worker retried after Redis dropped, refused, or timed out, or after Redis refused one run's command |
-| `docket_strikes_in_effect` | up-down counter | `1` | docket, strike labels | +1 for each strike the monitor reads, -1 for each restore |
+| `docket_strikes_in_effect` | up-down counter | `1` | docket, strike labels | the rules in force that the monitor has read, and 0 once it stops |
 | `docket_queue_depth` | gauge | `1` | docket | each heartbeat: stream length plus due queued tasks |
 | `docket_schedule_depth` | gauge | `1` | docket | each heartbeat: queued tasks not yet due |
 | `docket_parked_depth` | gauge | `1` | docket | each heartbeat: the total the concurrency scripts keep of tasks on waiter streams, after `parked_depth.lua` corrects a batch of the counts |

@@ -300,6 +300,33 @@ async fn the_monitor_counts_the_strikes_in_effect() {
 }
 
 #[tokio::test]
+async fn repeated_instructions_count_one_strike() {
+    let docket = docket().await;
+    let settled = |task: &str| {
+        let label = format!("docket.task={task}");
+        let docket = &docket;
+        async move { settles(docket, "docket_strikes_in_effect", &[&label], 1.0).await }
+    };
+    docket.strike(Strike::task::<Noop>()).await.unwrap();
+    docket.strike(Strike::task::<Noop>()).await.unwrap();
+    docket.strike(Strike::task_named("first")).await.unwrap();
+    settled("first").await;
+    assert_eq!(
+        value(&docket, "docket_strikes_in_effect", &[NOOP]),
+        Some(1.0)
+    );
+
+    docket.restore(Strike::task::<Noop>()).await.unwrap();
+    docket.restore(Strike::task::<Noop>()).await.unwrap();
+    docket.strike(Strike::task_named("second")).await.unwrap();
+    settled("second").await;
+    assert_eq!(
+        value(&docket, "docket_strikes_in_effect", &[NOOP]),
+        Some(0.0)
+    );
+}
+
+#[tokio::test]
 async fn a_heartbeat_reports_the_queue_and_schedule_depths() {
     let docket = docket().await;
     docket
