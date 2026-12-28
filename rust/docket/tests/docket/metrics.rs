@@ -9,7 +9,8 @@ use redis::AsyncCommands;
 
 use crate::snapshots::raw;
 use crate::support::telemetry::{points, value};
-use crate::support::{Echo, Noop, docket, within, worker};
+use crate::support::{Echo, Noop, docket, shared_url, within, worker};
+use crate::undecodable::docket_key;
 
 const NOOP: &str = "docket.task=noop";
 
@@ -323,6 +324,80 @@ async fn repeated_instructions_count_one_strike() {
     assert_eq!(
         value(&docket, "docket_strikes_in_effect", &[NOOP]),
         Some(0.0)
+    );
+}
+
+#[tokio::test]
+async fn a_strike_that_cannot_apply_is_not_counted() {
+    let docket = docket().await;
+    docket.strike(Strike::any_task()).await.unwrap();
+    docket.strike(Strike::task::<Noop>()).await.unwrap();
+    settles(&docket, "docket_strikes_in_effect", &[NOOP], 1.0).await;
+
+    assert_eq!(
+        points(&docket, "docket_strikes_in_effect"),
+        [(vec![NOOP.to_owned()], 1.0)]
+    );
+}
+
+#[tokio::test]
+async fn a_closed_docket_counts_no_strikes() {
+    let docket = docket().await;
+    docket.strike(Strike::task::<Noop>()).await.unwrap();
+    settles(&docket, "docket_strikes_in_effect", &[NOOP], 1.0).await;
+
+    for _ in 0..2 {
+        let reader = Docket::connect(docket.name(), shared_url(&docket))
+            .await
+            .unwrap();
+        within(10, reader.strikes_loaded()).await;
+        assert_eq!(
+            value(&docket, "docket_strikes_in_effect", &[NOOP]),
+            Some(2.0)
+        );
+        drop(reader);
+        settles(&docket, "docket_strikes_in_effect", &[NOOP], 1.0).await;
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_replaces_the_strikes_in_effect() {
+    let docket = docket().await;
+    docket.strike(Strike::task::<Noop>()).await.unwrap();
+    docket.strike(Strike::task_named("kept")).await.unwrap();
+    let mut redis = docket.redis().await.unwrap();
+    let _: String = redis
+        .xadd(
+            docket_key(&docket, "strikes"),
+            "*",
+            &[
+                ("direction", "snapshot"),
+                ("count", "2"),
+                ("0:function", "kept"),
+                ("0:operator", "=="),
+                ("0:value", "null"),
+                ("1:function", "new"),
+                ("1:operator", "=="),
+                ("1:value", "null"),
+            ],
+        )
+        .await
+        .unwrap();
+    settles(
+        &docket,
+        "docket_strikes_in_effect",
+        &["docket.task=new"],
+        1.0,
+    )
+    .await;
+
+    assert_eq!(
+        points(&docket, "docket_strikes_in_effect"),
+        [
+            (vec!["docket.task=kept".to_owned()], 1.0),
+            (vec!["docket.task=new".to_owned()], 1.0),
+            (vec![NOOP.to_owned()], 0.0),
+        ]
     );
 }
 
