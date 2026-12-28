@@ -271,8 +271,8 @@ impl Strikes {
     }
 
     /// Swap the entire state under one lock so schedulers never see only
-    /// part of a snapshot. Return the old rules for the in-effect metric.
-    fn replace(&self, rules: &[Strike]) -> Vec<Strike> {
+    /// part of a snapshot.
+    fn replace(&self, rules: &[Strike]) {
         let mut replacement = State::default();
         for rule in rules {
             replacement.apply(rule, false);
@@ -281,7 +281,7 @@ impl Strikes {
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::replace(&mut *state, replacement).active()
+        *state = replacement;
     }
 
     /// Whether a call of `function` with `args` is struck.

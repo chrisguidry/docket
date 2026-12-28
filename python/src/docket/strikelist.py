@@ -218,6 +218,7 @@ class StrikeList:
         self.task_strikes = {}
         self._whole_tasks: set[str] = set()
         self.parameter_strikes = {}
+        self._counted: dict[tuple[Hashable, ...], Strike] = {}
         self._conditions = [self._matches_task_or_parameter_strike]
         self._redis = RedisConnection(url, credential_provider) if url else None
         self._monitor_task = None
@@ -252,6 +253,8 @@ class StrikeList:
 
     async def __aenter__(self) -> Self:
         """Async context manager entry - connects to Redis if URL provided."""
+        from .instrumentation import STRIKES_IN_EFFECT
+
         # Checked before anything changes, so that a StrikeList that is already
         # open keeps the stack that closes it.
         assert self._redis is None or not self._redis.is_connected, (
@@ -273,6 +276,7 @@ class StrikeList:
             self._monitor_strikes(), name=f"{self.name} - strike monitor"
         )
         self._stack.callback(lambda: setattr(self, "_monitor_task", None))
+        self._stack.callback(self._count_none, STRIKES_IN_EFFECT)
         self._stack.push_async_callback(
             cancel_task, self._monitor_task, CANCEL_MSG_CLEANUP
         )
@@ -533,7 +537,8 @@ class StrikeList:
             )
             return False
 
-    def update(self, instruction: StrikeInstruction) -> None:
+    def update(self, instruction: StrikeInstruction) -> bool:
+        """Apply an instruction, and return whether it could apply."""
         try:
             hash(instruction.value)
         except TypeError:
@@ -542,12 +547,13 @@ class StrikeList:
                 instruction.operator,
                 instruction.value,
             )
-            return
+            return False
 
         if isinstance(instruction, Strike):
             self._strike(instruction)
         elif isinstance(instruction, Restore):  # pragma: no branch
             self._restore(instruction)
+        return True
 
     def _strike(self, strike: StrikeInstruction) -> None:
         conditions = self.parameter_strikes
@@ -620,15 +626,38 @@ class StrikeList:
             replacement._strike(instruction)
         return replacement
 
+    def _count(self, strikes_in_effect: Any, instruction: StrikeInstruction) -> None:
+        """Count a rule once however often it is struck, until it is restored.
+
+        This follows the stream and not the rules in force, because those can
+        include local changes that the monitor has yet to read.
+        """
+        rule = (instruction.function, instruction.parameter)
+        if instruction.parameter:
+            rule += (instruction.operator, instruction.value)
+
+        if isinstance(instruction, Strike):
+            if rule not in self._counted:
+                self._counted[rule] = instruction
+                strikes_in_effect.add(
+                    1, {"docket.name": self.name, **instruction.labels()}
+                )
+        elif counted := self._counted.pop(rule, None):
+            strikes_in_effect.add(-1, {"docket.name": self.name, **counted.labels()})
+
+    def _count_none(self, strikes_in_effect: Any) -> None:
+        for strike in self._counted.values():
+            strikes_in_effect.add(-1, {"docket.name": self.name, **strike.labels()})
+        self._counted.clear()
+
     def _load_snapshot(self, message: Message, strikes_in_effect: Any) -> None:
         replacement = self._from_snapshot(message)
-        for old in self.active():
-            strikes_in_effect.add(-1, {"docket.name": self.name, **old.labels()})
         self._whole_tasks = replacement._whole_tasks
         self.task_strikes = replacement.task_strikes
         self.parameter_strikes = replacement.parameter_strikes
-        for new in self.active():
-            strikes_in_effect.add(1, {"docket.name": self.name, **new.labels()})
+        self._count_none(strikes_in_effect)
+        for rule in self.active():
+            self._count(strikes_in_effect, rule)
 
     async def _monitor_strikes(self) -> NoReturn:
         """Background task that monitors Redis for strike updates."""
@@ -706,19 +735,12 @@ class StrikeList:
                         exc_info=True,
                     )
                     continue
-                self.update(instruction)
+                if self.update(instruction):
+                    self._count(strikes_in_effect, instruction)
                 logger.info(
                     "%s %r",
                     ("Striking" if instruction.direction == "strike" else "Restoring"),
                     instruction.call_repr(),
-                )
-
-                strikes_in_effect.add(
-                    1 if instruction.direction == "strike" else -1,
-                    {
-                        "docket.name": self.name,
-                        **instruction.labels(),
-                    },
                 )
 
         return last_id, initial_load_complete
