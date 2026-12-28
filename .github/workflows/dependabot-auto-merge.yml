@@ -4,6 +4,12 @@ name: Dependabot auto-merge
 # patch or minor update. main requires the "All checks passed" job, so
 # GitHub merges the pull request once CI passes, and one that fails stays
 # open. A major update waits for a person, a security update included.
+#
+# GitHub merges as whoever turned auto-merge on, and starts no workflow for
+# a push that a workflow's own token made. So the chrisguidry-dependabot
+# App turns it on, and the merge starts the workflows that run on a push to
+# main. An App needs permission to write workflows to merge an update to
+# their actions, so the workflow's own token turns that one on.
 
 on: pull_request
 
@@ -12,7 +18,12 @@ permissions: {}
 jobs:
   auto-merge:
     name: Turn on auto-merge
-    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    # Only a run that Dependabot starts can read the App's key, which is a
+    # Dependabot secret. Auto-merge stays on through a later push by the
+    # repository's owner.
+    if: >-
+      ${{ github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -23,9 +34,20 @@ jobs:
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
+      # The commit is pinned because this action reads the App's key.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: token
+        if: ${{ steps.metadata.outputs.package-ecosystem != 'github_actions' }}
+        with:
+          # The chrisguidry-dependabot App's client ID, which is not a secret.
+          client-id: Iv23li4gRE1t76V9r7Qe
+          private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Turn on auto-merge
         if: ${{ steps.metadata.outputs.update-type != 'version-update:semver-major' }}
         run: gh pr merge --auto --squash "$PULL_REQUEST"
         env:
           PULL_REQUEST: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.token.outputs.token || github.token }}
