@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from datetime import datetime, timedelta, tzinfo
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from redis.exceptions import ConnectionError
@@ -204,7 +204,7 @@ def stopped_clock(monkeypatch: pytest.MonkeyPatch, claimed: Execution) -> None:
 
     class StoppedClock(datetime):
         @classmethod
-        def now(cls, tz: tzinfo | None = None) -> datetime:
+        def now(cls, tz: tzinfo | None = None) -> Self:
             return cls.fromtimestamp(frozen, tz)
 
     monkeypatch.setattr(execution_module, "datetime", StoppedClock)
