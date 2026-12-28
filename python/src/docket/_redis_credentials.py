@@ -113,7 +113,7 @@ class ReauthenticatingPool(ConnectionPool):
             # A token queued before the socket closed, including during a
             # failed AUTH, must not reach redis-py's release listener.
             if not connection.is_connected:
-                connection.set_re_auth_token(None)  # ty: ignore[invalid-argument-type]
+                connection.set_re_auth_token(None)
             await super().release(connection)
 
 

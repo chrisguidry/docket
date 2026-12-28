@@ -25,7 +25,7 @@ class DocketConnection(KeepsCancels):
         # release waits for redis-py's pool lock. A closed connection gets
         # current credentials on its next connect. Queuing AUTH here would
         # make the release listener reconnect it after it became available.
-        super().set_re_auth_token(token if self.is_connected else None)  # ty: ignore[invalid-argument-type]
+        super().set_re_auth_token(token if self.is_connected else None)
 
     async def read_response(self, *args: Any, **kwargs: Any) -> Any:
         try:

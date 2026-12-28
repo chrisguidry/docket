@@ -229,7 +229,7 @@ def parse_sentinel_url(url: str) -> SentinelConfiguration:
     )
 
 
-class OwnedSentinelConnectionPool(SentinelConnectionPool, ReauthenticatingPool):
+class OwnedSentinelConnectionPool(SentinelConnectionPool, ReauthenticatingPool):  # ty: ignore[incompatible-method-override]
     """A SentinelConnectionPool that owns its Sentinel manager.
 
     redis-py's Sentinel manager keeps one Redis client per Sentinel daemon and
