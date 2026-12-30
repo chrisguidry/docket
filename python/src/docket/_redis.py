@@ -924,9 +924,8 @@ class RedisConnection:
             # from_url lets the URL override every keyword. Subscribers need
             # pubsub_protocol() to win even when the URL chooses a protocol
             # for data connections.
-            pool = ReauthenticatingPool(
-                **{**options, **parse_url(self.url), **protocol}
-            )
+            merged: dict[str, Any] = {**options, **parse_url(self.url), **protocol}
+            pool = ReauthenticatingPool(**merged)
         pool.connection_class = docket_connection(pool.connection_class)
         return pool
 
