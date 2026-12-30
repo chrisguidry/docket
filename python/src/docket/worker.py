@@ -519,6 +519,7 @@ class Worker:
         self._worker_stopping.clear()
         self._worker_done.clear()
         stopping = self._worker_stopping
+        cancels = cancelling(asyncio.current_task())
         try:
             while not stopping.is_set():  # pragma: no branch
                 try:
@@ -531,6 +532,12 @@ class Worker:
                     # non-Redis error, reaches the caller.
                     if not redis_is_unavailable(error):
                         raise
+                    # Before Python 3.13, a TaskGroup that ends with an error
+                    # drops a cancel that arrives in the meantime.  The cancel
+                    # count still rises, and without this the worker would
+                    # reconnect and run forever.
+                    if cancelling(asyncio.current_task()) > cancels:
+                        raise asyncio.CancelledError() from error
                     if stopping.is_set():
                         return
                     if not self.docket._redis.is_connected:
