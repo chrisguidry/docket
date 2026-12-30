@@ -201,6 +201,59 @@ async def test_a_first_signal_during_an_error_drain_lets_the_task_finish(
     assert not holding.cancelled.is_set()
 
 
+@pytest.mark.parametrize("failing", ["_scheduler_loop", "_worker_loop"])
+async def test_a_cancel_that_arrives_with_a_redis_error_stops_the_worker(
+    worker: Worker, monkeypatch: pytest.MonkeyPatch, failing: str
+):
+    """The scheduler fails inside a TaskGroup, which can drop the cancel.  The
+    worker loop fails outside one, so every Python checks the cancel count."""
+    attempts = 0
+
+    async def fail(*args: Any, **kwargs: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        run.cancel()
+        raise ResponseError("NOREPLICAS")
+
+    monkeypatch.setattr(worker, failing, fail)
+    worker.reconnection_delay = timedelta(milliseconds=50)
+    run = asyncio.create_task(worker.run_forever())
+    await asyncio.wait([run], timeout=2)
+
+    assert run.cancelled()
+    assert attempts == 1
+
+
+async def test_a_redis_error_during_cleanup_does_not_replace_the_cancel(
+    docket: Docket, worker: Worker
+):
+    ready = asyncio.Event()
+
+    class FailsToClose(Dependency[None]):
+        @classmethod
+        @asynccontextmanager
+        async def worker_lifecycle(
+            cls, docket: Docket, worker: Worker
+        ) -> AsyncGenerator[None, None]:
+            ready.set()
+            try:
+                yield
+            finally:
+                raise ConnectionError("closing")
+
+        async def __aenter__(self) -> None: ...
+
+    async def uses_it(dependency: None = FailsToClose()) -> None: ...  # ty: ignore[invalid-parameter-default]
+
+    docket.register(uses_it)
+    run = asyncio.create_task(worker.run_forever())
+    await asyncio.wait_for(ready.wait(), timeout=5)
+    run.cancel()
+    await asyncio.wait([run], timeout=2)
+
+    assert run.cancelled()
+
+
 async def test_a_renewal_blocked_in_redis_does_not_hold_the_worker_open(
     worker: Worker, holding: InFlight, monkeypatch: pytest.MonkeyPatch
 ):
